@@ -1,0 +1,193 @@
+/*!
+ * shader.js — 自定义着色器组装与 uniform 同步（PixiJS v7 Filter 版）
+ * 顶点着色器：硬编码写死（不外部加载），复刻 PixiJS 默认滤镜顶点着色器。
+ * 片元着色器：从页面内 <script type="x-shader/x-fragment" id="badge-fragment-shader"> 同步读取，
+ *             禁止 fetch 远程加载，规避加载时序问题。
+ * 约束：片元首行强制 `precision mediump float;`（本模块剥离该行交给 PixiJS 自动补全，避免重复）；
+ *       着色器编译日志在 selfCheck() 中捕获并打印。
+ */
+(function () {
+  'use strict';
+  const NS = window.Badge = window.Badge || {};
+
+  /* 顶点着色器（硬编码）。aVertexPosition 为 0..1 单位四边形，vTextureCoord 覆盖输入纹理 0..1 */
+  const VERTEX_SRC = `
+attribute vec2 aVertexPosition;
+uniform mat3 projectionMatrix;
+uniform vec4 inputSize;
+uniform vec4 outputFrame;
+varying vec2 vTextureCoord;
+
+void main(void) {
+  vec2 position = aVertexPosition * max(outputFrame.zw, vec2(0.0)) + outputFrame.xy;
+  gl_Position = vec4((projectionMatrix * vec3(position, 1.0)).xy, 0.0, 1.0);
+  vTextureCoord = aVertexPosition * (outputFrame.zw * inputSize.zw);
+}`;
+
+  /* 从页面内同步读取片元着色器源码（含首行 precision） */
+  function readFragmentSrc() {
+    const el = document.getElementById('badge-fragment-shader');
+    if (!el) throw new Error('缺少 <script type="x-shader/x-fragment" id="badge-fragment-shader">');
+    return (el.textContent || '').replace(/^\uFEFF/, '').trim();
+  }
+
+  /* 剥离首行 precision（PixiJS 会在编译时自动补一行，避免重复声明） */
+  function stripPrecisionLine(src) {
+    return src.replace(/^precision\s+[a-zA-Z]+\s+float\s*;\s*\r?\n/, '');
+  }
+
+  /* 强制 PixiJS 使用 WebGL1（GLSL ES 1.00）并设片元默认精度为 mediump。
+   * 片元着色器按 GLSL ES 1.00 书写（gl_FragColor / texture2D / attribute / varying），
+   * 首行为 precision mediump float;，必须运行在 WebGL1 上下文。 */
+  function configurePixi() {
+    try {
+      if (!window.PIXI) return;
+      if (PIXI.settings && PIXI.ENV) {
+        PIXI.settings.PREFER_ENV = PIXI.ENV.WEBGL;
+      }
+      if (PIXI.Program && PIXI.PRECISION) {
+        PIXI.Program.defaultFragmentPrecision = PIXI.PRECISION.MEDIUM;
+      }
+    } catch (e) { /* 忽略 */ }
+  }
+
+  /* 预声明全部自定义 uniform 键，保证 PixiJS UniformGroup 同步签名稳定 */
+  function createUniforms() {
+    return {
+      uViewScale: [1, 1],
+      uViewOffset: [0, 0],
+      uMaskRange: 1, uOuterRange: 1, uSdfSize: 1, uEps: 1.25, uAaPx: 1.3,
+      uChamferWidth: 0, uChamferHeight: 0, uChamferFalloff: 0.35,
+      uReliefHeight: 0, uReliefSoft: 0, uBaseHeight: 0, uDepthScale: 1.2,
+      uBaseColor: [1, 1, 1], uAmbient: 0.2, uDiffuse: 0.5, uSpecular: 0.65,
+      uShininess: 42, uMetallic: 0.9, uRoughness: 0.2, uIor: 1.0,
+      uHoloOn: 0, uHueSpeed: 0, uHoloStrength: 0, uTime: 0,
+      uTexType: 0, uTexScope: 0, uTexDensity: 10, uTexDepth: 0,
+      uTexBlur: 0.35, uTexFalloff: 0.7, uCosA: 1, uSinA: 0,
+      uTexCenterPx: [0, 0], uBadgeRadius: 100,
+      uLightDir: [0, 0, 1], uLightColor: [1, 1, 1], uFillDir: [0, 0, 1],
+      uLightIntensity: 1.4, uAmbientLight: 0.4, uFillIntensity: 0.5,
+      uDebug: 0,
+    };
+  }
+
+  /**
+   * 将 state 同步到 uniform 纯对象（参数均以 2048px 为基准，按当前 SDF 分辨率缩放）
+   * @param target 纯对象（PixiJS Filter 的 uniforms 对象）
+   * @param st     全局状态
+   * @param sdf    sdf.generate 输出
+   * @param opts   { aaPx, time } 可选覆盖（默认由 renderer 维护 uTime/uAaPx/uViewScale/uViewOffset）
+   */
+  function syncUniforms(target, st, sdf, opts = {}) {
+    if (!target || !sdf) return;
+    const u = target.uniforms || target;
+    const res = sdf.res;
+    const s = res / 2048;
+
+    u.uMaskRange = sdf.maskRange;
+    u.uOuterRange = sdf.outerRange;
+    u.uSdfSize = res;
+    /* 法线采样步长：适度加大可平滑倒角峰值的高光锯齿（1.25 时细线边缘出现亮噪点） */
+    u.uEps = Math.max(2.0, 4.0 * s);
+    if (opts.aaPx != null) u.uAaPx = opts.aaPx;
+    if (opts.time != null) u.uTime = opts.time;
+
+    const L = st.layers;
+    u.uChamferWidth = L.chamferWidth * s;
+    u.uChamferHeight = L.chamferHeight * s;
+    u.uChamferFalloff = L.chamferFalloff;
+    u.uReliefHeight = L.reliefHeight * s;
+    u.uReliefSoft = L.reliefSoft * s;
+    u.uBaseHeight = L.baseHeight * s;
+    u.uDepthScale = L.depthScale;
+
+    const M = st.mat;
+    u.uBaseColor = M.baseColor.map(v => v / 255);
+    u.uAmbient = M.ambient;
+    u.uDiffuse = M.diffuse;
+    u.uSpecular = M.specular;
+    u.uShininess = M.shininess;
+    u.uMetallic = M.metallic;
+    u.uRoughness = M.roughness;
+    u.uIor = M.ior;
+    u.uHoloOn = M.hologram ? 1 : 0;
+    u.uHueSpeed = M.hueShiftSpeed;
+    u.uHoloStrength = M.hologramStrength;
+
+    const T = st.tex;
+    u.uTexType = T.type;
+    u.uTexScope = T.scope;
+    u.uTexDensity = T.density;
+    u.uTexDepth = T.depth * s;
+    u.uTexBlur = T.blur;
+    u.uTexFalloff = T.falloff;
+    const a = T.angle * Math.PI / 180;
+    u.uCosA = Math.cos(a);
+    u.uSinA = Math.sin(a);
+    u.uTexCenterPx = [(sdf.centerUv[0] - 0.5) * res, (sdf.centerUv[1] - 0.5) * res];
+    u.uBadgeRadius = sdf.badgeRadiusPx;
+
+    const dir = NS.lighting.lightDirFromPointer(st.light.px, st.light.py);
+    u.uLightDir = dir;
+    u.uLightColor = st.light.color;
+    u.uLightIntensity = st.light.intensity;
+    u.uAmbientLight = st.light.ambient;
+    u.uFillDir = NS.lighting.fillDirFrom(dir);
+    u.uFillIntensity = st.light.fill;
+
+    u.uDebug = st.debug ? 1 : 0;
+  }
+
+  /* 着色器编译/链接自检：在裸 GL 上编译顶点 + 片元，捕获并打印编译日志 */
+  function selfCheck() {
+    let gl = null;
+    try {
+      gl = NS.renderer && NS.renderer.gl;
+      if (!gl) {
+        const c = document.createElement('canvas');
+        gl = c.getContext('webgl') || c.getContext('experimental-webgl');
+      }
+      if (!gl) return 'GL 上下文不可用';
+
+      function compile(type, src, label) {
+        const sh = gl.createShader(type);
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        const ok = gl.getShaderParameter(sh, gl.COMPILE_STATUS);
+        const log = (gl.getShaderInfoLog(sh) || '').trim();
+        if (!ok) {
+          console.error('[徽章工作台] ' + label + ' 编译失败：\n' + log);
+          return { sh, err: label + ' 编译失败：' + log };
+        }
+        if (log) console.log('[徽章工作台] ' + label + ' 编译日志：' + log);
+        return { sh, err: null };
+      }
+
+      const vs = compile(gl.VERTEX_SHADER, VERTEX_SRC, '顶点着色器');
+      if (vs.err) return vs.err;
+      const fs = compile(gl.FRAGMENT_SHADER, readFragmentSrc(), '片元着色器');
+      if (fs.err) return fs.err;
+
+      const prog = gl.createProgram();
+      gl.attachShader(prog, vs.sh);
+      gl.attachShader(prog, fs.sh);
+      gl.linkProgram(prog);
+      const linked = gl.getProgramParameter(prog, gl.LINK_STATUS);
+      const plog = (gl.getProgramInfoLog(prog) || '').trim();
+      gl.deleteProgram(prog);
+      gl.deleteShader(vs.sh);
+      gl.deleteShader(fs.sh);
+
+      if (!linked) {
+        console.error('[徽章工作台] 着色器链接失败：\n' + plog);
+        return '着色器链接失败：' + plog;
+      }
+      console.log('[徽章工作台] 着色器编译/链接成功（顶点 + 片元）');
+      return null;
+    } catch (e) {
+      return '自检异常：' + e.message;
+    }
+  }
+
+  NS.shader = { VERTEX_SRC, readFragmentSrc, stripPrecisionLine, configurePixi, createUniforms, syncUniforms, selfCheck };
+})();

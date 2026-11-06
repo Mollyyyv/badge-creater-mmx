@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>徽章伪3D渲染工作台</title>
+<link rel="stylesheet" href="css/style.css">
+<script type="x-shader/x-fragment" id="badge-fragment-shader">
+precision mediump float;
+
+/* 徽章伪3D 片元着色器：距离场解码 → 高度场 → 邻域差分法线 → Blinn-Phong 光照 */
+/* 输入纹理（uSampler）为 SDF 距离场：R+G = 主体距离（16bit），B+A = 外轮廓距离（16bit） */
+/* 仅正视图：只做缩放/平移，不做侧向几何与旋转预览 */
+
+varying vec2 vTextureCoord;
+uniform sampler2D uSampler;
+/* SDF 距离场单独采样：不走 uSampler。
+ * 原因：精灵贴图会经 Pixi 预乘 alpha，而本纹理 A 通道是数据（外轮廓距离低字节），
+ * 预乘会破坏 rgb，产生同心环状伪影。独立 sampler 直接读取原始字节。 */
+uniform sampler2D uSdfTex;
+
+/* 视图变换：屏幕坐标映射回 SDF 纹理坐标（缩放/平移） */
+uniform vec2 uViewScale;
+uniform vec2 uViewOffset;
+
+/* SDF 参数 */
+uniform float uMaskRange;
+uniform float uOuterRange;
+uniform float uSdfSize;
+uniform float uEps;
+uniform float uAaPx;
+
+/* 立体分层参数（px@2048 基准，按分辨率缩放） */
+uniform float uChamferWidth;
+uniform float uChamferHeight;
+uniform float uChamferFalloff;
+uniform float uReliefHeight;
+uniform float uReliefSoft;
+uniform float uBaseHeight;
+uniform float uDepthScale;
+
+/* 材质参数 */
+uniform vec3 uBaseColor;
+uniform float uAmbient;
+uniform float uDiffuse;
+uniform float uSpecular;
+uniform float uShininess;
+uniform float uMetallic;
+uniform float uRoughness;
+uniform float uIor;
+uniform float uHoloOn;
+uniform float uHueSpeed;
+uniform float uHoloStrength;
+uniform float uTime;
+
+/* 程序化纹路参数 */
+uniform float uTexType;
+uniform float uTexScope;
+uniform float uTexDensity;
+uniform float uTexDepth;
+uniform float uTexBlur;
+uniform float uTexFalloff;
+uniform float uCosA;
+uniform float uSinA;
+uniform vec2 uTexCenterPx;
+uniform float uBadgeRadius;
+
+/* 光照参数 */
+uniform vec3 uLightDir;
+uniform vec3 uLightColor;
+uniform vec3 uFillDir;
+uniform float uLightIntensity;
+uniform float uAmbientLight;
+uniform float uFillIntensity;
+
+uniform float uDebug;
+
+/* 16bit 双通道距离解码（正值 = 徽章内部）。
+ * 通道在 GPU 上是归一化值 0..1，还原字节值须 ×255：
+ * 高字节 ×255×256 + 低字节 ×255，再 /65535 得打包前的 0..1。 */
+float maskDist(vec4 t) {
+  return ((t.r * 65280.0 + t.g * 255.0) / 65535.0 - 0.5) * 2.0 * uMaskRange;
+}
+float outerDist(vec4 t) {
+  return ((t.b * 65280.0 + t.a * 255.0) / 65535.0 - 0.5) * 2.0 * uOuterRange;
+}
+
+float texHeight(vec2 uv, float m);
+
+/* 分层高度场：镂空 = 0.0 → 底板 → 浮雕（软边）→ 外轮廓倒角隆起 → 纹路扰动 */
+float heightAt(vec2 uv) {
+  vec4 t = texture2D(uSdfTex, uv);
+  float m = maskDist(t);
+  if (m <= 0.0) return 0.0;
+  float o = max(outerDist(t), 0.0);
+  float h = uBaseHeight;
+  float rStart = uChamferWidth * 0.6;
+  h += uReliefHeight * (1.0 - smoothstep(rStart, rStart + uReliefSoft, m));
+  float uu = o / max(uChamferWidth, 0.5);
+  float pk = clamp(uChamferFalloff, 0.05, 0.95);
+  h += uChamferHeight * smoothstep(0.0, pk, uu) * (1.0 - smoothstep(pk, 1.0, uu));
+  h += texHeight(uv, m);
+  return h;
+}
+
+/* 程序化纹路（高度扰动）：0.0 无 / 1.0 同心圆 / 2.0 竖向拉丝 / 3.0 斜向拉丝 */
+float texHeight(vec2 uv, float m) {
+  if (uTexType < 0.5) return 0.0;
+  float scope = mix(
+    smoothstep(uChamferWidth * 0.6, uChamferWidth * 0.6 + uReliefSoft, m),
+    step(0.5, m),
+    uTexScope);
+  if (scope < 0.01) return 0.0;
+  vec2 p = (uv - 0.5) * uSdfSize;
+  p = mat2(uCosA, -uSinA, uSinA, uCosA) * p;
+  float n;
+  if (uTexType < 1.5) {
+    float rr = max(uBadgeRadius, 1.0);
+    float r = length(p - uTexCenterPx);
+    float fade = exp(-uTexFalloff * r / rr);
+    n = 0.5 + 0.5 * sin(r * uTexDensity * 6.28318 / rr);
+    n = 0.5 + (n - 0.5) * fade;
+  } else {
+    float fx = fract(p.x * uTexDensity / max(uBadgeRadius, 1.0));
+    float sharp = abs(fx - 0.5) * 2.0;
+    float soft = 0.5 + 0.5 * sin(p.x * uTexDensity * 6.28318 / max(uBadgeRadius, 1.0));
+    n = mix(sharp, soft, uTexBlur);
+  }
+  return (n - 0.5) * uTexDepth * scope;
+}
+
+/* HSV / RGB 互转（全息色相滚动用） */
+vec3 hsv2rgb(vec3 c) {
+  vec4 K = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
+  vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+  return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+}
+vec3 rgb2hsv(vec3 c) {
+  vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+  vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
+  vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+  float d = q.x - min(q.w, q.y);
+  float e = 1.0e-10;
+  return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+}
+
+/* 简化 Blinn-Phong + 菲涅尔 + 全息色散 */
+vec3 shade(vec3 N, vec3 base) {
+  vec3 V = vec3(0.0, 0.0, 1.0);
+  float NdotV = max(N.z, 0.0);
+
+  vec3 col = base * uAmbient * uAmbientLight;
+  float kd = uDiffuse * (1.0 - uMetallic);
+  float ndl = max(dot(N, uLightDir), 0.0);
+  float ndf = max(dot(N, uFillDir), 0.0);
+  col += base * kd * (ndl * uLightColor * uLightIntensity + ndf * uFillIntensity * 0.75);
+
+  vec3 Hv = normalize(uLightDir + V);
+  float ndh = max(dot(N, Hv), 0.0);
+  float ks = uSpecular * (1.0 - uRoughness * 0.65);
+
+  float lum = dot(base, vec3(0.2126, 0.7152, 0.0722));
+  float F0 = mix(0.04, lum, uMetallic);
+  if (uIor > 1.0) {
+    float tt = (uIor - 1.0) / (uIor + 1.0);
+    F0 = tt * tt;
+  }
+  float fres = F0 + (1.0 - F0) * pow(1.0 - NdotV, 5.0);
+
+  vec3 specCol = mix(vec3(1.0), base * 1.6, uMetallic);
+  col += specCol * ks * fres * pow(ndh, uShininess) * uLightIntensity;
+
+  if (uHoloOn > 0.5) {
+    float ang = atan(N.y, N.x);
+    float hue = uTime * uHueSpeed * 0.25 + ang * uHoloStrength * 0.4;
+    vec3 hsv = rgb2hsv(base);
+    hsv.y = max(hsv.y, 0.8);
+    hsv.z = max(hsv.z, 0.6);
+    float h = fract(hsv.x + hue);
+    vec3 hr = hsv2rgb(vec3(fract(h - 0.07 * uHoloStrength), hsv.y, hsv.z));
+    vec3 hg = hsv2rgb(vec3(fract(h), hsv.y, hsv.z));
+    vec3 hb = hsv2rgb(vec3(fract(h + 0.07 * uHoloStrength), hsv.y, hsv.z));
+    vec3 irid = vec3(hr.r, hg.g, hb.b);
+    float body = uAmbient * uAmbientLight + kd * (ndl * uLightIntensity + ndf * uFillIntensity);
+    col = mix(col, irid * body + irid * ks * pow(ndh, uShininess) * uLightIntensity, uHoloStrength * 0.85);
+  }
+  return col;
+}
+
+void main() {
+  /* 视图变换：屏幕坐标 → SDF 纹理坐标（正视图，仅缩放平移） */
+  vec2 sdfUv = (vTextureCoord - uViewOffset) / max(uViewScale, vec2(0.0001));
+
+  vec4 t = texture2D(uSdfTex, sdfUv);
+  float m0 = maskDist(t);
+
+  /* 调试视图：红 = 内部距离，蓝 = 外部距离 */
+  if (uDebug > 0.5) {
+    float dd = m0 / max(uMaskRange * 0.25, 0.001);
+    gl_FragColor = vec4(max(dd, 0.0), 0.0, max(-dd, 0.0), 1.0);
+    return;
+  }
+
+  /* 边缘抗锯齿：距离场零交叉处按屏幕像素宽度平滑 */
+  float alpha = smoothstep(-uAaPx, uAaPx, m0);
+  if (alpha <= 0.0) {
+    gl_FragColor = vec4(0.0);
+    return;
+  }
+
+  /* 法线：高度场邻域中心差分 */
+  vec2 ex = vec2(uEps / uSdfSize, 0.0);
+  vec2 ey = vec2(0.0, uEps / uSdfSize);
+  float hxp = heightAt(sdfUv + ex);
+  float hxm = heightAt(sdfUv - ex);
+  float hyp = heightAt(sdfUv + ey);
+  float hym = heightAt(sdfUv - ey);
+  vec3 N = normalize(vec3(-(hxp - hxm), -(hyp - hym), uEps * 2.0 / uDepthScale));
+
+  vec3 col = shade(N, uBaseColor);
+  /* 滤镜按预乘 alpha 合成：输出必须预乘，否则 alpha≈0 的边缘会把原色直接叠加成亮斑 */
+  gl_FragColor = vec4(col * alpha, alpha);
+}
+</script>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">✦ 徽章伪3D渲染工作台 <span class="sub">SVG → SDF → 高度场 → GLSL 着色</span></div>
+    <div class="spacer"></div>
+    <div class="progress" id="export-progress"><i id="export-progress-bar"></i></div>
+    <span class="plabel" id="export-progress-label"></span>
+    <select id="sel-export-res" title="导出分辨率（导出前重新生成高分辨率 SDF）">
+      <option value="1024">1024×1024</option>
+      <option value="2048" selected>2048×2048</option>
+      <option value="4096">4096×4096</option>
+    </select>
+    <button class="btn primary" id="btn-export">导出透明 PNG</button>
+  </header>
+
+  <main class="main">
+    <aside class="panel" id="panel">
+      <details class="sec" open>
+        <summary>源文件</summary>
+        <div class="sec-body">
+          <div class="dropzone" id="dropzone">拖拽 SVG 文件到这里<br><span class="dz-sub">或点击选择文件</span></div>
+          <input type="file" id="file-input" accept=".svg,image/svg+xml" hidden>
+          <div class="file-info" id="file-info">正在加载内置示例…</div>
+          <img class="svg-thumb" id="svg-thumb" alt="原始矢量预览">
+        </div>
+      </details>
+
+      <details class="sec" open>
+        <summary>材质</summary>
+        <div class="sec-body">
+          <select id="sel-mat"></select>
+          <div class="mat-swatch">
+            <span class="mat-dot" id="mat-dot"></span>
+            <div>
+              <div class="mat-name" id="mat-name"></div>
+              <div class="mat-desc" id="mat-desc"></div>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <details class="sec" open>
+        <summary>纹路 <span class="unit-hint">程序化生成 · 高度扰动</span></summary>
+        <div class="sec-body">
+          <select id="sel-tex"></select>
+          <div style="height:6px"></div>
+          <select id="sel-tex-scope"></select>
+          <div id="tex-sliders"></div>
+        </div>
+      </details>
+
+      <details class="sec" open>
+        <summary>立体参数 <span class="unit-hint">px@2048 基准</span></summary>
+        <div class="sec-body" id="layer-sliders"></div>
+      </details>
+
+      <details class="sec" open>
+        <summary>光源</summary>
+        <div class="sec-body">
+          <canvas class="light-disk" id="light-disk" width="132" height="132" title="拖拽设置主光方向：距圆心=仰角，角度=方位角"></canvas>
+          <div class="light-readout" id="light-readout"></div>
+          <div id="light-sliders"></div>
+        </div>
+      </details>
+
+      <details class="sec">
+        <summary>渲染与调试</summary>
+        <div class="sec-body">
+          <div class="row">
+            <span class="lbl">预览分辨率</span>
+            <select id="sel-preview-res" style="flex:1">
+              <option value="256">256 px</option>
+              <option value="512">512 px</option>
+              <option value="1024" selected>1024 px</option>
+              <option value="2048">2048 px</option>
+            </select>
+          </div>
+          <label class="check-row"><input type="checkbox" id="chk-debug"> SDF 距离场调试视图</label>
+          <button class="btn" id="btn-reset" style="width:100%">重置全部参数</button>
+          <div class="hint">预览使用低分辨率 SDF 保证流畅；导出时按所选分辨率重新生成高分辨率 SDF，输出透明背景 PNG。</div>
+        </div>
+      </details>
+    </aside>
+
+    <section class="stage">
+      <div class="canvas-wrap" id="canvas-wrap">
+        <div class="stage-tools">
+          <button class="btn" id="btn-zoom-out" title="缩小">−</button>
+          <button class="btn" id="btn-fit" title="适配窗口">适配</button>
+          <button class="btn" id="btn-zoom-in" title="放大">＋</button>
+          <span class="zoom-label" id="zoom-label">100%</span>
+        </div>
+        <div class="status-line" id="status-line">初始化…</div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="drop-overlay" id="drop-overlay">松开以导入 SVG</div>
+<div class="toast" id="toast"></div>
+
+<script src="vendor/pixi-7.4.2.min.js"></script>
+<script src="js/matrix.js"></script>
+<script src="js/parse-svg-path.js"></script>
+<script src="js/svg-path-contours.js"></script>
+<script src="js/svg-parser.js"></script>
+<script src="js/contours.js"></script>
+<script src="js/sdf.js"></script>
+<script src="js/materials.js"></script>
+<script src="js/lighting.js"></script>
+<script src="js/shader.js"></script>
+<script src="js/renderer.js"></script>
+<script src="js/exporter.js"></script>
+<script src="js/sample-svg.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>
