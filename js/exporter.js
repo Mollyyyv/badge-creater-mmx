@@ -57,11 +57,14 @@
     try {
       ensureExportRenderer();
 
-      /* 1. 高分辨率 SDF */
+      /* 1. 高分辨率 SDF（描边模式走中心线距离场，输出契约与 solid 完全同构） */
       NS.ui.setStatus(`导出：生成 ${res}² 距离场…`);
       NS.ui.setProgress(0.02, 'SDF');
-      const out = await NS.sdf.generate(state.parsed, state.geom, res,
-        p => NS.ui.setProgress(0.05 + p * 0.75, 'SDF'));
+      const out = state.effectiveMode === 'stroke'
+        ? await NS.strokeSdf.generate(state.parsed, res,
+          p => NS.ui.setProgress(0.05 + p * 0.75, 'SDF'))
+        : await NS.sdf.generate(state.parsed, state.geom, res,
+          p => NS.ui.setProgress(0.05 + p * 0.75, 'SDF'));
 
       /* 2. 上传 SDF 纹理 + 同步 uniform */
       NS.ui.setStatus(`导出：渲染着色（${res}²）…`);

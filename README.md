@@ -50,6 +50,17 @@ SVG 上传 ─► 解析(viewBox/变换/fill-rule，shape→path)
 - **mask 距离场**（全部图形，含镂空）：驱动 alpha、浮雕、内部纹理。
 - **外轮廓距离场**（仅外轮廓剪影）：驱动倒角，保证镂空区域保持 0 高度、无倒角边缘。
 
+### 描边线条模式（Stroke-SDF）
+
+渲染模式下拉（自动 / 实心填充 SDF / 描边线条 SDF）支持 `fill="none"` 的线稿 SVG（Lucide 线性图标、开放路径 stroke 图标）：
+
+- **自动检测**：内容含填充图形 → 实心管线；全部为描边 → 描边管线（含填充的图形强制路由实心）。
+- **中心线距离场**：`js/stroke-sdf.js` 提取描边曲线（`<circle>` 闭式快路径；路径展开为线段 + 三次贝塞尔，控制点烘焙元素矩阵、线宽随 √|det m| 缩放），逐像素求到中心线最短距离得 `field = halfStrokeW − dist`，仅线条区域凸起、内部镂空。
+- **编码与实心管线完全同构**：同一 16bit 双通道打包与 uniform 契约，着色器 / Pixi 滤镜 / 材质逻辑零修改；`maskRange = 最大线半宽`。
+- **边界**：贝塞尔分段总数 ≤ 128（超限警告并拒绝采样）；不支持端点/转角圆角扩展（linecap/linejoin 忽略）；开放路径不自动闭合（Z 仅补回起点线段）；布尔为 SDF 并（不支持差集/交集）。
+- **形态说明**：着色器浮雕随「到边界距离」递减，描边渲染为两侧抬起的凸沿 + 边缘倒角，而非中心圆顶；可用「浮雕/倒角」滑块调出多种压印观感。
+- **性能**：曲线按线宽细分 + 逐行包围盒裁剪 + 弦距离预过滤，直线/圆走闭式；典型图标 1024² 约 0.2–2 秒（异步分块带进度）。模式切换 300ms 防抖后全量重算。
+
 ## 徽章分层模型
 
 | 层 | 参数 | 说明 |
@@ -85,6 +96,7 @@ SVG 上传 ─► 解析(viewBox/变换/fill-rule，shape→path)
 | SVG 上传与解析 | `js/svg-parser.js`（含 `<use>`/变换累积/shape→path/基础文字） |
 | 路径轮廓提取 | `js/parse-svg-path.js`、`js/svg-path-contours.js`、`js/contours.js` |
 | SDF 生成 | `js/sdf.js`（精确 EDT，异步分块带进度） |
+| 描边 SDF 生成 | `js/stroke-sdf.js`（中心线距离场：贝塞尔牛顿投影 / 线段圆闭式，异步分块带进度） |
 | 片元着色器 | `index.html` 内 `<script type="x-shader/x-fragment">`（高度场/纹路/光照 GLSL 全内联） |
 | 顶点着色器 / uniform 同步 / 编译自检 | `js/shader.js` |
 | 材质参数切换 | `js/materials.js` |
@@ -105,6 +117,7 @@ SVG 上传 ─► 解析(viewBox/变换/fill-rule，shape→path)
 - 不支持 `clipPath`、`mask`、渐变填充、外部图像、外部字体（文本用 Canvas 系统字体渲染）。
 - 文本为栅格化参与，不参与外轮廓倒角；描边参与主体 mask，不参与倒角剪影。
 - 镂空按 SVG fill-rule 语义在**同一 path 内**分类（跨 path 嵌套的镂空请合并到同一 path 或使用 evenodd）。
+- 描边模式忽略 linecap/linejoin（线段端头为平头）、不支持差集/交集布尔；贝塞尔分段 ≤ 128。
 - 需要 WebGL1（GLSL ES 1.00）；透明导出依赖 `toBlob` + `preserveDrawingBuffer`/渲染纹理读回。
 
 ## 库来源说明

@@ -284,6 +284,8 @@
 
   NS.sdf = {
     generate,
+    fitTransform,   // SVG 内容盒 → 纹理适配仿射（描边 SDF 取景复用）
+    pack,           // 0..1 → 16bit 双通道字节（描边 SDF 打包复用）
     _test: { boundarySites, edt1d, edt2dSync, signedField, pack, fitTransform },
   };
 })();

@@ -21,6 +21,10 @@
       previewRes: 1024,
       exportRes: 2048,
       debug: false,
+      /* 渲染模式：auto 按内容检测（含填充→solid，纯描边→stroke），
+       * 切换触发几何重建 + 防抖全量重算（文档 3.2.2 / 3.3.3） */
+      renderMode: 'auto',
+      effectiveMode: null,
       parsed: null,
       geom: null,
       sdf: null,
@@ -69,6 +73,64 @@
 
   /* ================= SVG 装载与 SDF ================= */
 
+  function svgDim(parsed) {
+    const vb = parsed.viewBox;
+    return vb
+      ? Math.max(vb.w, vb.h)
+      : Math.max(parsed.width || 0, parsed.height || 0) || 240;
+  }
+
+  /* 渲染模式判定：手动 solid/stroke 优先；auto 按内容路由（文档 3.3.3：
+   * 含填充 → 实心 SDF，纯描边 → 描边 SDF） */
+  function detectMode(parsed, renderMode) {
+    if (renderMode === 'solid' || renderMode === 'stroke') return renderMode;
+    return parsed.entries.some(e => e.fill) ? 'solid' : 'stroke';
+  }
+
+  /* 按模式提取几何并写入 state.effectiveMode，失败返回 null（已弹错）。
+   * stroke 分支跳过闭合轮廓提取，用中心线几何合成 geom（outers/holes 空数组，
+   * allBBox/center/radius 由描边基元包围盒给出，供取景与 UI 复用） */
+  function buildGeom(parsed, dim) {
+    if (detectMode(parsed, state.renderMode) === 'stroke') {
+      let geo;
+      try {
+        geo = NS.strokeSdf.extractGeometry(parsed.entries);
+      } catch (err) {
+        NS.ui.toast('描边路径提取失败：' + err.message, true);
+        return null;
+      }
+      if (!geo.bbox) {
+        NS.ui.toast('未找到可渲染的描边路径（描边模式需要 fill="none" 的描边图形）', true);
+        NS.ui.setStatus('导入失败：无描边路径');
+        return null;
+      }
+      const bb = geo.bbox;
+      state.effectiveMode = 'stroke';
+      return {
+        outers: [], holes: [], hasOuter: true,
+        allBBox: bb,
+        outerBBox: bb,
+        center: [(bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2],
+        radius: Math.hypot(bb[2] - bb[0], bb[3] - bb[1]) / 2,
+        strokeInfo: { segCount: geo.segCount, maxHw: geo.maxHw },
+      };
+    }
+    let geom;
+    try {
+      geom = NS.contours.extract(parsed.entries, dim / 2048 * 0.4);
+    } catch (err) {
+      NS.ui.toast('轮廓提取失败：' + err.message, true);
+      return null;
+    }
+    if (!geom.hasOuter) {
+      NS.ui.toast('未找到可渲染的填充图形（徽章需要至少一个闭合填充轮廓）', true);
+      NS.ui.setStatus('导入失败：无填充轮廓');
+      return null;
+    }
+    state.effectiveMode = 'solid';
+    return geom;
+  }
+
   async function loadSvg(text, name) {
     if (!rendererReady) {
       NS.ui.toast('渲染引擎未就绪，无法预览（请先解决渲染引擎加载问题）', true);
@@ -91,22 +153,8 @@
       return;
     }
 
-    const vb = parsed.viewBox;
-    const dim = vb
-      ? Math.max(vb.w, vb.h)
-      : Math.max(parsed.width || 0, parsed.height || 0) || 240;
-    let geom;
-    try {
-      geom = NS.contours.extract(parsed.entries, dim / 2048 * 0.4);
-    } catch (err) {
-      NS.ui.toast('轮廓提取失败：' + err.message, true);
-      return;
-    }
-    if (!geom.hasOuter) {
-      NS.ui.toast('未找到可渲染的填充图形（徽章需要至少一个闭合填充轮廓）', true);
-      NS.ui.setStatus('导入失败：无填充轮廓');
-      return;
-    }
+    const geom = buildGeom(parsed, svgDim(parsed));
+    if (!geom) return;
 
     state.parsed = parsed;
     state.geom = geom;
@@ -119,6 +167,13 @@
 
   let sdfJob = 0; // 竞态令牌：仅最后一次构建生效
 
+  let rebuildTimer = 0;
+  // 防抖重建（300ms，文档 3.2.2）：模式切换等高频触发路径复用
+  function scheduleRebuild() {
+    clearTimeout(rebuildTimer);
+    rebuildTimer = setTimeout(() => rebuildSdf(), 300);
+  }
+
   // 渲染输出自检：渲染一帧后读回画布像素，若无可见图元则明确报告（防静默失败）
   async function verifyRenderOutput(token) {
     await new Promise(r => setTimeout(r, 150)); // 等 1-2 帧渲染
@@ -130,28 +185,39 @@
         NS.ui.toast('渲染自检失败：画布无可见图元。' + (glErr || '着色器编译/链接正常'), true);
         NS.ui.setStatus('渲染自检失败：' + (glErr || '画布无可见图元'));
       } else {
-        NS.ui.setStatus(`渲染自检通过：可见像素 ${stats.visible} · ${state.svgName} · 外轮廓 ${state.geom.outers.length} · 镂空 ${state.geom.holes.length}`);
+        NS.ui.setStatus(`渲染自检通过：可见像素 ${stats.visible} · ${state.svgName} · ${geomDesc()}`);
       }
     } catch (err) {
       NS.ui.toast('渲染自检出错：' + err.message, true);
     }
   }
 
+  /* 几何概要（模式相关：solid 报外轮廓/镂空数，stroke 报描边曲线段数） */
+  function geomDesc() {
+    return state.effectiveMode === 'stroke'
+      ? `描边曲线 ${state.geom.strokeInfo.segCount} 段`
+      : `外轮廓 ${state.geom.outers.length} · 镂空 ${state.geom.holes.length}`;
+  }
+
   async function rebuildSdf() {
     if (!state.parsed || !state.geom) return;
     const res = state.previewRes;
     const token = ++sdfJob;
+    const strokeMode = state.effectiveMode === 'stroke';
     try {
-      NS.ui.setStatus(`生成 ${res}² 距离场…`);
-      const out = await NS.sdf.generate(state.parsed, state.geom, res,
-        p => { if (token === sdfJob && (p * 10 | 0) % 3 === 0) NS.ui.setStatus(`生成 ${res}² 距离场… ${Math.round(p * 100)}%`); });
+      NS.ui.setStatus(`生成 ${res}² ${strokeMode ? '描边' : ''}距离场…`);
+      const out = strokeMode
+        ? await NS.strokeSdf.generate(state.parsed, res,
+          p => { if (token === sdfJob && (p * 10 | 0) % 3 === 0) NS.ui.setStatus(`生成 ${res}² 描边距离场… ${Math.round(p * 100)}%`); })
+        : await NS.sdf.generate(state.parsed, state.geom, res,
+          p => { if (token === sdfJob && (p * 10 | 0) % 3 === 0) NS.ui.setStatus(`生成 ${res}² 距离场… ${Math.round(p * 100)}%`); });
       if (token !== sdfJob) { // 已被更新的构建取代（像素数组随 GC 释放）
         return;
       }
       state.sdf = out;
       NS.renderer.setSdf(out);
       sync();
-      NS.ui.setStatus(`距离场 ${res}² · 徽章就绪 · 外轮廓 ${state.geom.outers.length} · 镂空 ${state.geom.holes.length}`);
+      NS.ui.setStatus(`距离场 ${res}² · 徽章就绪 · ${geomDesc()}`);
       verifyRenderOutput(token);
     } catch (err) {
       if (token !== sdfJob) return;
@@ -183,14 +249,38 @@
     },
     onExport() { NS.exporter.exportPng(state); },
 
+    /* 模式切换：重建几何 + 300ms 防抖全量重算（文档 3.2.2）。
+     * 目标模式与当前有效模式一致时仅记录选择、不重算；
+     * 几何重建失败（如对实心 SVG 强选描边）回滚选择并提示 */
+    onRenderMode(v) {
+      if (state.renderMode === v) return;
+      const prev = state.renderMode;
+      state.renderMode = v;
+      if (!state.parsed) return;
+      if (detectMode(state.parsed, v) === state.effectiveMode) return;
+      const geom = buildGeom(state.parsed, svgDim(state.parsed));
+      if (!geom) {
+        state.renderMode = prev;
+        NS.ui.resetAll();
+        return;
+      }
+      state.geom = geom;
+      NS.ui.setFileInfo(state.svgName, state.parsed, geom);
+      scheduleRebuild();
+    },
+
     onReset() {
       const prevRes = state.previewRes;
       const parsed = state.parsed, geom = state.geom, svgName = state.svgName, svgText = state.svgText;
+      /* 渲染模式是用户选择而非材质参数，重置时保留（文档 D5） */
+      const renderMode = state.renderMode, effectiveMode = state.effectiveMode;
       state = defaultState();
       state.parsed = parsed;
       state.geom = geom;
       state.svgName = svgName;
       state.svgText = svgText;
+      state.renderMode = renderMode;
+      state.effectiveMode = effectiveMode;
       NS.ui.resetAll();
       if (state.previewRes !== prevRes || !state.sdf) rebuildSdf();
       else sync();

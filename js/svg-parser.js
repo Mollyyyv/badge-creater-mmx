@@ -86,6 +86,26 @@
     return out;
   }
 
+  /* 绘制属性继承（SVG 继承语义：未声明时继承祖先有效值；
+   * Lucide 等图标常在根 <svg> 上声明 stroke / stroke-width / fill="none"，
+   * 不继承会导致线宽全按默认 1、且 fill 被误判为 SVG 默认实心填充） */
+  function inheritedStroke(node, parent) {
+    const style = parseInlineStyle(node.getAttribute('style'));
+    const pick = (name, dflt) => {
+      if (style[name] != null) return style[name];
+      const v = node.getAttribute(name);
+      return v != null && v !== '' ? v : dflt;
+    };
+    return {
+      stroke: pick('stroke', parent.stroke),
+      strokeWidth: pick('stroke-width', parent.strokeWidth),
+      strokeCap: pick('stroke-linecap', parent.strokeCap),
+      strokeJoin: pick('stroke-linejoin', parent.strokeJoin),
+      fill: pick('fill', parent.fill),
+      fillRule: pick('fill-rule', parent.fillRule),
+    };
+  }
+
   /* ---------- 形状 → path ---------- */
 
   function shapeToPath(tag, node) {
@@ -132,15 +152,16 @@
     }
   }
 
-  function addPathEntry(d, node, m, entries) {
+  function addPathEntry(d, node, m, entries, tag, st) {
     const style = parseInlineStyle(node.getAttribute('style'));
-    const fill = style['fill'] != null ? style['fill'] : (node.getAttribute('fill') || '');
-    const fillRule = style['fill-rule'] || node.getAttribute('fill-rule') || 'nonzero';
-    const stroke = style['stroke'] != null ? style['stroke'] : (node.getAttribute('stroke') || '');
-    const sw = parseSizeAttr(
-      style['stroke-width'] != null ? style['stroke-width'] : node.getAttribute('stroke-width'), 1);
+    const fillAttr = node.getAttribute('fill');
+    /* fill 优先级：内联 style > 元素属性 > 继承（未声明 = SVG 默认实心黑） */
+    const fill = style['fill'] != null ? style['fill']
+      : (fillAttr != null && fillAttr !== '' ? fillAttr : (st.fill || ''));
+    const fillRule = style['fill-rule'] || node.getAttribute('fill-rule') || st.fillRule || 'nonzero';
+    const sw = parseSizeAttr(st.strokeWidth, 1);
     const hasFill = fill !== 'none';
-    const hasStroke = stroke !== 'none' && sw > 0;
+    const hasStroke = st.stroke !== 'none' && sw > 0;
     if (!hasFill && !hasStroke) return;
     entries.push({
       kind: 'path',
@@ -150,10 +171,15 @@
       fillRule,
       stroke: hasStroke,
       strokeWidth: sw,
-      strokeCap: style['stroke-linecap'] || node.getAttribute('stroke-linecap') || 'butt',
-      strokeJoin: style['stroke-linejoin'] || node.getAttribute('stroke-linejoin') || 'miter',
+      strokeCap: st.strokeCap,
+      strokeJoin: st.strokeJoin,
       m,
       path2d: new Path2D(d),
+      /* 原始形状标签与参数：描边 SDF 对 <circle> 走闭式距离快路径（无需弧→贝塞尔近似） */
+      shape: tag,
+      shapeParams: tag === 'circle'
+        ? { cx: parseNum(node.getAttribute('cx'), 0), cy: parseNum(node.getAttribute('cy'), 0), r: parseNum(node.getAttribute('r'), 0) }
+        : null,
     });
   }
 
@@ -167,6 +193,9 @@
     const vis = node.getAttribute('visibility');
     if (vis === 'hidden' || vis === 'collapse') return;
 
+    const st = inheritedStroke(node, ctx.stroke);
+    const childCtx = { doc: ctx.doc, useDepth: ctx.useDepth, visited: ctx.visited, stroke: st };
+
     // <use>：同文档实例化（带递归保护）
     if (tag === 'use') {
       if (ctx.useDepth >= 8) return;
@@ -178,9 +207,7 @@
       const m = M.multiply(matrix, [1, 0, 0, 1, x, y]);
       if (!ctx.visited.has(target)) {
         ctx.visited.add(target);
-        walk(target, m, entries, {
-          doc: ctx.doc, useDepth: ctx.useDepth + 1, visited: ctx.visited,
-        });
+        walk(target, m, entries, { ...childCtx, useDepth: ctx.useDepth + 1 });
         ctx.visited.delete(target);
       }
       return;
@@ -193,19 +220,21 @@
     switch (tag) {
       case 'path': {
         const d = node.getAttribute('d');
-        if (d) addPathEntry(d, node, m, entries);
+        if (d) addPathEntry(d, node, m, entries, tag, st);
         return;
       }
       case 'rect': case 'circle': case 'ellipse': case 'line': case 'polygon': case 'polyline': {
         const d = shapeToPath(tag, node);
-        if (d) addPathEntry(d, node, m, entries);
+        if (d) addPathEntry(d, node, m, entries, tag, st);
         return;
       }
       case 'text': {
         const text = node.textContent;
         if (!text || !text.trim()) return;
         const style = parseInlineStyle(node.getAttribute('style'));
-        const fill = style['fill'] != null ? style['fill'] : (node.getAttribute('fill') || '');
+        const fillAttr = node.getAttribute('fill');
+        const fill = style['fill'] != null ? style['fill']
+          : (fillAttr != null && fillAttr !== '' ? fillAttr : (st.fill || ''));
         if (fill === 'none') return;
         entries.push({
           kind: 'text',
@@ -224,7 +253,7 @@
       }
       default:
         // <g> <a> <switch> <symbol> <svg> 等：递归子节点
-        for (const child of node.children) walk(child, m, entries, ctx);
+        for (const child of node.children) walk(child, m, entries, childCtx);
     }
   }
 
@@ -259,7 +288,12 @@
     }
 
     const entries = [];
-    const ctx = { doc, useDepth: 0, visited: new Set() };
+    const ctx = {
+      doc, useDepth: 0, visited: new Set(),
+      /* 根 <svg> 的绘制属性作为初始继承值（Lucide 依赖此继承 stroke-width 与 fill="none"） */
+      stroke: inheritedStroke(root,
+        { stroke: 'none', strokeWidth: 1, strokeCap: 'butt', strokeJoin: 'miter', fill: '', fillRule: 'nonzero' }),
+    };
     for (const child of root.children) walk(child, [1, 0, 0, 1, 0, 0], entries, ctx);
 
     return {

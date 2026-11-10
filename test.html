@@ -30,6 +30,7 @@
 <script src="js/svg-parser.js"></script>
 <script src="js/contours.js"></script>
 <script src="js/sdf.js"></script>
+<script src="js/stroke-sdf.js"></script>
 <script>
 (function () {
   'use strict';
@@ -182,6 +183,51 @@
       const ft = B.sdf._test.fitTransform({ x: 0, y: 0, w: 100, h: 50 }, 200, 100, 0);
       assertNear(ft.scale, 2, 1e-9);
       assertNear(ft.tx, 0, 1e-9); assertNear(ft.ty, 0, 1e-9);
+    });
+
+    // ---------- stroke-sdf ----------
+    await run('stroke-sdf', '贝塞尔投影 vs 暴力采样', () => {
+      const b = B.strokeSdf._test.cubicBasis(0, 0, 3, 2, 7, 4, 10, 6);
+      let brute = Infinity;
+      for (let i = 0; i <= 400; i++) {
+        const t = i / 400, t2 = t * t, t3 = t2 * t;
+        const x = b[0] * t3 + b[2] * t2 + b[4] * t + b[6];
+        const y = b[1] * t3 + b[3] * t2 + b[5] * t + b[7];
+        brute = Math.min(brute, Math.hypot(x - 3, y - 6));
+      }
+      const d = B.strokeSdf._test.cubicProject(3, 6, b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]);
+      assert(Math.abs(d - brute) <= 0.6, `投影 ${d.toFixed(3)} ≈ 暴力 ${brute.toFixed(3)}`);
+    });
+    await run('stroke-sdf', 'circle 快路径与 Z 开放路径', () => {
+      const p1 = B.svgParser.parse('<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="20" fill="none" stroke="#000" stroke-width="4"/></svg>');
+      const g1 = B.strokeSdf.extractGeometry(p1.entries);
+      assert(g1.prims.length === 1 && g1.prims[0].kind === 'circle', 'circle 闭式基元');
+      assertNear(g1.prims[0].hw, 2, 1e-9, '半宽');
+      const p2 = B.svgParser.parse('<svg viewBox="0 0 30 30"><path d="M0 0 L10 0 L10 10 Z" fill="none" stroke="#000" stroke-width="2"/></svg>');
+      const g2 = B.strokeSdf.extractGeometry(p2.entries);
+      assert(g2.prims.length === 3 && g2.prims[2].x1 === 0 && g2.prims[2].y1 === 0, 'Z 连回起点');
+    });
+    await run('stroke-sdf', '128 段上限抛错', () => {
+      let d = 'M0 0';
+      for (let i = 0; i < 129; i++) d += `Q${i * 2 + 1},${(i % 2) * 10 - 5} ${i * 2 + 2},0`;
+      const p = B.svgParser.parse(`<svg viewBox="0 0 262 20"><path d="${d}" fill="none" stroke="#000" stroke-width="2"/></svg>`);
+      let threw = false;
+      try { B.strokeSdf.extractGeometry(p.entries); } catch (e) { threw = /超过上限/.test(e.message); }
+      assert(threw, '应抛「超过上限」');
+    });
+    await run('stroke-sdf', '圆环字段端到端（64² 零交叉）', async () => {
+      const p = B.svgParser.parse('<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="20" fill="none" stroke="#000" stroke-width="4"/></svg>');
+      const out = await B.strokeSdf.generate(p, 64, null);
+      assert(out.res === 64 && out.pixels.length === 64 * 64 * 4, '输出契约');
+      const f = (x, y) => {
+        const o = (y * 64 + x) * 4;
+        const v = (out.pixels[o + 2] * 256 + out.pixels[o + 3]) / 65535;
+        return (v - 0.5) * 2 * out.maskRange;
+      };
+      assert(f(32, 32) <= -out.maskRange + 0.1, '圆心空心');
+      assert(f(53, 32) > 0.8, '中心线内部为正');
+      assert(f(55, 32) > 0 && f(56, 32) < 0, '外边界零交叉');
+      assert(f(51, 32) < 0 && f(52, 32) > 0, '内边界零交叉');
     });
 
     // ---------- 汇总 ----------

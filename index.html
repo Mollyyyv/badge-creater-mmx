@@ -300,9 +300,17 @@ void main() {
               <option value="2048">2048 px</option>
             </select>
           </div>
+          <div class="row">
+            <span class="lbl">渲染模式</span>
+            <select id="sel-render-mode" style="flex:1">
+              <option value="auto" selected>自动（按内容判定）</option>
+              <option value="solid">实心填充 SDF</option>
+              <option value="stroke">描边线条 SDF</option>
+            </select>
+          </div>
           <label class="check-row"><input type="checkbox" id="chk-debug"> SDF 距离场调试视图</label>
           <button class="btn" id="btn-reset" style="width:100%">重置全部参数</button>
-          <div class="hint">预览使用低分辨率 SDF 保证流畅；导出时按所选分辨率重新生成高分辨率 SDF，输出透明背景 PNG。</div>
+          <div class="hint">描边模式为 fill="none" 的线稿图标生成中心线距离场：仅线条凸起、内部镂空；含填充的图形会强制走实心管线。预览使用低分辨率 SDF 保证流畅；导出时按所选分辨率重新生成高分辨率 SDF，输出透明背景 PNG。</div>
         </div>
       </details>
     </aside>
@@ -331,6 +339,7 @@ void main() {
 <script src="js/svg-parser.js"></script>
 <script src="js/contours.js"></script>
 <script src="js/sdf.js"></script>
+<script src="js/stroke-sdf.js"></script>
 <script src="js/materials.js"></script>
 <script src="js/lighting.js"></script>
 <script src="js/shader.js"></script>

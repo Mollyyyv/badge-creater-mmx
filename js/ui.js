@@ -208,9 +208,11 @@
     const vbText = vb
       ? `viewBox ${vb.x} ${vb.y} ${vb.w}×${vb.h}`
       : '（无 viewBox，按轮廓包围盒适配）';
+    const geoText = geom.strokeInfo
+      ? `描边曲线 ${geom.strokeInfo.segCount} 段`
+      : `外轮廓 ${geom.outers.length} · 镂空 ${geom.holes.length}`;
     $('file-info').innerHTML = `<b>${escapeHtml(name)}</b><br>${vbText}<br>` +
-      `路径图形 ${parsed.entries.filter(e => e.kind === 'path').length} · ` +
-      `外轮廓 ${geom.outers.length} · 镂空 ${geom.holes.length}`;
+      `路径图形 ${parsed.entries.filter(e => e.kind === 'path').length} · ${geoText}`;
   }
 
   function setThumb(svgText) {
@@ -360,6 +362,7 @@
     $('btn-export').addEventListener('click', () => handlers.onExport());
     $('sel-preview-res').addEventListener('change', e => handlers.onPreviewRes(+e.target.value));
     $('chk-debug').addEventListener('change', e => handlers.onDebug(e.target.checked));
+    $('sel-render-mode').addEventListener('change', e => handlers.onRenderMode(e.target.value));
     $('btn-reset').addEventListener('click', () => handlers.onReset());
     $('btn-zoom-in').addEventListener('click', () => handlers.onZoom.in());
     $('btn-zoom-out').addEventListener('click', () => handlers.onZoom.out());
@@ -377,6 +380,7 @@
     lightColorInput.value = rgbToHex(state.light.color);
     lightColorVal.textContent = rgbToHex(state.light.color).toUpperCase();
     $('chk-debug').checked = state.debug;
+    $('sel-render-mode').value = state.renderMode;
     drawLightDisk();
     setLightReadout();
     updateTexVisibility();
