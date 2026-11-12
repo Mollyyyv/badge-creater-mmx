@@ -68,6 +68,18 @@ void main(void) {
       uLightDir: [0, 0, 1], uLightColor: [1, 1, 1], uFillDir: [0, 0, 1],
       uLightIntensity: 1.4, uAmbientLight: 0.4, uFillIntensity: 0.5,
       uDebug: 0,
+      /* 底座图层（uBaseSdfTex 纹理同 uSdfTex 模式：Filter 构造时注入占位） */
+      uBaseEnabled: 0,
+      uBaseMaskRange: 1, uBaseOuterRange: 1,
+      uBaseFillColor: [0.5, 0.38, 0.84],
+      uBaseOffsetPx: [0, 0],
+      uBmBaseColor: [1, 1, 1], uBmAmbient: 0.2, uBmDiffuse: 0.5, uBmSpecular: 0.65,
+      uBmShininess: 42, uBmMetallic: 0.9, uBmRoughness: 0.2, uBmIor: 1.0,
+      uBmHoloOn: 0, uBmHueSpeed: 0, uBmHoloStrength: 0,
+      /* 图案层独立位置 / 缩放 */
+      uShapeOffsetPx: [0, 0], uShapeScale: 1,
+      /* 图层调试视图：0 = 正常，1 = 只底色，2 = 只底座边框，3 = 只图案 */
+      uBaseDebug: 0,
     };
   }
 
@@ -136,6 +148,34 @@ void main(void) {
     u.uFillIntensity = st.light.fill;
 
     u.uDebug = st.debug ? 1 : 0;
+
+    /* 底座图层：仅在真实底座输出就绪时启用（防止占位白纹理 + enabled=1 整屏填充）；
+     * 边框材质与图案材质完全独立，从 PRESETS 注入 uBm* 组 */
+    const baseOut = opts.base || null;
+    u.uBaseEnabled = (st.base && st.base.enabled && baseOut) ? 1 : 0;
+    if (baseOut) {
+      u.uBaseMaskRange = baseOut.maskRange;
+      u.uBaseOuterRange = baseOut.outerRange;
+    }
+    if (st.base) {
+      u.uBaseFillColor = st.base.fillColor;
+      u.uBaseOffsetPx = [st.base.offset[0] * s, st.base.offset[1] * s];
+      const BM = NS.materials.PRESETS[st.base.borderMaterial] || NS.materials.PRESETS.gold;
+      u.uBmBaseColor = BM.baseColor.map(v => v / 255);
+      u.uBmAmbient = BM.ambient;
+      u.uBmDiffuse = BM.diffuse;
+      u.uBmSpecular = BM.specular;
+      u.uBmShininess = BM.shininess;
+      u.uBmMetallic = BM.metallic;
+      u.uBmRoughness = BM.roughness;
+      u.uBmIor = BM.ior;
+      u.uBmHoloOn = BM.hologram ? 1 : 0;
+      u.uBmHueSpeed = BM.hueShiftSpeed;
+      u.uBmHoloStrength = BM.hologramStrength;
+    }
+    u.uShapeOffsetPx = [st.shapeOffset[0] * s, st.shapeOffset[1] * s];
+    u.uShapeScale = st.shapeScale;
+    u.uBaseDebug = st.baseDebug || 0;
   }
 
   /* 着色器编译/链接自检：在裸 GL 上编译顶点 + 片元，捕获并打印编译日志 */
@@ -182,7 +222,11 @@ void main(void) {
         console.error('[徽章工作台] 着色器链接失败：\n' + plog);
         return '着色器链接失败：' + plog;
       }
-      console.log('[徽章工作台] 着色器编译/链接成功（顶点 + 片元）');
+      let budget = '';
+      try {
+        budget = ` · 片元 uniform 向量上限 ${gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS)}`;
+      } catch (e) { /* 忽略 */ }
+      console.log('[徽章工作台] 着色器编译/链接成功（顶点 + 片元）' + budget);
       return null;
     } catch (e) {
       return '自检异常：' + e.message;

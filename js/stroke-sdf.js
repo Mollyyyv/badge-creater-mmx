@@ -383,9 +383,10 @@
    * @param parsed svg-parser.parse 输出
    * @param N      输出分辨率（正方形）
    * @param onProgress 进度回调 0..1
+   * @param opts   可选 { baseRadiusScale }：底座开启时取景盒并入底座圆盘
    * @returns { res, pixels, maskRange, outerRange, centerUv, badgeRadiusPx, maskFill, outerFill, segCount }
    */
-  async function generate(parsed, N, onProgress) {
+  async function generate(parsed, N, onProgress, opts) {
     const geo = extractGeometry(parsed.entries);
     if (!geo.prims.length) {
       throw new Error('未找到描边路径（需要 fill="none" 的描边图形，可切换渲染模式）');
@@ -401,6 +402,37 @@
     if (vb.w < 1e-9 || vb.h < 1e-9) {
       vb = parsed.viewBox || { x: 0, y: 0, w: 240, h: 240 };
     }
+
+    /* 内容中心与真实包围半径（用户单位，以控制点包围盒中心为圆心）：
+     * 底座 centerUv / badgeRadiusPx 与实心管线同语义——内容包围圆。
+     * 旧实现取 viewBox 对角半长作半径：圆形描边内容虚增 √2 倍，底座边界
+     * 整环落到画布外（选圆/五边形时整屏纯色），且退化包围盒回退 viewBox 时
+     * 底座中心偏离内容中心。线/圆用端点/外缘，贝塞尔用 4 个控制点
+     * （控制点凸包包含曲线本体 → 保守上界），均加法向半宽。 */
+    const ccx = (bb[0] + bb[2]) / 2, ccy = (bb[1] + bb[3]) / 2;
+    let contentR = 0;
+    for (const p of geo.prims) {
+      let d;
+      if (p.kind === 'circle') {
+        d = Math.hypot(p.cx - ccx, p.cy - ccy) + p.r;
+      } else if (p.kind === 'line') {
+        d = Math.max(Math.hypot(p.x0 - ccx, p.y0 - ccy), Math.hypot(p.x1 - ccx, p.y1 - ccy));
+      } else {
+        d = Math.max(
+          Math.hypot(p.x0 - ccx, p.y0 - ccy), Math.hypot(p.x1 - ccx, p.y1 - ccy),
+          Math.hypot(p.x2 - ccx, p.y2 - ccy), Math.hypot(p.x3 - ccx, p.y3 - ccy));
+      }
+      d += p.hw;
+      if (d > contentR) contentR = d;
+    }
+    if (!(contentR > 0)) contentR = Math.hypot(vb.w, vb.h) / 2; // 理论不可达，保底
+
+    /* 底座开启：取景盒并入底座圆盘（与实心管线同语义，见 NS.sdf.baseAwareViewBox），
+     * 保证 badgeRadiusPx × radiusScale ≤ 纹理可用半宽，任意倍率底座完整可见 */
+    if (opts && opts.baseRadiusScale > 0) {
+      vb = NS.sdf.baseAwareViewBox(vb, ccx, ccy, contentR * opts.baseRadiusScale);
+    }
+
     const pad = Math.max(8, Math.round(N * 0.03));
     const fit = NS.sdf.fitTransform(vb, N, N, pad);
 
@@ -449,10 +481,10 @@
       maskRange,
       outerRange: maskRange,
       centerUv: [
-        ((vb.x + vb.w / 2) * fit.scale + fit.tx) / N,
-        ((vb.y + vb.h / 2) * fit.scale + fit.ty) / N,
+        (ccx * fit.scale + fit.tx) / N,
+        (ccy * fit.scale + fit.ty) / N,
       ],
-      badgeRadiusPx: Math.hypot(vb.w, vb.h) / 2 * fit.scale,
+      badgeRadiusPx: contentR * fit.scale,
       maskFill: inside / (N * N),
       outerFill: inside / (N * N),
       segCount: geo.segCount,

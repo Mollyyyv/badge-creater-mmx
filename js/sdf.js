@@ -214,6 +214,57 @@
     return { x: bb[0] - padX, y: bb[1] - padY, w: bb[2] - bb[0] + 2 * padX, h: bb[3] - bb[1] + 2 * padY };
   }
 
+  /* 内容中心 → 纹理 UV。fitTransform 的仿射为 X = x·scale + tx（tx 已含 −vb.x·scale），
+   * 不能再减一次 vb.x——旧实现写成 (center − vb.x)·scale + tx，等于重复平移：
+   * 内置示例偏移 3.8px，内容远离坐标原点（如 0..1024 viewBox 的居中徽章）可偏移
+   * 近半张画布 → 底座中心与图案中心不重合。 */
+  function contentCenterUv(geom, base, N) {
+    return [
+      (geom.center[0] * base.scale + base.tx) / N,
+      (geom.center[1] * base.scale + base.ty) / N,
+    ];
+  }
+
+  /* 内容真实包围圆半径（用户单位）。
+   * 旧实现用 bbox 对角半长 hypot(w,h)/2 充当 badgeRadiusPx：圆形内容虚增 √2 倍
+   * （内置示例 112 → 158.4），底座 R 随 fit 放大后远超画布半宽 → 圆形底座整屏纯色、
+   * 五边形只剩角落（底座形状边界根本进不了画布）。
+   * 正确语义：外轮廓顶点到中心（= geom.center，与 centerUv 同源）的最大距离，
+   * 即内容的最小包围圆半径；包围盒半长边兜底（顶点极值保证不低估），
+   * 无外轮廓时回退 geom.radius。 */
+  function contentRadius(geom) {
+    let r = 0;
+    if (geom.center && geom.outers) {
+      const cx = geom.center[0], cy = geom.center[1];
+      for (const pts of geom.outers) {
+        for (let i = 0; i < pts.length; i += 2) {
+          const d = Math.hypot(pts[i] - cx, pts[i + 1] - cy);
+          if (d > r) r = d;
+        }
+      }
+    }
+    if (geom.outerBBox) {
+      r = Math.max(r,
+        (geom.outerBBox[2] - geom.outerBBox[0]) / 2,
+        (geom.outerBBox[3] - geom.outerBBox[1]) / 2);
+    }
+    return r > 0 ? r : (geom.radius || 0);
+  }
+
+  /* 底座感知取景（实心/描边管线共用）：把底座圆盘（圆心 (cx,cy)、半径 R 用户单位）
+   * 并入取景盒。底座与图案共用同一 SDF 域，而 fit 只按内容盒取景——radiusScale
+   * 使 R×scale 超过纹理半宽时，底座边界整环落在纹理外，画布上只剩被纹理边缘
+   * 裁平的色块（圆＝四边裁平、菱形＝四顶点被裁、三角/五边＝顶部顶点被裁）。
+   * 并集保证取景盒宽高 ≥ 2R → fit 后 R×scale ≤ (N−2pad)/2，任意倍率完整可见。 */
+  function baseAwareViewBox(vb, cx, cy, R) {
+    if (!(R > 0)) return vb;
+    const x = Math.min(vb.x, cx - R);
+    const y = Math.min(vb.y, cy - R);
+    const x2 = Math.max(vb.x + vb.w, cx + R);
+    const y2 = Math.max(vb.y + vb.h, cy + R);
+    return { x, y, w: x2 - x, h: y2 - y };
+  }
+
   /* ================= 主入口 ================= */
 
   /**
@@ -222,13 +273,23 @@
    * @param geom   contours.extract 输出
    * @param N      输出分辨率（正方形）
    * @param onProgress 进度回调 0..1
-   * @returns { res, texture, maskRange, outerRange, centerUv, badgeRadiusPx }
+   * @param opts   可选 { baseRadiusScale }：底座开启时传入当前倍率，
+   *               取景盒并入底座圆盘（contentRadius × baseRadiusScale），
+   *               保证底座任意倍率下完整落在纹理域内
+   * @returns { res, texture, maskRange, outerRange, centerUv,
+   *            badgeRadiusPx（内容真实包围圆半径 × fit 缩放，底座取尺寸用） }
    */
-  async function generate(parsed, geom, N, onProgress) {
+  async function generate(parsed, geom, N, onProgress, opts) {
     /* 优先按内容包围盒取景（viewBox 常带大量留白，内容会缩得很小） */
-    const vb = (geom.allBBox && bboxToViewBox(geom.allBBox))
+    let vb = (geom.allBBox && bboxToViewBox(geom.allBBox))
       || parsed.viewBox
       || bboxToViewBox([0, 0, 240, 240]);
+    /* 底座开启：取景盒并入底座圆盘（见 baseAwareViewBox）。
+     * badgeRadiusPx 随后 = contentRadius × 缩小后的 base.scale，自动 ≤ 可用半宽。 */
+    if (opts && opts.baseRadiusScale > 0) {
+      vb = baseAwareViewBox(vb, geom.center[0], geom.center[1],
+        contentRadius(geom) * opts.baseRadiusScale);
+    }
     const pad = Math.max(8, Math.round(N * 0.03));
     const base = fitTransform(vb, N, N, pad);
 
@@ -272,11 +333,8 @@
       pixels: px, // 原始 RGBA 字节，由 PixiJS Texture.fromBuffer 直传 GPU（不经 Canvas 二次编码）
       maskRange,
       outerRange,
-      centerUv: [
-        ((geom.center[0] - vb.x) * base.scale + base.tx) / N,
-        ((geom.center[1] - vb.y) * base.scale + base.ty) / N,
-      ],
-      badgeRadiusPx: geom.radius * base.scale,
+      centerUv: contentCenterUv(geom, base, N),
+      badgeRadiusPx: contentRadius(geom) * base.scale,
       maskFill,
       outerFill,
     };
@@ -285,7 +343,8 @@
   NS.sdf = {
     generate,
     fitTransform,   // SVG 内容盒 → 纹理适配仿射（描边 SDF 取景复用）
+    baseAwareViewBox, // 取景盒并入底座圆盘（描边 SDF 复用）
     pack,           // 0..1 → 16bit 双通道字节（描边 SDF 打包复用）
-    _test: { boundarySites, edt1d, edt2dSync, signedField, pack, fitTransform },
+    _test: { boundarySites, edt1d, edt2dSync, signedField, pack, fitTransform, contentCenterUv, contentRadius, baseAwareViewBox },
   };
 })();

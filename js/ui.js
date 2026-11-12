@@ -17,6 +17,10 @@
   let lightSliderEls = {};
   let lightColorInput = null;
   let lightColorVal = null;
+  let shapeSliderEls = {};
+  let baseSliderEls = {};
+  let baseFillInput = null;
+  let baseFillVal = null;
 
   const $ = id => document.getElementById(id);
   const el = (tag, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; return e; };
@@ -50,10 +54,28 @@
       ambient: { label: '环境光', min: 0, max: 1.5, step: 0.05 },
       fill: { label: '补光强度', min: 0, max: 1.5, step: 0.05 },
     },
+    /* 图案层独立位置 / 缩放（px@2048 基准，纯 UV 变换零 SDF 重算） */
+    shape: {
+      offsetX: { label: '图案位置 X', min: -400, max: 400, step: 1 },
+      offsetY: { label: '图案位置 Y', min: -400, max: 400, step: 1 },
+      scale: { label: '图案缩放', min: 0.5, max: 2, step: 0.05 },
+    },
+    /* 底座：大小倍率 / 边框宽度（触发底座重建）与独立位置（纯 uniform） */
+    base: {
+      radiusScale: { label: '底座大小', min: 0.6, max: 2, step: 0.02 },
+      borderWidth: { label: '边框宽度', min: 0, max: 120, step: 1 },
+      offsetX: { label: '底座位置 X', min: -400, max: 400, step: 1 },
+      offsetY: { label: '底座位置 Y', min: -400, max: 400, step: 1 },
+    },
   };
 
   const TEX_KEYMAP = { density: 'texDensity', depth: 'texDepth', blur: 'texBlur', angle: 'texAngle', falloff: 'texFalloff' };
   const LIGHT_KEYMAP = { intensity: 'lightIntensity', ambient: 'ambientLight', fill: 'fillIntensity' };
+  const SHAPE_KEYMAP = { offsetX: 'shapeOffsetX', offsetY: 'shapeOffsetY', scale: 'shapeScale' };
+  const BASE_KEYMAP = { radiusScale: 'baseRadiusScale', borderWidth: 'baseBorderWidth', offsetX: 'baseOffsetX', offsetY: 'baseOffsetY' };
+
+  /* 底座底色快捷取色（预设常用徽章底色） */
+  const FILL_SWATCH_COLORS = ['#8060D6', '#5B3FA8', '#1F6FB2', '#B23B3B', '#2E8B57', '#C9872E', '#E8E2D0', '#22262E'];
 
   /* ---------- 工具 ---------- */
 
@@ -123,6 +145,39 @@
     for (const k of Object.keys(texSliderEls)) {
       texSliderEls[k].row.style.display = SLIDERS.tex[k].show.includes(t) ? '' : 'none';
     }
+  }
+
+  /* ---------- 底座面板 ---------- */
+
+  function updateBaseMat() {
+    const m = NS.materials.PRESETS[state.base.borderMaterial] || NS.materials.PRESETS.gold;
+    const dot = $('base-mat-dot');
+    dot.style.background = m.hologram
+      ? 'conic-gradient(#f55, #fa5, #ff5, #5f5, #5ff, #55f, #f5f, #f55)'
+      : `rgb(${m.baseColor.join(',')})`;
+    $('base-mat-name').textContent = m.name;
+    $('base-mat-desc').textContent = m.hologram
+      ? `全息 · 色散 ${m.hologramStrength} · 滚动 ${m.hueShiftSpeed}`
+      : `高光 ${m.specular} · 金属 ${m.metallic} · 粗糙 ${m.roughness} · 光泽 ${m.shininess}`;
+  }
+
+  function updateBaseFill() {
+    if (!baseFillInput) return;
+    baseFillInput.value = rgbToHex(state.base.fillColor);
+    baseFillVal.textContent = rgbToHex(state.base.fillColor).toUpperCase();
+  }
+
+  function updateBase() {
+    if (!baseSliderEls.radiusScale) return; // 尚未初始化
+    $('chk-base').checked = state.base.enabled;
+    $('sel-base-shape').value = state.base.shape;
+    $('sel-base-material').value = state.base.borderMaterial;
+    $('sel-base-debug').value = String(state.baseDebug || 0);
+    setSlider(baseSliderEls.borderWidth, state.base.borderWidth);
+    setSlider(baseSliderEls.offsetX, state.base.offset[0]);
+    setSlider(baseSliderEls.offsetY, state.base.offset[1]);
+    updateBaseMat();
+    updateBaseFill();
   }
 
   /* ---------- 光源圆盘 ---------- */
@@ -215,10 +270,21 @@
       `路径图形 ${parsed.entries.filter(e => e.kind === 'path').length} · ${geoText}`;
   }
 
+  function setFileInfoCleared() {
+    $('file-info').innerHTML = '（未加载图案：底座可独立渲染，或拖入 SVG 重新开始）';
+  }
+
   function setThumb(svgText) {
-    if (thumbUrl) URL.revokeObjectURL(thumbUrl);
+    if (thumbUrl) { URL.revokeObjectURL(thumbUrl); thumbUrl = null; }
+    const img = $('svg-thumb');
+    if (!svgText) {
+      img.removeAttribute('src');
+      img.style.display = 'none'; // 移除图案后隐藏缩略图
+      return;
+    }
+    img.style.display = '';
     thumbUrl = URL.createObjectURL(new Blob([svgText], { type: 'image/svg+xml' }));
-    $('svg-thumb').src = thumbUrl;
+    img.src = thumbUrl;
   }
 
   /* ---------- 状态显示 ---------- */
@@ -323,6 +389,81 @@
     lightWrap.appendChild(colorRow);
     initLightDisk();
 
+    // 图案层独立位置 / 缩放（左侧面板）
+    const shapeWrap = $('shape-layer-sliders');
+    for (const k of Object.keys(SLIDERS.shape)) {
+      const v = k === 'offsetX' ? state.shapeOffset[0]
+        : k === 'offsetY' ? state.shapeOffset[1] : state.shapeScale;
+      shapeSliderEls[k] = makeSlider(shapeWrap, { ...SLIDERS.shape[k], value: v }, SHAPE_KEYMAP[k]);
+    }
+    $('btn-reset-shape-layer').addEventListener('click', () => {
+      handlers.onParam('shapeOffsetX', 0);
+      handlers.onParam('shapeOffsetY', 0);
+      handlers.onParam('shapeScale', 1);
+      setSlider(shapeSliderEls.offsetX, 0);
+      setSlider(shapeSliderEls.offsetY, 0);
+      setSlider(shapeSliderEls.scale, 1);
+    });
+    $('btn-clear-svg').addEventListener('click', () => handlers.onClearSvg());
+
+    // 底座面板（右侧）
+    $('chk-base').addEventListener('change', e => handlers.onParam('baseEnabled', e.target.checked));
+    const selBaseShape = $('sel-base-shape');
+    for (const k of Object.keys(NS.baseSdf.SHAPES)) {
+      const o = el('option');
+      o.value = k;
+      o.textContent = NS.baseSdf.SHAPES[k].label;
+      selBaseShape.appendChild(o);
+    }
+    selBaseShape.addEventListener('change', () => handlers.onParam('baseShape', selBaseShape.value));
+
+    const selBaseMat = $('sel-base-material');
+    for (const k of NS.materials.KEYS) {
+      const o = el('option');
+      o.value = k;
+      o.textContent = NS.materials.PRESETS[k].name;
+      selBaseMat.appendChild(o);
+    }
+    selBaseMat.addEventListener('change', () => handlers.onParam('baseBorderMaterial', selBaseMat.value));
+
+    /* 图层调试视图（只底色 / 只底座边框 / 只图案）：纯 uniform，即时切换 */
+    const selBaseDebug = $('sel-base-debug');
+    selBaseDebug.addEventListener('change', () => handlers.onParam('baseDebug', Number(selBaseDebug.value)));
+
+    const baseWrap = $('base-sliders');
+    for (const k of Object.keys(SLIDERS.base)) {
+      const v = k === 'radiusScale' ? state.base.radiusScale
+        : k === 'borderWidth' ? state.base.borderWidth
+        : k === 'offsetX' ? state.base.offset[0] : state.base.offset[1];
+      baseSliderEls[k] = makeSlider(baseWrap, { ...SLIDERS.base[k], value: v }, BASE_KEYMAP[k]);
+    }
+
+    baseFillInput = $('base-fill-color');
+    baseFillVal = $('base-fill-val');
+    baseFillInput.addEventListener('input', () => {
+      handlers.onParam('baseFillColor', hexToRgb01(baseFillInput.value));
+      baseFillVal.textContent = baseFillInput.value.toUpperCase();
+    });
+    const swatchWrap = $('base-fill-swatches');
+    for (const c of FILL_SWATCH_COLORS) {
+      const b = el('button', 'swatch');
+      b.style.background = c;
+      b.title = c.toUpperCase();
+      b.addEventListener('click', () => {
+        baseFillInput.value = c;
+        handlers.onParam('baseFillColor', hexToRgb01(c));
+        baseFillVal.textContent = c.toUpperCase();
+      });
+      swatchWrap.appendChild(b);
+    }
+    $('btn-reset-base-layer').addEventListener('click', () => {
+      handlers.onParam('baseOffsetX', 0);
+      handlers.onParam('baseOffsetY', 0);
+      setSlider(baseSliderEls.offsetX, 0);
+      setSlider(baseSliderEls.offsetY, 0);
+    });
+    updateBase();
+
     // 上传
     const dz = $('dropzone');
     dz.addEventListener('click', () => $('file-input').click());
@@ -379,6 +520,12 @@
     for (const k of Object.keys(lightSliderEls)) setSlider(lightSliderEls[k], state.light[k]);
     lightColorInput.value = rgbToHex(state.light.color);
     lightColorVal.textContent = rgbToHex(state.light.color).toUpperCase();
+    for (const k of Object.keys(shapeSliderEls)) {
+      const v = k === 'offsetX' ? state.shapeOffset[0]
+        : k === 'offsetY' ? state.shapeOffset[1] : state.shapeScale;
+      setSlider(shapeSliderEls[k], v);
+    }
+    updateBase();
     $('chk-debug').checked = state.debug;
     $('sel-render-mode').value = state.renderMode;
     drawLightDisk();
@@ -388,6 +535,7 @@
 
   NS.ui = {
     init, resetAll, toast, setStatus, setProgress, setExporting, setZoomLabel,
-    setFileInfo, setThumb, updateMat, updateTexVisibility,
+    setFileInfo, setFileInfoCleared, setThumb, updateMat, updateTexVisibility,
+    updateBase, updateBaseMat, updateBaseFill,
   };
 })();

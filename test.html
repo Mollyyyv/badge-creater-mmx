@@ -18,7 +18,7 @@
 </head>
 <body>
 <h1>徽章伪3D工作台 · 纯模块自测</h1>
-<p style="color:#8b93a3;font-size:13px">覆盖：矩阵解析、SVG 路径解析、圆弧→贝塞尔、轮廓提取、镂空分类、精确 EDT、SDF 打包、SVG 解析。不依赖 PixiJS / WebGL，可离线运行。</p>
+<p style="color:#8b93a3;font-size:13px">覆盖：矩阵解析、SVG 路径解析、圆弧→贝塞尔、轮廓提取、镂空分类、精确 EDT、SDF 打包、SVG 解析、描边中心线距离场、底座图层距离场。不依赖 PixiJS / WebGL，可离线运行。</p>
 <table id="tbl">
   <tr><th>模块</th><th>用例</th><th>结果</th><th>详情</th></tr>
 </table>
@@ -31,6 +31,7 @@
 <script src="js/contours.js"></script>
 <script src="js/sdf.js"></script>
 <script src="js/stroke-sdf.js"></script>
+<script src="js/base-sdf.js"></script>
 <script>
 (function () {
   'use strict';
@@ -228,6 +229,83 @@
       assert(f(53, 32) > 0.8, '中心线内部为正');
       assert(f(55, 32) > 0 && f(56, 32) < 0, '外边界零交叉');
       assert(f(51, 32) < 0 && f(52, 32) > 0, '内边界零交叉');
+    });
+
+    // ---------- base-sdf ----------
+    await run('base-sdf', '正多边形距离闭式（圆/方/菱/三角/五边）', () => {
+      const T = B.baseSdf._test;
+      assertNear(T.polySdf(3, 4, 10, 0, 0), 5, 1e-9, '圆勾股点');
+      assertNear(T.polySdf(0, 0, 10, 4, 45), 10 / Math.SQRT2, 1e-9, '正方形中心');
+      assertNear(T.polySdf(0, 0, 10, 4, 0), 10 / Math.SQRT2, 1e-9, '菱形中心');
+      assertNear(T.polySdf(0, 0, 10, 3, -90), 5, 1e-9, '三角形中心 = R/2');
+      assertNear(T.polySdf(0, 0, 10, 5, -90), 10 * Math.cos(Math.PI / 5), 1e-9, '五边形中心 = R·cos36°');
+      assert(T.polySdf(20, 0, 10, 4, 45) < 0 && T.polySdf(0, -20, 10, 3, -90) < 0, '外点符号为负');
+    });
+    await run('base-sdf', '64² 圆底座：固体 + 边框环端到端', async () => {
+      const shapeOut = { res: 64, centerUv: [0.5, 0.5], badgeRadiusPx: 20, maskRange: 1, outerRange: 1 };
+      const out = await B.baseSdf.generate(shapeOut, 64,
+        { shape: 'circle', radiusScale: 1, borderWidth: 64 });
+      assert(out.res === 64 && out.pixels.length === 64 * 64 * 4, '输出契约');
+      const fS = (x, y) => {
+        const o = (y * 64 + x) * 4;
+        const v = (out.pixels[o] * 256 + out.pixels[o + 1]) / 65535;
+        return (v - 0.5) * 2 * out.maskRange;
+      };
+      const fSt = (x, y) => {
+        const o = (y * 64 + x) * 4;
+        const v = (out.pixels[o + 2] * 256 + out.pixels[o + 3]) / 65535;
+        return (v - 0.5) * 2 * out.outerRange;
+      };
+      assert(fS(32, 32) > 0, '圆心固体场为正');
+      assert(fS(51, 32) > 0 && fS(52, 32) < 0, '固体场零交叉在 R=20');
+      assert(fSt(49, 32) < 0 && fSt(50, 32) > 0, '边框场内零交叉在 R−bw=18');
+      assert(fSt(51, 32) > 0 && fSt(52, 32) < 0, '边框场外零交叉在 R=20');
+      assert(fSt(32, 32) < 0, '环内空心');
+    });
+    await run('base-sdf', 'borderWidth=0 无边框 / ≥R 钳制 / radiusScale', async () => {
+      const shapeOut = { res: 64, centerUv: [0.5, 0.5], badgeRadiusPx: 20, maskRange: 1, outerRange: 1 };
+      const o1 = await B.baseSdf.generate(shapeOut, 64,
+        { shape: 'circle', radiusScale: 1, borderWidth: 0 });
+      assert(o1.outerFill === 0, '无边框 → outerFill=0');
+      const o2 = await B.baseSdf.generate(shapeOut, 64,
+        { shape: 'circle', radiusScale: 1, borderWidth: 4096 });
+      assertNear(o2.borderWpx, 18, 1e-9, 'borderWidth≥R 钳制为 R×0.9');
+      const o3 = await B.baseSdf.generate(shapeOut, 64,
+        { shape: 'circle', radiusScale: 1.5, borderWidth: 0 });
+      assertNear(o3.badgeRadiusPx, 30, 1e-9, 'radiusScale 1.5 → 半径 30');
+    });
+    await run('base-sdf', 'blankShape 全负场', () => {
+      const out = B.baseSdf.blankShape(64);
+      assert(out.pixels.every(b => b === 0) && out.maskFill === 0, '全零像素 + 零填充率');
+      const f = (x, y) => {
+        const o = (y * 64 + x) * 4;
+        const v = (out.pixels[o] * 256 + out.pixels[o + 1]) / 65535;
+        return (v - 0.5) * 2 * out.maskRange;
+      };
+      assert(f(32, 32) <= 0, '图案层处处不可见');
+    });
+    await run('base-sdf', '形状感知深内部带回归（旧圆形带多边形错乱）', async () => {
+      /* 旧实现深带 = 以 Rin−maxH_stroke 为半径的圆；多边形边中点方向月牙区
+       * 的外部像素被错钳成实心填充、边框环边中点段被抹除。新实现按内切圆半径
+       * 分固体/边框两条深带。探针均在旧带内且真值明确，旧代码全部失守。 */
+      const dec = (out, off) => (x, y) => {
+        const o = (y * out.res + x) * 4 + off;
+        const v = (out.pixels[o] * 256 + out.pixels[o + 1]) / 65535;
+        return (v - 0.5) * 2 * (off ? out.outerRange : out.maskRange);
+      };
+      const t1 = await B.baseSdf.generate({ res: 128, centerUv: [0.5, 0.5], badgeRadiusPx: 60, maskRange: 1, outerRange: 1 }, 128,
+        { shape: 'triangle', radiusScale: 1, borderWidth: 0 });
+      const fS1 = dec(t1, 0);
+      const truth1 = T.polySdf(30.5, -17.5, 60, 3, -90); /* (94,46)：d≈35.2 在旧深带(≤41.5)内、形外 */
+      assert(truth1 < -4 && fS1(94, 46) < 0, '三角形边中点月牙区不溢出实心填充');
+      assertNear(fS1(94, 46), truth1, 0.01, '三角形月牙区与闭式一致');
+      const t2 = await B.baseSdf.generate({ res: 512, centerUv: [0.5, 0.5], badgeRadiusPx: 280, maskRange: 1, outerRange: 1 }, 512,
+        { shape: 'pentagon', radiusScale: 1, borderWidth: 28 });
+      const fS2 = dec(t2, 0), fSt2 = dec(t2, 2);
+      const truth2 = Math.min(T.polySdf(211.5, 69.5, 280, 5, -90), -T.polySdf(211.5, 69.5, 273, 5, -90));
+      /* (467,325)：d≈222.6 在旧深带(≤223)内、边框环带内 */
+      assert(truth2 > 1 && fSt2(467, 325) > 0 && fS2(467, 325) > 0, '五边形边框环边中点段保留（⊆ 固体区）');
+      assertNear(fSt2(467, 325), truth2, 0.02, '五边形边框场与闭式一致');
     });
 
     // ---------- 汇总 ----------

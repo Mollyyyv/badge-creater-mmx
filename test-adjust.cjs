@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 require('./test-shims.cjs');   // window / Path2D / DOMParser 垫片
 
-for (const f of ['matrix', 'parse-svg-path', 'svg-path-contours', 'contours', 'svg-parser', 'adjust']) {
+for (const f of ['matrix', 'parse-svg-path', 'svg-path-contours', 'contours', 'svg-parser', 'sdf', 'adjust']) {
   const code = fs.readFileSync(path.join(__dirname, 'js', f + '.js'), 'utf8');
   require('vm').runInThisContext(code, { filename: f + '.js' });
 }
@@ -159,6 +159,72 @@ async function test(name, fn) {
     assert(new globalThis.Path2D(d), 'Path2D 构建成功');
     const polys = B.svgPathContours.contoursFromCommands(cmds, FINE_TOL);
     assert(polys.length === 2, '两条子路径保留');
+  });
+
+  await test('badgeRadiusPx 语义：内容真实包围圆半径（不再用 bbox 对角半长）', () => {
+    /* 圆：真实半径 100；旧 hypot(w,h)/2 ≈ 141.42 虚增 √2，底座边界会出画布 */
+    const pc = B.svgParser.parse('<svg viewBox="0 0 240 240"><circle cx="120" cy="120" r="100" fill="#000"/></svg>');
+    const gc = B.contours.extract(pc.entries, FINE_TOL);
+    assertNear(B.sdf._test.contentRadius(gc), 100, 0.5, '圆内容 → 100（非 141.4）');
+    /* 正方形：顶点在四角，真实包围圆半径 = 对角半长（与旧值相同，属正确情形） */
+    const ps = B.svgParser.parse('<svg viewBox="0 0 240 240"><rect x="20" y="20" width="200" height="200" fill="#000"/></svg>');
+    const gs = B.contours.extract(ps.entries, FINE_TOL);
+    assertNear(B.sdf._test.contentRadius(gs), Math.hypot(100, 100), 1e-6, '正方形内容 → 对角半长 141.42');
+    /* 宽扁内容：bbox 半长边兜底（不小于 100） */
+    const pw = B.svgParser.parse('<svg viewBox="0 0 240 60"><rect x="20" y="20" width="200" height="20" fill="#000"/></svg>');
+    const gw = B.contours.extract(pw.entries, FINE_TOL);
+    assert(B.sdf._test.contentRadius(gw) >= 100 - 1e-6, '宽扁内容 ≥ 半长边 100');
+    /* 无外轮廓 → 回退 geom.radius */
+    assertNear(B.sdf._test.contentRadius({ center: [50, 50], outers: [], outerBBox: null, radius: 42 }), 42, 1e-9,
+      '无外轮廓回退 geom.radius');
+  });
+
+  await test('centerUv 语义：取景仿射一次映射（远离原点的内容不再重复平移）', () => {
+    /* 内容居中于 (512,512) 的 1024 viewBox 徽章：bbox 对称 → 内容中心必须映射到 0.5 */
+    const p = B.svgParser.parse('<svg viewBox="0 0 1024 1024"><circle cx="512" cy="512" r="400" fill="#000"/></svg>');
+    const g = B.contours.extract(p.entries, 0.2);
+    const bb = g.allBBox;
+    const padX = (bb[2] - bb[0]) * 0.04, padY = (bb[3] - bb[1]) * 0.04;
+    const vb = { x: bb[0] - padX, y: bb[1] - padY, w: bb[2] - bb[0] + 2 * padX, h: bb[3] - bb[1] + 2 * padY };
+    const base = B.sdf.fitTransform(vb, 1024, 1024, Math.max(8, Math.round(1024 * 0.03)));
+    const uv = B.sdf._test.contentCenterUv(g, base, 1024);
+    assertNear(uv[0], 0.5, 1e-9, 'centerUv x = 0.5');
+    assertNear(uv[1], 0.5, 1e-9, 'centerUv y = 0.5');
+    /* 旧式 (center − vb.x)·scale + tx 会重复平移：本例偏离 0.087 → 测试可捕获回归 */
+    const wrong = ((g.center[0] - vb.x) * base.scale + base.tx) / 1024;
+    assert(Math.abs(wrong - 0.5) > 0.05, '旧双平移公式在本例应显著偏离（防回归灵敏度）');
+  });
+
+  await test('baseAwareViewBox：取景盒并入底座圆盘（任意倍率底座不出纹理域）', () => {
+    const vb = { x: 0, y: 0, w: 240, h: 240 };
+    /* 对称中心：并集 = 圆盘外接盒 */
+    const vb1 = B.sdf.baseAwareViewBox(vb, 120, 120, 200);
+    assertNear(vb1.x, -80, 1e-9, '并集左边界 = cx − R');
+    assertNear(vb1.y, -80, 1e-9, '并集上边界 = cy − R');
+    assertNear(vb1.w, 400, 1e-9, '并集宽 = 2R');
+    assertNear(vb1.h, 400, 1e-9, '并集高 = 2R');
+    /* 偏心中心：只扩展越界的一侧，已含于原盒的方向不动 */
+    const vb2 = B.sdf.baseAwareViewBox(vb, 180, 120, 100);
+    assert(vb2.x === 0 && vb2.w === 280, '偏心：左边界不动，右侧扩到 cx+R');
+    assert(vb2.y === 0 && vb2.h === 240, '偏心：圆盘纵向已含于原盒 → 不扩');
+    /* R ≤ 0 → 恒等（不扩框） */
+    assert(B.sdf.baseAwareViewBox(vb, 120, 120, 0) === vb, 'R=0 恒等');
+    /* 端到端取景保证：圆内容（r=100）1.2× → 底座半径恰为 (N−2pad)/2 = 481 */
+    const ps = B.svgParser.parse('<svg viewBox="0 0 240 240"><circle cx="120" cy="120" r="100" fill="#000"/></svg>');
+    const gs = B.contours.extract(ps.entries, FINE_TOL);
+    const bb = gs.allBBox;
+    const padX = (bb[2] - bb[0]) * 0.04, padY = (bb[3] - bb[1]) * 0.04;
+    const vb0 = { x: bb[0] - padX, y: bb[1] - padY, w: bb[2] - bb[0] + 2 * padX, h: bb[3] - bb[1] + 2 * padY };
+    const N = 1024, pad = Math.max(8, Math.round(N * 0.03));
+    const R12 = B.sdf._test.contentRadius(gs) * 1.2;
+    const fit12 = B.sdf.fitTransform(B.sdf.baseAwareViewBox(vb0, gs.center[0], gs.center[1], R12), N, N, pad);
+    const Rpx = B.sdf._test.contentRadius(gs) * fit12.scale * 1.2;
+    assertNear(Rpx, (N - 2 * pad) / 2, 1e-6, '1.2× 底座半径 = 可用半宽 481（圆盘恰贴边距）');
+    assert(Rpx <= (N - 2 * pad) / 2 + 1e-6, '1.2× 底座半径不越纹理域');
+    /* 0.6×：圆盘已含于内容盒 → 取景不变（图案零缩小） */
+    const R06 = B.sdf._test.contentRadius(gs) * 0.6;
+    const fit06 = B.sdf.fitTransform(B.sdf.baseAwareViewBox(vb0, gs.center[0], gs.center[1], R06), N, N, pad);
+    assertNear(fit06.scale, B.sdf.fitTransform(vb0, N, N, pad).scale, 1e-12, '0.6× 取景与无底座一致');
   });
 
   /* 第 12 例（端到端 SDF）需 Canvas 2D 栅格化，Node 环境跳过；浏览器 test.html 覆盖。

@@ -216,6 +216,35 @@ function decoder(out) {
     assert(f(32, 40) <= -out.maskRange + 0.1, '远处钳制 −maxHw');
   });
 
+  await test('badgeRadiusPx 语义：描边内容真实包围圆（旧 viewBox 对角半长虚增 √2）', async () => {
+    /* 圆环：内容外缘 = r + hw = 20 + 2 = 22（用户单位）；fit.scale = 48/44 */
+    const p = parse('<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="20" fill="none" stroke="#000" stroke-width="4"/></svg>');
+    const out = await B.strokeSdf.generate(p, 64, null);
+    const scale = 48 / 44;
+    assertNear(out.badgeRadiusPx, 22 * scale, 0.05, '圆环 badgeRadiusPx = (r+hw)×scale ≈ 24.0（旧 ≈ 33.9）');
+    assertNear(out.centerUv[0], 0.5, 1e-6, 'centerUv x = 内容中心 0.5');
+    assertNear(out.centerUv[1], 0.5, 1e-6, 'centerUv y = 内容中心 0.5');
+    /* 斜线：内容半径 = 端点到中心最大距 + hw */
+    const p2 = parse('<svg viewBox="0 0 64 64"><line x1="8" y1="8" x2="56" y2="56" fill="none" stroke="#000" stroke-width="2"/></svg>');
+    const out2 = await B.strokeSdf.generate(p2, 64, null);
+    /* bb=[8,8,56,56], maxHw=1, vb=50×50 → scale=0.96，内容半径 = 24√2 + 1 */
+    assertNear(out2.badgeRadiusPx, (Math.hypot(24, 24) + 1) * 0.96, 0.05, '斜线 badgeRadiusPx = (24√2+hw)×0.96');
+  });
+
+  await test('底座感知取景：opts.baseRadiusScale 把底座圆盘并入取景盒', async () => {
+    /* 圆环内容半径 22、1.2× 底座半径 26.4 > 取景盒 44/2 → 扩框到 52.8：
+     * scale = 48/52.8 = 10/11，badgeRadiusPx = 22×10/11 = 20 → 底座 R = 24
+     * = (64−2×8)/2，恰贴边距、不再被纹理边界裁平 */
+    const p = parse('<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="20" fill="none" stroke="#000" stroke-width="4"/></svg>');
+    const base = await B.strokeSdf.generate(p, 64, null, { baseRadiusScale: 1.2 });
+    assertNear(base.badgeRadiusPx, 20, 1e-6, '取景收缩后 badgeRadiusPx = 20');
+    assertNear(base.badgeRadiusPx * 1.2, 24, 1e-6, '底座半径 = 可用半宽 24');
+    assertNear(base.centerUv[0], 0.5, 1e-9, 'centerUv 仍为内容中心 0.5');
+    /* 无 opts → 旧取景保持不变（底座关闭逐位回归） */
+    const plain = await B.strokeSdf.generate(p, 64, null);
+    assertNear(plain.badgeRadiusPx, 22 * 48 / 44, 0.05, '无底座 opts 时取景不变');
+  });
+
   await test('generate 16bit 打包还原（R+G 与 B+A 同场）', async () => {
     const p = parse('<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="20" fill="none" stroke="#000" stroke-width="4"/></svg>');
     const out = await B.strokeSdf.generate(p, 64, null);

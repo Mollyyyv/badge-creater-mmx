@@ -31,6 +31,23 @@
       svgName: '',
       svgText: '',
       exporting: false,
+      /* 底座图层（默认关闭，右侧面板操作）：形状/尺寸/边框材质/底色/独立位置；
+       * fillColor 为 0..1（与 light.color 同约定，ui 的 rgbToHex/hexToRgb01 直接复用） */
+      base: {
+        enabled: false,
+        shape: 'circle',
+        radiusScale: 1.2,
+        borderWidth: 28,
+        borderMaterial: 'gold',
+        fillColor: [0.5, 0.38, 0.84],
+        offset: [0, 0],
+      },
+      baseSdf: null,
+      /* 图案层独立位置 / 缩放（左侧面板操作，px@2048 基准） */
+      shapeOffset: [0, 0],
+      shapeScale: 1,
+      /* 图层调试视图（底座面板）：0 = 正常合成，1 = 只底色，2 = 只底座边框，3 = 只图案 */
+      baseDebug: 0,
     };
   }
 
@@ -39,13 +56,17 @@
   /* ================= uniform 同步 ================= */
 
   function sync() {
-    NS.shader.syncUniforms(NS.renderer.uniforms, state, state.sdf);
+    NS.shader.syncUniforms(NS.renderer.uniforms, state, state.sdf, { base: state.baseSdf });
   }
 
   /* ================= 参数路由 ================= */
 
   const TEX_KEYMAP = { texDensity: 'density', texDepth: 'depth', texBlur: 'blur', texAngle: 'angle', texFalloff: 'falloff' };
   const LIGHT_KEYMAP = { lightIntensity: 'intensity', ambientLight: 'ambient', fillIntensity: 'fill' };
+  /* 底座几何参数：变更需重算底座 SDF。形状 / 边框宽度不改变取景盒
+   * （底座足迹 = 半径 R 的圆盘，形状无关；边框环完全在 R 内）→ 图案 SDF 复用
+   * （skipShape 快路径）。半径倍率改变取景盒（底座并入取景），单独全量重建。 */
+  const BASE_GEOM_KEYMAP = { baseShape: 'shape', baseBorderWidth: 'borderWidth' };
 
   function applyParam(key, value) {
     switch (key) {
@@ -62,6 +83,64 @@
         break;
       case 'lightPointer':
         break; // 圆盘已写入 state.light.px/py，仅需重同步 uniform
+      case 'lightColor':
+        state.light.color = value;
+        break;
+      /* ---- 底座图层 ---- */
+      case 'baseEnabled':
+        state.base.enabled = !!value;
+        NS.ui.updateBase();
+        /* 取景随开关变化（开 = 并入底座圆盘扩框；关 = 恢复内容取景）→ 全量重建 */
+        scheduleRebuild();
+        break;
+      case 'baseShape':
+        state.base.shape = value;
+        /* 形状切换走底座几何生成分支（文档步骤 1.1：打印分支信息便于定位） */
+        console.info(`[底座] 形状切换 → ${NS.baseSdf.SHAPES[value] ? NS.baseSdf.SHAPES[value].label : value}` +
+          `（n=${NS.baseSdf.SHAPES[value] ? NS.baseSdf.SHAPES[value].n : '?'}，` +
+          `badgeRadiusPx=${state.baseSdf ? state.baseSdf.badgeRadiusPx : '未生成'}，` +
+          `radiusScale=${state.base.radiusScale}，borderWidth=${state.base.borderWidth}px@2048）`);
+        NS.ui.updateBase();
+        if (state.base.enabled) scheduleRebuild({ skipShape: true });
+        break;
+      case 'baseRadiusScale':
+        state.base.radiusScale = value;
+        NS.ui.updateBase();
+        /* 取景盒随倍率变化 → 图案 SDF 必须全量重建（skipShape 快路径失效） */
+        if (state.base.enabled) scheduleRebuild();
+        break;
+      case 'baseBorderWidth':
+        state.base[BASE_GEOM_KEYMAP[key]] = value;
+        NS.ui.updateBase();
+        if (state.base.enabled) scheduleRebuild({ skipShape: true });
+        break;
+      case 'baseBorderMaterial':
+        state.base.borderMaterial = value;
+        NS.ui.updateBase();
+        break;
+      case 'baseFillColor':
+        state.base.fillColor = value;
+        NS.ui.updateBaseFill();
+        break;
+      case 'baseOffsetX':
+        state.base.offset[0] = value;
+        break;
+      case 'baseOffsetY':
+        state.base.offset[1] = value;
+        break;
+      /* ---- 图案层独立位置 / 缩放（纯 uniform，零 SDF 重算） ---- */
+      case 'shapeOffsetX':
+        state.shapeOffset[0] = value;
+        break;
+      case 'shapeOffsetY':
+        state.shapeOffset[1] = value;
+        break;
+      case 'shapeScale':
+        state.shapeScale = value;
+        break;
+      case 'baseDebug':
+        state.baseDebug = value; /* 纯 uniform：图层调试视图即时切换 */
+        break;
       default:
         if (key in TEX_KEYMAP) state.tex[TEX_KEYMAP[key]] = value;
         else if (key in LIGHT_KEYMAP) state.light[LIGHT_KEYMAP[key]] = value;
@@ -168,10 +247,17 @@
   let sdfJob = 0; // 竞态令牌：仅最后一次构建生效
 
   let rebuildTimer = 0;
-  // 防抖重建（300ms，文档 3.2.2）：模式切换等高频触发路径复用
-  function scheduleRebuild() {
+  /* 防抖重建（300ms，文档 3.2.2 / 4.5.3）：skipShape 请求只重算底座 SDF（图案复用）。
+   * 挂起合并策略：任何全量请求把待执行请求升级为全量（高频拖底座滑块时图案零重算） */
+  let pendingRebuild = { skipShape: false };
+  function scheduleRebuild(opts = {}) {
+    if (!opts.skipShape) pendingRebuild.skipShape = false;
     clearTimeout(rebuildTimer);
-    rebuildTimer = setTimeout(() => rebuildSdf(), 300);
+    rebuildTimer = setTimeout(() => {
+      const o = pendingRebuild;
+      pendingRebuild = { skipShape: false };
+      rebuildSdf(o);
+    }, 300);
   }
 
   // 渲染输出自检：渲染一帧后读回画布像素，若无可见图元则明确报告（防静默失败）
@@ -185,39 +271,77 @@
         NS.ui.toast('渲染自检失败：画布无可见图元。' + (glErr || '着色器编译/链接正常'), true);
         NS.ui.setStatus('渲染自检失败：' + (glErr || '画布无可见图元'));
       } else {
-        NS.ui.setStatus(`渲染自检通过：可见像素 ${stats.visible} · ${state.svgName} · ${geomDesc()}`);
+        NS.ui.setStatus(`渲染自检通过：可见像素 ${stats.visible} · ${state.svgName || '仅底座'} · ${geomDesc()}${baseDesc()}`);
       }
     } catch (err) {
       NS.ui.toast('渲染自检出错：' + err.message, true);
     }
   }
 
-  /* 几何概要（模式相关：solid 报外轮廓/镂空数，stroke 报描边曲线段数） */
+  /* 几何概要（模式相关：solid 报外轮廓/镂空数，stroke 报描边曲线段数；无图案返回占位） */
   function geomDesc() {
+    if (!state.geom) return '无图案';
     return state.effectiveMode === 'stroke'
       ? `描边曲线 ${state.geom.strokeInfo.segCount} 段`
       : `外轮廓 ${state.geom.outers.length} · 镂空 ${state.geom.holes.length}`;
   }
 
-  async function rebuildSdf() {
-    if (!state.parsed || !state.geom) return;
+  /* 底座概要（仅底座就绪时附加到状态栏） */
+  function baseDesc() {
+    if (!state.baseSdf) return '';
+    const label = NS.baseSdf.SHAPES[state.base.shape].label;
+    return ` · 底座${label} ${state.base.radiusScale}× 边框${state.base.borderWidth}px`;
+  }
+
+  async function rebuildSdf(opts = {}) {
     const res = state.previewRes;
     const token = ++sdfJob;
+    const baseOn = state.base.enabled;
+    const hasPattern = !!state.parsed;
+
+    /* 无图案且底座关闭：空画布（隐藏旧纹理残留） */
+    if (!hasPattern && !baseOn) {
+      state.sdf = null;
+      state.baseSdf = null;
+      NS.renderer.clearSdf();
+      NS.ui.toast('画布为空：请上传图案或启用底座');
+      NS.ui.setStatus('画布为空：请上传图案或启用底座');
+      return;
+    }
+
     const strokeMode = state.effectiveMode === 'stroke';
+    /* 底座开启：图案取景并入底座圆盘（预览重建 / 导出两处必须同一 opts，外观一致） */
+    const fitOpts = baseOn ? { baseRadiusScale: state.base.radiusScale } : null;
     try {
-      NS.ui.setStatus(`生成 ${res}² ${strokeMode ? '描边' : ''}距离场…`);
-      const out = strokeMode
-        ? await NS.strokeSdf.generate(state.parsed, res,
-          p => { if (token === sdfJob && (p * 10 | 0) % 3 === 0) NS.ui.setStatus(`生成 ${res}² 描边距离场… ${Math.round(p * 100)}%`); })
-        : await NS.sdf.generate(state.parsed, state.geom, res,
-          p => { if (token === sdfJob && (p * 10 | 0) % 3 === 0) NS.ui.setStatus(`生成 ${res}² 距离场… ${Math.round(p * 100)}%`); });
-      if (token !== sdfJob) { // 已被更新的构建取代（像素数组随 GC 释放）
-        return;
+      /* 图案 SDF：skipShape 快路径直接复用现有输出（底座形状/边框宽度调整时图案零重算） */
+      let out = opts.skipShape ? state.sdf : null;
+      if (!out && hasPattern) {
+        NS.ui.setStatus(`生成 ${res}² ${strokeMode ? '描边' : ''}距离场…`);
+        out = strokeMode
+          ? await NS.strokeSdf.generate(state.parsed, res,
+            p => { if (token === sdfJob && (p * 10 | 0) % 3 === 0) NS.ui.setStatus(`生成 ${res}² 描边距离场… ${Math.round(p * 100)}%`); }, fitOpts)
+          : await NS.sdf.generate(state.parsed, state.geom, res,
+            p => { if (token === sdfJob && (p * 10 | 0) % 3 === 0) NS.ui.setStatus(`生成 ${res}² 距离场… ${Math.round(p * 100)}%`); }, fitOpts);
+        if (token !== sdfJob) return; // 已被更新的构建取代（像素数组随 GC 释放）
       }
+      if (!out) out = NS.baseSdf.blankShape(res); // 无图案 → 空白图案场（图案层不出现，底座独立渲染）
       state.sdf = out;
-      NS.renderer.setSdf(out);
+
+      /* 底座 SDF：闭式生成（与图案同坐标空间，圆/正多边形 + 边框环打包双通道） */
+      let baseOut = null;
+      if (baseOn) {
+        NS.ui.setStatus(`生成底座${NS.baseSdf.SHAPES[state.base.shape].label}距离场…`);
+        baseOut = await NS.baseSdf.generate(out, res, state.base,
+          p => { if (token === sdfJob && (p * 10 | 0) % 3 === 0) NS.ui.setStatus(`生成底座距离场… ${Math.round(p * 100)}%`); });
+        if (token !== sdfJob) return;
+      }
+      state.baseSdf = baseOut;
+
+      /* 仅底座重建：不重置缩放与取景；但首帧（如首次装载失败后直接启用底座）仍需完整 setSdf 显示画布 */
+      if (opts.skipShape && NS.renderer.sdfVisible) NS.renderer.setBaseSdf(baseOut);
+      else NS.renderer.setSdf(out, baseOut);
       sync();
-      NS.ui.setStatus(`距离场 ${res}² · 徽章就绪 · ${geomDesc()}`);
+      NS.ui.setStatus(`距离场 ${res}² · ${geomDesc()}${baseDesc()}`);
       verifyRenderOutput(token);
     } catch (err) {
       if (token !== sdfJob) return;
@@ -274,6 +398,9 @@
       const parsed = state.parsed, geom = state.geom, svgName = state.svgName, svgText = state.svgText;
       /* 渲染模式是用户选择而非材质参数，重置时保留（文档 D5） */
       const renderMode = state.renderMode, effectiveMode = state.effectiveMode;
+      /* 底座与图案层位置是用户设计选择（非材质参数），重置时保留（计划 D8） */
+      const base = state.base, baseSdf = state.baseSdf;
+      const shapeOffset = state.shapeOffset, shapeScale = state.shapeScale;
       state = defaultState();
       state.parsed = parsed;
       state.geom = geom;
@@ -281,10 +408,27 @@
       state.svgText = svgText;
       state.renderMode = renderMode;
       state.effectiveMode = effectiveMode;
+      state.base = base;
+      state.baseSdf = baseSdf;
+      state.shapeOffset = shapeOffset;
+      state.shapeScale = shapeScale;
       NS.ui.resetAll();
       if (state.previewRes !== prevRes || !state.sdf) rebuildSdf();
+      else if (state.base.enabled && !state.baseSdf) scheduleRebuild();
       else sync();
       NS.ui.toast('参数已重置为默认值');
+    },
+
+    /* 移除图案：底座（若开启）独立渲染；无图案且底座关闭 → 空画布 */
+    onClearSvg() {
+      state.parsed = null;
+      state.geom = null;
+      state.effectiveMode = null;
+      state.svgName = '';
+      state.svgText = '';
+      NS.ui.setFileInfoCleared();
+      NS.ui.setThumb(null);
+      rebuildSdf();
     },
 
     onZoom: {
@@ -309,9 +453,9 @@
       return;
     }
     rendererReady = true;
-    // 视图缩放变化时重算边缘抗锯齿宽度
+    // 视图缩放变化时重算边缘抗锯齿宽度（sync 含底座 uniform）
     NS.renderer.onViewChange = () => {
-      NS.shader.syncUniforms(NS.renderer.uniforms, state, state.sdf);
+      sync();
     };
     NS.ui.resetAll();
     loadSvg(NS.sampleSvg, '内置示例.svg');

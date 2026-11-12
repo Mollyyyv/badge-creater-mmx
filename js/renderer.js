@@ -17,6 +17,7 @@
   let filter = null;
   let sdfInfo = null;
   let sdfTexture = null;
+  let baseTexture = null;
   let baseFit = 1;
   let zoom = 1;
   let aaPx = 1.3;
@@ -50,6 +51,7 @@
 
     /* Filter 仅初始化一次（约束：禁止频繁新建 Filter 实例） */
     uniforms.uSdfTex = PIXI.Texture.WHITE;
+    uniforms.uBaseSdfTex = PIXI.Texture.WHITE;
     filter = new PIXI.Filter(
       NS.shader.VERTEX_SRC,
       NS.shader.stripPrecisionLine(NS.shader.readFragmentSrc()),
@@ -155,7 +157,7 @@
     if (wrapEl) viewPos = { x: wrapEl.clientWidth / 2, y: wrapEl.clientHeight / 2 };
   }
 
-  function setSdf(out) {
+  function setSdf(out, baseOut) {
     sdfInfo = out;
     if (sdfTexture) { sdfTexture.destroy(true); sdfTexture = null; }
     sdfTexture = PIXI.Texture.fromBuffer(out.pixels, out.res, out.res, {
@@ -165,9 +167,32 @@
     });
     /* SDF 以独立 sampler 传给滤镜（精灵本身保持纯白贴图），避免预乘 alpha 破坏数据通道 */
     filter.uniforms.uSdfTex = sdfTexture;
+    setBaseTexture(baseOut);
     sprite.visible = true;
     zoom = 1;
     fit();
+  }
+
+  /* 仅更换底座纹理（底座参数变更 / 仅底座重建）：不重置缩放与取景 */
+  function setBaseSdf(baseOut) {
+    setBaseTexture(baseOut);
+  }
+
+  function setBaseTexture(baseOut) {
+    if (baseTexture) { baseTexture.destroy(true); baseTexture = null; }
+    if (baseOut) {
+      baseTexture = PIXI.Texture.fromBuffer(baseOut.pixels, baseOut.res, baseOut.res, {
+        scaleMode: PIXI.SCALE_MODES.LINEAR,
+        mipmap: PIXI.MIPMAP_MODES.ON,
+        alphaMode: PIXI.ALPHA_MODES.NPM,
+      });
+    }
+    filter.uniforms.uBaseSdfTex = baseTexture || PIXI.Texture.WHITE;
+  }
+
+  /* 清空画布（移除图案且底座关闭时隐藏，避免旧纹理残留） */
+  function clearSdf() {
+    sprite.visible = false;
   }
 
   function fit() {
@@ -219,8 +244,9 @@
   }
 
   NS.renderer = {
-    init, setSdf, fit, zoomBy, updateAa, readStats, diagnose,
+    init, setSdf, setBaseSdf, clearSdf, fit, zoomBy, updateAa, readStats, diagnose,
     get aaPx() { return aaPx; },
+    get sdfVisible() { return !!(sprite && sprite.visible); },
     get uniforms() { return filter ? filter.uniforms : uniforms; },
     get gl() { return app ? app.renderer.gl : null; },
     get zoom() { return zoom; },
