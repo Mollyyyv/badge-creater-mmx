@@ -53,6 +53,106 @@
 
   let state = defaultState();
 
+  /* ================= 快照（方案存档） ================= */
+
+  const SNAPSHOT_KEY = 'badge.snapshots';
+  let snapshots = loadSnapshots();
+
+  function loadSnapshots() {
+    try { return JSON.parse(localStorage.getItem(SNAPSHOT_KEY)) || []; } catch (e) { return []; }
+  }
+  function saveSnapshots() {
+    try { localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(snapshots)); } catch (e) { /* 忽略 */ }
+  }
+
+  /* 抓取全部 UI 参数（不含 SVG 原图与派生数据），供快照保存 */
+  function captureParams() {
+    return {
+      mat: {
+        key: state.mat.key,
+        specular: state.mat.specular, metallic: state.mat.metallic,
+        roughness: state.mat.roughness, shininess: state.mat.shininess,
+      },
+      tex: { ...state.tex },
+      layers: { ...state.layers },
+      light: {
+        px: state.light.px, py: state.light.py, intensity: state.light.intensity,
+        color: [...state.light.color], ambient: state.light.ambient, fill: state.light.fill,
+      },
+      base: {
+        enabled: state.base.enabled, shape: state.base.shape,
+        radiusScale: state.base.radiusScale, borderWidth: state.base.borderWidth,
+        borderMaterial: state.base.borderMaterial,
+        fillColor: [...state.base.fillColor], offset: [...state.base.offset],
+      },
+      shapeOffset: [...state.shapeOffset],
+      shapeScale: state.shapeScale,
+      baseDebug: state.baseDebug,
+      renderMode: state.renderMode,
+    };
+  }
+
+  /* 把快照参数覆盖回当前状态（含材质细调、底座、图案层、光源），并触发重渲染 */
+  function applySnapshotParams(p) {
+    if (!p) return;
+    state.mat = { ...(NS.materials.PRESETS[p.mat.key] || NS.materials.PRESETS.gold), key: p.mat.key };
+    if (p.mat.specular != null) state.mat.specular = p.mat.specular;
+    if (p.mat.metallic != null) state.mat.metallic = p.mat.metallic;
+    if (p.mat.roughness != null) state.mat.roughness = p.mat.roughness;
+    if (p.mat.shininess != null) state.mat.shininess = p.mat.shininess;
+
+    if (p.tex) state.tex = { ...p.tex };
+    if (p.layers) state.layers = { ...p.layers };
+
+    if (p.light) {
+      if (p.light.px != null) state.light.px = p.light.px;
+      if (p.light.py != null) state.light.py = p.light.py;
+      if (p.light.intensity != null) state.light.intensity = p.light.intensity;
+      if (p.light.color) state.light.color = [...p.light.color];
+      if (p.light.ambient != null) state.light.ambient = p.light.ambient;
+      if (p.light.fill != null) state.light.fill = p.light.fill;
+    }
+
+    if (p.base) {
+      state.base = {
+        enabled: !!p.base.enabled,
+        shape: p.base.shape || 'circle',
+        radiusScale: p.base.radiusScale != null ? p.base.radiusScale : state.base.radiusScale,
+        borderWidth: p.base.borderWidth != null ? p.base.borderWidth : state.base.borderWidth,
+        borderMaterial: p.base.borderMaterial || 'gold',
+        fillColor: p.base.fillColor ? [...p.base.fillColor] : state.base.fillColor,
+        offset: p.base.offset ? [...p.base.offset] : state.base.offset,
+      };
+    }
+    if (p.shapeOffset) state.shapeOffset = [...p.shapeOffset];
+    if (p.shapeScale != null) state.shapeScale = p.shapeScale;
+    if (p.baseDebug != null) state.baseDebug = p.baseDebug;
+
+    /* 渲染模式可能改变几何提取路径，需重建 geom（失败则回退） */
+    if (p.renderMode && p.renderMode !== state.renderMode && state.parsed) {
+      const prevMode = state.renderMode;
+      state.renderMode = p.renderMode;
+      const geom = buildGeom(state.parsed, svgDim(state.parsed));
+      if (geom) {
+        state.geom = geom;
+        NS.ui.setFileInfo(state.svgName, state.parsed, geom);
+      } else {
+        state.renderMode = prevMode;
+        const geom2 = buildGeom(state.parsed, svgDim(state.parsed));
+        if (geom2) state.geom = geom2;
+      }
+    }
+
+    NS.ui.resetAll();
+    rebuildSdf();
+  }
+
+  function refreshSnapshotUi(selectedId) {
+    NS.ui.renderSnapshots(snapshots, selectedId);
+    const sel = snapshots.find(s => s.id === selectedId);
+    NS.ui.renderSnapshotDetail(sel, state);
+  }
+
   /* ================= uniform 同步 ================= */
 
   function sync() {
@@ -72,6 +172,22 @@
     switch (key) {
       case 'mat':
         state.mat = { ...NS.materials.PRESETS[value], key: value };
+        NS.ui.updateMat();
+        break;
+      case 'matSpecular':
+        state.mat.specular = value;
+        NS.ui.updateMat();
+        break;
+      case 'matMetallic':
+        state.mat.metallic = value;
+        NS.ui.updateMat();
+        break;
+      case 'matRoughness':
+        state.mat.roughness = value;
+        NS.ui.updateMat();
+        break;
+      case 'matShininess':
+        state.mat.shininess = value;
         NS.ui.updateMat();
         break;
       case 'texType':
@@ -402,6 +518,7 @@
       const base = state.base, baseSdf = state.baseSdf;
       const shapeOffset = state.shapeOffset, shapeScale = state.shapeScale;
       state = defaultState();
+      NS.ui.setState(state);
       state.parsed = parsed;
       state.geom = geom;
       state.svgName = svgName;
@@ -431,6 +548,111 @@
       rebuildSdf();
     },
 
+    onLoadSample() {
+      loadSvg(NS.sampleSvg, '内置示例.svg');
+    },
+
+    /* ---- 快照 ---- */
+    onSaveSnapshot() {
+      const defaultName = `快照 ${snapshots.length + 1}`;
+      NS.ui.openSnapshotNameModal(defaultName, (name) => {
+        const thumb = NS.renderer.captureThumbnail ? NS.renderer.captureThumbnail(160) : null;
+        const snap = {
+          id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+          name,
+          time: new Date().toLocaleString('zh-CN', { hour12: false }),
+          thumb,
+          params: captureParams(),
+        };
+        snapshots.push(snap);
+        saveSnapshots();
+        refreshSnapshotUi(snap.id);
+        NS.ui.toast('已保存快照：' + name, 'ok');
+      });
+    },
+
+    onApplySnapshot(id) {
+      const snap = snapshots.find(s => s.id === id);
+      if (!snap) return;
+      applySnapshotParams(snap.params);
+      NS.ui.toast('已应用快照：' + snap.name, 'ok');
+    },
+
+    onSelectSnapshot(id) {
+      refreshSnapshotUi(id);
+    },
+
+    onDeleteSnapshot(id) {
+      snapshots = snapshots.filter(s => s.id !== id);
+      saveSnapshots();
+      refreshSnapshotUi(null);
+      NS.ui.toast('已删除快照', 'ok');
+    },
+
+    onClearSnapshots() {
+      if (!snapshots.length) { NS.ui.toast('快照库为空', 'warn'); return; }
+      snapshots = [];
+      saveSnapshots();
+      refreshSnapshotUi(null);
+      NS.ui.toast('已清空快照库', 'ok');
+    },
+
+    onExportSnapshots() {
+      if (!snapshots.length) { NS.ui.toast('快照库为空，无可导出内容', 'warn'); return; }
+      const data = JSON.stringify({ version: 1, snapshots }, null, 2);
+      const blob = new Blob([data], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = '徽章快照库.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+      NS.ui.toast('已导出快照库', 'ok');
+    },
+
+    onImportSnapshots(file) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const data = JSON.parse(String(reader.result));
+          const list = Array.isArray(data) ? data : (data.snapshots || []);
+          if (!list.length) { NS.ui.toast('未找到有效快照数据', 'warn'); return; }
+          let imported = 0;
+          for (const s of list) {
+            if (s && s.params) {
+              snapshots.push({
+                id: s.id || (Date.now().toString(36) + Math.random().toString(36).slice(2, 6)),
+                name: s.name || '导入快照',
+                time: s.time || new Date().toLocaleString('zh-CN', { hour12: false }),
+                thumb: s.thumb || null,
+                params: s.params,
+              });
+              imported++;
+            }
+          }
+          saveSnapshots();
+          refreshSnapshotUi(null);
+          NS.ui.toast('已导入 ' + imported + ' 条快照', 'ok');
+        } catch (err) {
+          NS.ui.toast('导入失败：JSON 解析错误', 'err');
+        }
+      };
+      reader.onerror = () => NS.ui.toast('读取文件失败', 'err');
+      reader.readAsText(file);
+    },
+
+    onRunSelfCheck() {
+      const glErr = NS.shader.selfCheck();
+      const stats = NS.renderer.readStats();
+      const parts = [];
+      parts.push(glErr ? '着色器自检失败：' + glErr : '着色器编译/链接正常');
+      parts.push(stats ? `可见像素 ${stats.visible}` : '画布统计不可用（渲染未就绪）');
+      const msg = parts.join(' · ');
+      NS.ui.appendLog(msg);
+      NS.ui.toast(glErr ? '自检未通过：' + glErr : '渲染自检通过', glErr ? 'err' : 'ok');
+    },
+
     onZoom: {
       in() { NS.renderer.zoomBy(1.25); },
       out() { NS.renderer.zoomBy(1 / 1.25); },
@@ -444,6 +666,7 @@
 
   function boot() {
     NS.ui.init(state, handlers);
+    refreshSnapshotUi(null);
     NS.ui.setStatus('正在初始化 PixiJS 渲染器…');
     try {
       NS.renderer.init(document.getElementById('canvas-wrap'));

@@ -1,7 +1,8 @@
 /*!
- * ui.js — 工作台界面交互
- * 面板控件：SVG 上传（拖拽）、材质/纹路选择、纹路参数、立体参数、
- *           光源方向拖拽圆盘与强度、预览分辨率、SDF 调试、导出、缩放
+ * ui.js — 工作台界面交互（砺安浅色主题 · 三栏变体 B）
+ * 面板控件：SVG 上传（拖拽）、滑块+数值输入双向联动、材质/纹路选择与细调、
+ *           立体参数、光源方向拖拽圆盘与仰角/方位角输入、预览分辨率、SDF 调试、
+ *           导出、缩放、快照面板、折叠持久化
  */
 (function () {
   'use strict';
@@ -15,12 +16,17 @@
   let texSliderEls = {};
   let layerSliderEls = {};
   let lightSliderEls = {};
-  let lightColorInput = null;
-  let lightColorVal = null;
   let shapeSliderEls = {};
   let baseSliderEls = {};
-  let baseFillInput = null;
-  let baseFillVal = null;
+  let matSliderEls = {};
+  let baseFillColorInput = null;
+  let baseFillHexInput = null;
+  let lightColorInput = null;
+  let lightColorHexInput = null;
+  let lightElevInput = null;
+  let lightAzimInput = null;
+  let selectedSnapshotId = null;
+  let pendingSnapshotConfirm = null;
 
   const $ = id => document.getElementById(id);
   const el = (tag, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; return e; };
@@ -67,15 +73,27 @@
       offsetX: { label: '底座位置 X', min: -400, max: 400, step: 1 },
       offsetY: { label: '底座位置 Y', min: -400, max: 400, step: 1 },
     },
+    /* 材质精细参数（覆盖当前预设的四个可调通道） */
+    mat: {
+      specular: { label: '高光', min: 0, max: 1, step: 0.01 },
+      metallic: { label: '金属度', min: 0, max: 1, step: 0.01 },
+      roughness: { label: '粗糙', min: 0, max: 1, step: 0.01 },
+      shininess: { label: '光泽', min: 1, max: 200, step: 1 },
+    },
   };
 
   const TEX_KEYMAP = { density: 'texDensity', depth: 'texDepth', blur: 'texBlur', angle: 'texAngle', falloff: 'texFalloff' };
   const LIGHT_KEYMAP = { intensity: 'lightIntensity', ambient: 'ambientLight', fill: 'fillIntensity' };
   const SHAPE_KEYMAP = { offsetX: 'shapeOffsetX', offsetY: 'shapeOffsetY', scale: 'shapeScale' };
   const BASE_KEYMAP = { radiusScale: 'baseRadiusScale', borderWidth: 'baseBorderWidth', offsetX: 'baseOffsetX', offsetY: 'baseOffsetY' };
+  const MAT_KEYMAP = { specular: 'matSpecular', metallic: 'matMetallic', roughness: 'matRoughness', shininess: 'matShininess' };
 
   /* 底座底色快捷取色（预设常用徽章底色） */
   const FILL_SWATCH_COLORS = ['#8060D6', '#5B3FA8', '#1F6FB2', '#B23B3B', '#2E8B57', '#C9872E', '#E8E2D0', '#22262E'];
+
+  /* 折叠状态持久化 */
+  const COLLAPSE_KEY = 'badge.panelCollapse';
+  const SNAP_PANEL_KEY = 'badge.snapshotPanelOpen';
 
   /* ---------- 工具 ---------- */
 
@@ -96,37 +114,117 @@
   }
 
   function hexToRgb01(hex) {
-    const n = parseInt(hex.slice(1), 16);
+    const n = parseInt(hex.replace('#', ''), 16);
     return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255];
   }
 
-  /* ---------- 滑块 ---------- */
-
-  function makeSlider(parent, cfg, paramKey) {
-    const row = el('label', 'row');
-    const lbl = el('span', 'lbl');
-    lbl.textContent = cfg.label;
-    const input = el('input');
-    input.type = 'range';
-    input.min = cfg.min; input.max = cfg.max; input.step = cfg.step;
-    input.value = cfg.value;
-    const val = el('span', 'val');
-    val.textContent = fmtVal(cfg.value, cfg.step);
-    input.addEventListener('input', () => {
-      val.textContent = fmtVal(+input.value, cfg.step);
-      handlers.onParam(paramKey, +input.value);
-    });
-    row.append(lbl, input, val);
-    parent.appendChild(row);
-    return { row, input, val, cfg };
+  function clampRange(v, min, max) {
+    return Math.min(max, Math.max(min, v));
   }
 
-  function setSlider(sl, v) {
-    sl.input.value = v;
-    sl.val.textContent = fmtVal(v, sl.cfg.step);
+  /* ---------- 滑块 + 数值输入双向联动 ---------- */
+
+  function makeSlider(parent, cfg, paramKey) {
+    const row = el('div', 'slider-ctrl');
+    const lbl = el('span', 'lbl');
+    lbl.textContent = cfg.label;
+    const slider = el('input');
+    slider.type = 'range';
+    slider.min = cfg.min; slider.max = cfg.max; slider.step = cfg.step;
+    slider.value = cfg.value;
+    const num = el('input', 'num');
+    num.type = 'number';
+    num.min = cfg.min; num.max = cfg.max; num.step = cfg.step;
+    num.value = fmtVal(cfg.value, cfg.step);
+
+    const snap = v => {
+      const c = clampRange(v, cfg.min, cfg.max);
+      const inv = 1 / cfg.step;
+      return Math.round(c * inv) / inv;
+    };
+    let lastValid = snap(cfg.value);
+
+    slider.addEventListener('input', () => {
+      const v = snap(+slider.value);
+      num.value = fmtVal(v, cfg.step);
+      lastValid = v;
+      handlers.onParam(paramKey, v);
+    });
+
+    const commit = () => {
+      const raw = num.value.trim();
+      const v = Number(raw);
+      if (raw === '' || !Number.isFinite(v)) {
+        num.value = fmtVal(lastValid, cfg.step);
+        toast('请输入有效数值', 'warn');
+        return;
+      }
+      const c = snap(v);
+      const outOfRange = Math.abs(c - v) > cfg.step * 1e-3;
+      num.value = fmtVal(c, cfg.step);
+      slider.value = c;
+      lastValid = c;
+      if (outOfRange) toast('参数超出取值范围，已自动钳制', 'warn');
+      handlers.onParam(paramKey, c);
+    };
+    num.addEventListener('change', commit);
+    num.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); commit(); } });
+
+    row.append(lbl, slider, num);
+    parent.appendChild(row);
+    return {
+      row, slider, num, cfg,
+      set(v) { const c = snap(v); slider.value = c; num.value = fmtVal(c, cfg.step); lastValid = c; },
+    };
+  }
+
+  /* ---------- 颜色 + 色值输入 ---------- */
+
+  function makeColorControl(container, label, initialHex, onChange) {
+    const row = el('div', 'ctrl-row');
+    const lbl = el('span', 'lbl');
+    lbl.textContent = label;
+    const colorInput = el('input');
+    colorInput.type = 'color';
+    colorInput.value = initialHex;
+    const hexInput = el('input', 'hex-input');
+    hexInput.type = 'text';
+    hexInput.maxLength = 7;
+    hexInput.spellcheck = false;
+    hexInput.value = initialHex.toUpperCase();
+    colorInput.addEventListener('input', () => {
+      hexInput.value = colorInput.value.toUpperCase();
+      onChange(colorInput.value);
+    });
+    hexInput.addEventListener('change', () => {
+      let v = hexInput.value.trim();
+      if (!/^#?[0-9a-fA-F]{6}$/.test(v)) {
+        hexInput.value = colorInput.value.toUpperCase();
+        toast('请输入合法的 6 位十六进制色值', 'warn');
+        return;
+      }
+      if (v[0] !== '#') v = '#' + v;
+      v = v.toLowerCase();
+      colorInput.value = v;
+      hexInput.value = v.toUpperCase();
+      onChange(v);
+    });
+    row.append(lbl, colorInput, hexInput);
+    container.appendChild(row);
+    return {
+      colorInput, hexInput,
+      set(hex) { colorInput.value = hex.toLowerCase(); hexInput.value = hex.toUpperCase(); },
+    };
   }
 
   /* ---------- 材质 / 纹路 ---------- */
+
+  function refreshMatSliders() {
+    if (!matSliderEls.specular) return;
+    for (const k of Object.keys(SLIDERS.mat)) {
+      matSliderEls[k].set(state.mat[k]);
+    }
+  }
 
   function updateMat() {
     const m = state.mat;
@@ -138,6 +236,7 @@
     $('mat-desc').textContent = m.hologram
       ? `全息 · 色散 ${m.hologramStrength} · 滚动 ${m.hueShiftSpeed}`
       : `高光 ${m.specular} · 金属 ${m.metallic} · 粗糙 ${m.roughness} · 光泽 ${m.shininess}`;
+    refreshMatSliders();
   }
 
   function updateTexVisibility() {
@@ -162,9 +261,10 @@
   }
 
   function updateBaseFill() {
-    if (!baseFillInput) return;
-    baseFillInput.value = rgbToHex(state.base.fillColor);
-    baseFillVal.textContent = rgbToHex(state.base.fillColor).toUpperCase();
+    if (!baseFillColorInput) return;
+    const hex = rgbToHex(state.base.fillColor);
+    baseFillColorInput.value = hex;
+    baseFillHexInput.value = hex.toUpperCase();
   }
 
   function updateBase() {
@@ -180,7 +280,43 @@
     updateBaseFill();
   }
 
-  /* ---------- 光源圆盘 ---------- */
+  function setSlider(sl, v) {
+    sl.set(v);
+  }
+
+  /* ---------- 光源圆盘 + 仰角/方位角 ---------- */
+
+  function elAzFromPointer(px, py) {
+    const r = Math.min(1, Math.hypot(px, py));
+    let az = Math.atan2(py, px) * 180 / Math.PI;
+    if (az < 0) az += 360;
+    return { el: Math.round((1 - r) * 90), az: Math.round(az) };
+  }
+
+  function pointerFromElAz(elv, az) {
+    const r = 1 - clampRange(elv, 0, 90) / 90;
+    const a = az * Math.PI / 180;
+    return [r * Math.cos(a), r * Math.sin(a)];
+  }
+
+  function syncLightAngleInputs() {
+    if (!lightElevInput || !lightAzimInput) return;
+    const { el: elv, az } = elAzFromPointer(state.light.px, state.light.py);
+    if (document.activeElement !== lightElevInput) lightElevInput.value = elv;
+    if (document.activeElement !== lightAzimInput) lightAzimInput.value = az;
+  }
+
+  function applyLightAngleFromInputs() {
+    const elv = Number(lightElevInput.value);
+    const az = Number(lightAzimInput.value);
+    if (!Number.isFinite(elv) || !Number.isFinite(az)) return;
+    const p = pointerFromElAz(elv, az);
+    state.light.px = p[0];
+    state.light.py = p[1];
+    drawLightDisk();
+    setLightReadout();
+    handlers.onParam('lightPointer', null);
+  }
 
   function initLightDisk() {
     const cv = $('light-disk');
@@ -219,26 +355,26 @@
     const ctx = diskCtx;
     ctx.clearRect(0, 0, cv.width, cv.height);
     const g = ctx.createRadialGradient(R, R, 4, R, R, R);
-    g.addColorStop(0, '#2a3040');
-    g.addColorStop(1, '#161a23');
+    g.addColorStop(0, '#f2f5f9');
+    g.addColorStop(1, '#dbe2ea');
     ctx.fillStyle = g;
     ctx.beginPath(); ctx.arc(R, R, R - 1, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = '#3a4152'; ctx.lineWidth = 1;
+    ctx.strokeStyle = '#c4ccd6'; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.arc(R, R, R - 1, 0, Math.PI * 2); ctx.stroke();
-    ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+    ctx.strokeStyle = 'rgba(0,0,0,0.06)';
     ctx.beginPath(); ctx.moveTo(R, 3); ctx.lineTo(R, cv.width - 3); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(3, R); ctx.lineTo(cv.width - 3, R); ctx.stroke();
     ctx.beginPath(); ctx.arc(R, R, (R - 2) / 2, 0, Math.PI * 2); ctx.stroke();
     // 指针
     const px = state.light.px * (R - 10), py = state.light.py * (R - 10);
-    ctx.strokeStyle = 'rgba(230,180,85,0.5)';
+    ctx.strokeStyle = 'rgba(230,33,42,0.45)';
     ctx.beginPath(); ctx.moveTo(R, R); ctx.lineTo(R + px, R + py); ctx.stroke();
     const dg = ctx.createRadialGradient(R + px, R + py, 0, R + px, R + py, 12);
-    dg.addColorStop(0, '#ffe9bd');
-    dg.addColorStop(1, '#e6b455');
+    dg.addColorStop(0, '#ff7a80');
+    dg.addColorStop(1, '#e6212a');
     ctx.fillStyle = dg;
     ctx.beginPath(); ctx.arc(R + px, R + py, 6, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = '#8a6a2a';
+    ctx.strokeStyle = '#b3181f';
     ctx.beginPath(); ctx.arc(R + px, R + py, 6, 0, Math.PI * 2); ctx.stroke();
   }
 
@@ -247,6 +383,7 @@
     let az = Math.atan2(state.light.py, state.light.px) * 180 / Math.PI;
     if (az < 0) az += 360;
     $('light-readout').textContent = `方位 ${Math.round(az)}° · 仰角 ${Math.round((1 - r) * 90)}°`;
+    syncLightAngleInputs();
   }
 
   /* ---------- 文件 ---------- */
@@ -254,7 +391,7 @@
   function readFile(f) {
     const reader = new FileReader();
     reader.onload = () => handlers.onFile(String(reader.result), f.name);
-    reader.onerror = () => toast('读取文件失败', true);
+    reader.onerror = () => toast('读取文件失败', 'err');
     reader.readAsText(f);
   }
 
@@ -287,18 +424,154 @@
     img.src = thumbUrl;
   }
 
+  /* ---------- 快照面板 ---------- */
+
+  function renderSnapshots(snapshots, selectedId) {
+    selectedSnapshotId = selectedId;
+    const list = $('snap-list');
+    list.innerHTML = '';
+    if (!snapshots || !snapshots.length) {
+      const empty = el('div', 'snap-empty');
+      empty.textContent = '暂无快照，点击「保存当前快照」开始';
+      list.appendChild(empty);
+      return;
+    }
+    for (const s of snapshots) {
+      const card = el('div', 'snap-card');
+      if (s.id === selectedId) card.classList.add('selected');
+      let thumbEl;
+      if (s.thumb) {
+        thumbEl = el('img', 'snap-thumb');
+        thumbEl.alt = s.name;
+        thumbEl.src = s.thumb;
+      } else {
+        thumbEl = el('div', 'snap-thumb');
+      }
+      const info = el('div', 'snap-info');
+      const name = el('div', 'snap-name'); name.textContent = s.name;
+      const time = el('div', 'snap-time'); time.textContent = s.time;
+      info.append(name, time);
+      const ops = el('div', 'snap-ops');
+      const apply = el('button', 'btn primary'); apply.textContent = '应用';
+      const del = el('button', 'btn'); del.textContent = '删除';
+      apply.addEventListener('click', e => { e.stopPropagation(); handlers.onApplySnapshot(s.id); });
+      del.addEventListener('click', e => { e.stopPropagation(); handlers.onDeleteSnapshot(s.id); });
+      ops.append(apply, del);
+      card.append(thumbEl, info, ops);
+      card.addEventListener('click', () => handlers.onSelectSnapshot(s.id));
+      list.appendChild(card);
+    }
+  }
+
+  function texName(t) {
+    const o = TEX_OPTIONS.find(x => x.v === t);
+    return o ? o.label : String(t);
+  }
+  function matName(k) {
+    return NS.materials.PRESETS[k] ? NS.materials.PRESETS[k].name : String(k);
+  }
+  function shapeName(k) {
+    return NS.baseSdf.SHAPES[k] ? NS.baseSdf.SHAPES[k].label : String(k);
+  }
+  function fmtNum(v) {
+    if (typeof v !== 'number') return String(v);
+    return String(Math.round(v * 100) / 100);
+  }
+
+  function buildSnapshotRows(p, st) {
+    const add = (label, snapVal, curVal) => ({ label, snapVal, curVal });
+    return [
+      add('材质', matName(p.mat.key), matName(st.mat.key)),
+      add('高光', fmtNum(p.mat.specular), fmtNum(st.mat.specular)),
+      add('金属度', fmtNum(p.mat.metallic), fmtNum(st.mat.metallic)),
+      add('粗糙', fmtNum(p.mat.roughness), fmtNum(st.mat.roughness)),
+      add('光泽', fmtNum(p.mat.shininess), fmtNum(st.mat.shininess)),
+      add('图案 X', fmtNum(p.shapeOffset[0]), fmtNum(st.shapeOffset[0])),
+      add('图案 Y', fmtNum(p.shapeOffset[1]), fmtNum(st.shapeOffset[1])),
+      add('图案缩放', fmtNum(p.shapeScale), fmtNum(st.shapeScale)),
+      add('启用底座', p.base.enabled ? '开' : '关', st.base.enabled ? '开' : '关'),
+      add('底座形状', shapeName(p.base.shape), shapeName(st.base.shape)),
+      add('底座大小', fmtNum(p.base.radiusScale), fmtNum(st.base.radiusScale)),
+      add('边框宽度', fmtNum(p.base.borderWidth), fmtNum(st.base.borderWidth)),
+      add('边框材质', matName(p.base.borderMaterial), matName(st.base.borderMaterial)),
+      add('倒角宽度', fmtNum(p.layers.chamferWidth), fmtNum(st.layers.chamferWidth)),
+      add('倒角高度', fmtNum(p.layers.chamferHeight), fmtNum(st.layers.chamferHeight)),
+      add('倒角峰值', fmtNum(p.layers.chamferFalloff), fmtNum(st.layers.chamferFalloff)),
+      add('浮雕高度', fmtNum(p.layers.reliefHeight), fmtNum(st.layers.reliefHeight)),
+      add('浮雕软边', fmtNum(p.layers.reliefSoft), fmtNum(st.layers.reliefSoft)),
+      add('底板高度', fmtNum(p.layers.baseHeight), fmtNum(st.layers.baseHeight)),
+      add('立体深度', fmtNum(p.layers.depthScale), fmtNum(st.layers.depthScale)),
+      add('纹路', texName(p.tex.type), texName(st.tex.type)),
+      add('纹路密度', fmtNum(p.tex.density), fmtNum(st.tex.density)),
+      add('纹路深度', fmtNum(p.tex.depth), fmtNum(st.tex.depth)),
+      add('主光强度', fmtNum(p.light.intensity), fmtNum(st.light.intensity)),
+      add('环境光', fmtNum(p.light.ambient), fmtNum(st.light.ambient)),
+      add('补光强度', fmtNum(p.light.fill), fmtNum(st.light.fill)),
+    ];
+  }
+
+  function renderSnapshotDetail(snapshot, st) {
+    const wrap = $('snap-detail');
+    wrap.innerHTML = '';
+    if (!snapshot) {
+      const empty = el('div', 'snap-detail-empty');
+      empty.textContent = '选中快照后查看参数详情与对比';
+      wrap.appendChild(empty);
+      return;
+    }
+    const title = el('div', 'snap-detail-title');
+    title.textContent = snapshot.name + ' · 参数对比';
+    wrap.appendChild(title);
+    const head = el('div', 'snap-param');
+    head.innerHTML = '<span class="p-lbl">参数</span><span class="p-val" style="font-weight:600">快照</span><span class="p-cur" style="font-weight:600">当前</span>';
+    wrap.appendChild(head);
+    for (const r of buildSnapshotRows(snapshot.params, st)) {
+      const row = el('div', 'snap-param');
+      if (String(r.snapVal) !== String(r.curVal)) row.classList.add('diff');
+      const lbl = el('span', 'p-lbl'); lbl.textContent = r.label;
+      const val = el('span', 'p-val'); val.textContent = r.snapVal;
+      const cur = el('span', 'p-cur'); cur.textContent = r.curVal;
+      row.append(lbl, val, cur);
+      wrap.appendChild(row);
+    }
+  }
+
+  function openSnapshotNameModal(defaultName, onConfirm) {
+    pendingSnapshotConfirm = onConfirm;
+    $('snap-name-input').value = defaultName || '';
+    $('snap-name-mask').classList.add('show');
+    const inp = $('snap-name-input');
+    inp.focus();
+    inp.select();
+  }
+
+  function closeSnapshotNameModal() {
+    $('snap-name-mask').classList.remove('show');
+    pendingSnapshotConfirm = null;
+  }
+
   /* ---------- 状态显示 ---------- */
 
-  function toast(msg, isError) {
+  function toast(msg, type) {
     const t = $('toast');
     t.textContent = msg;
-    t.style.borderColor = isError ? '#c05656' : '';
-    t.classList.add('show');
+    const cls = type === true ? 'err' : (type || '');
+    t.className = 'toast show' + (cls ? ' ' + cls : '');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => t.classList.remove('show'), isError ? 10000 : 3400);
+    toastTimer = setTimeout(() => t.classList.remove('show'), cls === 'err' ? 10000 : 3400);
   }
 
   function setStatus(txt) { $('status-line').textContent = txt; }
+
+  function appendLog(msg) {
+    const log = $('render-log');
+    if (!log) return;
+    if (log.textContent === '—') log.textContent = '';
+    const ts = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    log.textContent = `[${ts}] ${msg}\n` + log.textContent;
+    const lines = log.textContent.split('\n');
+    if (lines.length > 40) log.textContent = lines.slice(0, 40).join('\n');
+  }
 
   function setProgress(pct, label) {
     if (pct == null) {
@@ -321,11 +594,76 @@
     $('zoom-label').textContent = Math.round(z * 100) + '%';
   }
 
+  /* ---------- 折叠持久化 ---------- */
+
+  function loadCollapse() {
+    try { return JSON.parse(localStorage.getItem(COLLAPSE_KEY)) || {}; } catch (e) { return {}; }
+  }
+  function saveCollapse(map) {
+    try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify(map)); } catch (e) { /* 忽略 */ }
+  }
+
+  function initCollapse() {
+    const saved = loadCollapse();
+    const secs = document.querySelectorAll('.sec[data-panel]');
+    secs.forEach(sec => {
+      const id = sec.dataset.panel;
+      if (id in saved) sec.open = !!saved[id];
+      sec.addEventListener('toggle', () => {
+        saved[id] = sec.open;
+        saveCollapse(saved);
+      });
+    });
+  }
+
+  function initSnapshotPanel() {
+    const panel = $('snapshot-panel');
+    const btn = $('btn-toggle-snapshot');
+    let open = localStorage.getItem(SNAP_PANEL_KEY) !== '0'; // 默认展开
+    const apply = () => {
+      panel.classList.toggle('collapsed', !open);
+      btn.textContent = open ? '关闭快照' : '打开快照';
+    };
+    const setOpen = v => {
+      open = v;
+      try { localStorage.setItem(SNAP_PANEL_KEY, v ? '1' : '0'); } catch (e) { /* 忽略 */ }
+      apply();
+    };
+    apply();
+    btn.addEventListener('click', () => setOpen(!open));
+    $('btn-close-snapshot').addEventListener('click', () => setOpen(false));
+  }
+
+  function initLeftPanel() {
+    const panel = $('panel');
+    const btn = $('btn-toggle-panel');
+    const KEY = 'badge.leftPanelOpen';
+    let open = localStorage.getItem(KEY) !== '0'; // 默认展开
+    const apply = () => {
+      panel.classList.toggle('collapsed', !open);
+      btn.textContent = open ? '收起参数' : '展开参数';
+    };
+    const setOpen = v => {
+      open = v;
+      try { localStorage.setItem(KEY, v ? '1' : '0'); } catch (e) { /* 忽略 */ }
+      apply();
+    };
+    apply();
+    btn.addEventListener('click', () => setOpen(!open));
+  }
+
   /* ---------- 初始化 / 重置 ---------- */
+
+  function setState(st) { state = st; }
 
   function init(st, h) {
     state = st;
     handlers = h;
+
+    // 折叠持久化 + 面板开关
+    initCollapse();
+    initSnapshotPanel();
+    initLeftPanel();
 
     // 材质
     const selMat = $('sel-mat');
@@ -336,6 +674,12 @@
       selMat.appendChild(o);
     }
     selMat.addEventListener('change', () => handlers.onParam('mat', selMat.value));
+
+    // 材质精细参数
+    const matWrap = $('mat-fine-sliders');
+    for (const k of Object.keys(SLIDERS.mat)) {
+      matSliderEls[k] = makeSlider(matWrap, { ...SLIDERS.mat[k], value: state.mat[k] }, MAT_KEYMAP[k]);
+    }
 
     // 纹路
     const selTex = $('sel-tex');
@@ -372,24 +716,17 @@
     for (const k of Object.keys(SLIDERS.light)) {
       lightSliderEls[k] = makeSlider(lightWrap, { ...SLIDERS.light[k], value: state.light[k] }, LIGHT_KEYMAP[k]);
     }
-    const colorRow = el('label', 'row');
-    const colorLbl = el('span', 'lbl');
-    colorLbl.textContent = '主光颜色';
-    lightColorInput = el('input');
-    lightColorInput.type = 'color';
-    lightColorInput.value = rgbToHex(state.light.color);
-    lightColorVal = el('span', 'val');
-    lightColorVal.style.cssText = 'width:74px;border:none;background:none;color:var(--muted)';
-    lightColorVal.textContent = rgbToHex(state.light.color).toUpperCase();
-    lightColorInput.addEventListener('input', () => {
-      handlers.onParam('lightColor', hexToRgb01(lightColorInput.value));
-      lightColorVal.textContent = lightColorInput.value.toUpperCase();
-    });
-    colorRow.append(colorLbl, lightColorInput, lightColorVal);
-    lightWrap.appendChild(colorRow);
+    const lightColorControl = makeColorControl(lightWrap, '主光颜色', rgbToHex(state.light.color),
+      hex => handlers.onParam('lightColor', hexToRgb01(hex)));
+    lightColorInput = lightColorControl.colorInput;
+    lightColorHexInput = lightColorControl.hexInput;
     initLightDisk();
+    lightElevInput = $('light-elev-input');
+    lightAzimInput = $('light-azim-input');
+    lightElevInput.addEventListener('change', applyLightAngleFromInputs);
+    lightAzimInput.addEventListener('change', applyLightAngleFromInputs);
 
-    // 图案层独立位置 / 缩放（左侧面板）
+    // 图案层独立位置 / 缩放
     const shapeWrap = $('shape-layer-sliders');
     for (const k of Object.keys(SLIDERS.shape)) {
       const v = k === 'offsetX' ? state.shapeOffset[0]
@@ -405,8 +742,9 @@
       setSlider(shapeSliderEls.scale, 1);
     });
     $('btn-clear-svg').addEventListener('click', () => handlers.onClearSvg());
+    $('btn-load-sample').addEventListener('click', () => handlers.onLoadSample());
 
-    // 底座面板（右侧）
+    // 底座
     $('chk-base').addEventListener('change', e => handlers.onParam('baseEnabled', e.target.checked));
     const selBaseShape = $('sel-base-shape');
     for (const k of Object.keys(NS.baseSdf.SHAPES)) {
@@ -426,7 +764,6 @@
     }
     selBaseMat.addEventListener('change', () => handlers.onParam('baseBorderMaterial', selBaseMat.value));
 
-    /* 图层调试视图（只底色 / 只底座边框 / 只图案）：纯 uniform，即时切换 */
     const selBaseDebug = $('sel-base-debug');
     selBaseDebug.addEventListener('change', () => handlers.onParam('baseDebug', Number(selBaseDebug.value)));
 
@@ -438,11 +775,24 @@
       baseSliderEls[k] = makeSlider(baseWrap, { ...SLIDERS.base[k], value: v }, BASE_KEYMAP[k]);
     }
 
-    baseFillInput = $('base-fill-color');
-    baseFillVal = $('base-fill-val');
-    baseFillInput.addEventListener('input', () => {
-      handlers.onParam('baseFillColor', hexToRgb01(baseFillInput.value));
-      baseFillVal.textContent = baseFillInput.value.toUpperCase();
+    baseFillColorInput = $('base-fill-color');
+    baseFillHexInput = $('base-fill-val');
+    baseFillColorInput.addEventListener('input', () => {
+      handlers.onParam('baseFillColor', hexToRgb01(baseFillColorInput.value));
+      baseFillHexInput.value = baseFillColorInput.value.toUpperCase();
+    });
+    baseFillHexInput.addEventListener('change', () => {
+      let v = baseFillHexInput.value.trim();
+      if (!/^#?[0-9a-fA-F]{6}$/.test(v)) {
+        baseFillHexInput.value = baseFillColorInput.value.toUpperCase();
+        toast('请输入合法的 6 位十六进制色值', 'warn');
+        return;
+      }
+      if (v[0] !== '#') v = '#' + v;
+      v = v.toLowerCase();
+      baseFillColorInput.value = v;
+      baseFillHexInput.value = v.toUpperCase();
+      handlers.onParam('baseFillColor', hexToRgb01(v));
     });
     const swatchWrap = $('base-fill-swatches');
     for (const c of FILL_SWATCH_COLORS) {
@@ -450,9 +800,9 @@
       b.style.background = c;
       b.title = c.toUpperCase();
       b.addEventListener('click', () => {
-        baseFillInput.value = c;
+        baseFillColorInput.value = c;
+        baseFillHexInput.value = c.toUpperCase();
         handlers.onParam('baseFillColor', hexToRgb01(c));
-        baseFillVal.textContent = c.toUpperCase();
       });
       swatchWrap.appendChild(b);
     }
@@ -498,7 +848,7 @@
       if (f) readFile(f);
     });
 
-    // 头部 / 渲染区
+    // 头部 / 渲染区 / 视图 / 调试
     $('sel-export-res').addEventListener('change', e => handlers.onExportRes(+e.target.value));
     $('btn-export').addEventListener('click', () => handlers.onExport());
     $('sel-preview-res').addEventListener('change', e => handlers.onPreviewRes(+e.target.value));
@@ -508,8 +858,33 @@
     $('btn-zoom-in').addEventListener('click', () => handlers.onZoom.in());
     $('btn-zoom-out').addEventListener('click', () => handlers.onZoom.out());
     $('btn-fit').addEventListener('click', () => handlers.onZoom.fit());
+    $('btn-fit-view').addEventListener('click', () => handlers.onZoom.fit());
+    $('btn-reset-view').addEventListener('click', () => handlers.onZoom.fit());
+    $('btn-run-selfcheck').addEventListener('click', () => handlers.onRunSelfCheck());
+    $('btn-back').addEventListener('click', () => toast('砺安平台入口（独立子系统演示环境）', 'ok'));
+
+    // 快照面板
+    $('btn-save-snapshot').addEventListener('click', () => handlers.onSaveSnapshot());
+    $('btn-import-snapshot').addEventListener('click', () => $('snap-import-input').click());
+    $('btn-export-snapshots').addEventListener('click', () => handlers.onExportSnapshots());
+    $('btn-clear-snapshots').addEventListener('click', () => handlers.onClearSnapshots());
+    $('snap-import-input').addEventListener('change', e => {
+      const f = e.target.files[0];
+      if (f) handlers.onImportSnapshots(f);
+      e.target.value = '';
+    });
+    $('snap-name-ok').addEventListener('click', () => {
+      const name = $('snap-name-input').value.trim();
+      if (!name) { toast('请输入快照名称', 'warn'); return; }
+      const confirm = pendingSnapshotConfirm;
+      closeSnapshotNameModal();
+      if (confirm) confirm(name);
+    });
+    $('snap-name-cancel').addEventListener('click', closeSnapshotNameModal);
+    $('snap-name-mask').addEventListener('click', e => { if (e.target === e.currentTarget) closeSnapshotNameModal(); });
   }
 
+  /* 从 state 全量刷新所有控件（快照应用 / 重置后调用） */
   function resetAll() {
     $('sel-mat').value = state.mat.key;
     updateMat();
@@ -519,7 +894,7 @@
     for (const k of Object.keys(layerSliderEls)) setSlider(layerSliderEls[k], state.layers[k]);
     for (const k of Object.keys(lightSliderEls)) setSlider(lightSliderEls[k], state.light[k]);
     lightColorInput.value = rgbToHex(state.light.color);
-    lightColorVal.textContent = rgbToHex(state.light.color).toUpperCase();
+    lightColorHexInput.value = rgbToHex(state.light.color).toUpperCase();
     for (const k of Object.keys(shapeSliderEls)) {
       const v = k === 'offsetX' ? state.shapeOffset[0]
         : k === 'offsetY' ? state.shapeOffset[1] : state.shapeScale;
@@ -534,8 +909,9 @@
   }
 
   NS.ui = {
-    init, resetAll, toast, setStatus, setProgress, setExporting, setZoomLabel,
+    init, setState, resetAll, toast, setStatus, setProgress, setExporting, setZoomLabel,
     setFileInfo, setFileInfoCleared, setThumb, updateMat, updateTexVisibility,
     updateBase, updateBaseMat, updateBaseFill,
+    renderSnapshots, renderSnapshotDetail, openSnapshotNameModal, appendLog,
   };
 })();

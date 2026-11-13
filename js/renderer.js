@@ -234,6 +234,52 @@
     return { shaderLog: NS.shader.selfCheck() };
   }
 
+  /* 裁剪画布到非透明内容包围盒，供快照缩略图更聚焦 */
+  function cropToContent(canvas) {
+    const ctx = canvas.getContext('2d');
+    const w = canvas.width, h = canvas.height;
+    let data;
+    try { data = ctx.getImageData(0, 0, w, h).data; } catch (e) { return canvas; }
+    let minX = w, minY = h, maxX = -1, maxY = -1;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (data[(y * w + x) * 4 + 3] > 8) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < 0) return canvas;
+    const pad = 4;
+    minX = Math.max(0, minX - pad); minY = Math.max(0, minY - pad);
+    maxX = Math.min(w - 1, maxX + pad); maxY = Math.min(h - 1, maxY + pad);
+    const cw = maxX - minX + 1, ch = maxY - minY + 1;
+    const out = document.createElement('canvas');
+    out.width = cw; out.height = ch;
+    out.getContext('2d').drawImage(canvas, minX, minY, cw, ch, 0, 0, cw, ch);
+    return out;
+  }
+
+  /* 捕获当前渲染结果作为快照缩略图（透明背景 PNG data URL，最长边 maxSize） */
+  function captureThumbnail(maxSize) {
+    if (!app || !sprite || !sprite.visible) return null;
+    try {
+      const src = app.renderer.extract.canvas(sprite);
+      const cropped = cropToContent(src);
+      const scale = Math.min(1, maxSize / Math.max(cropped.width, cropped.height, 1));
+      const tw = Math.max(1, Math.round(cropped.width * scale));
+      const th = Math.max(1, Math.round(cropped.height * scale));
+      const c = document.createElement('canvas');
+      c.width = tw; c.height = th;
+      c.getContext('2d').drawImage(cropped, 0, 0, tw, th);
+      return c.toDataURL('image/png');
+    } catch (e) {
+      return null;
+    }
+  }
+
   /* 边缘抗锯齿宽度（SDF 像素）：1.3 屏幕像素折算，限制在 [0.2, 4] 防止极端缩放闪烁 */
   function updateAa() {
     if (!sdfInfo || !wrapEl || !app) { aaPx = 1.3; return; }
@@ -244,7 +290,7 @@
   }
 
   NS.renderer = {
-    init, setSdf, setBaseSdf, clearSdf, fit, zoomBy, updateAa, readStats, diagnose,
+    init, setSdf, setBaseSdf, clearSdf, fit, zoomBy, updateAa, readStats, diagnose, captureThumbnail,
     get aaPx() { return aaPx; },
     get sdfVisible() { return !!(sprite && sprite.visible); },
     get uniforms() { return filter ? filter.uniforms : uniforms; },

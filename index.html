@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>徽章渲染工作台</title>
+<title>徽章渲染工作台 · 砺安</title>
 <link rel="stylesheet" href="css/style.css">
 <script type="x-shader/x-fragment" id="badge-fragment-shader">
 precision mediump float;
@@ -366,10 +366,13 @@ void main() {
 <body>
 <div class="app">
   <header class="topbar">
-    <div class="brand">✦ 徽章渲染工作台 </div>
+    <button class="btn ghost nav-back" id="btn-back" title="返回砺安平台">‹ 返回砺安平台</button>
+    <div class="brand">徽章渲染工作台<span class="brand-sub">砺安 · 徽章伪 3D</span></div>
     <div class="spacer"></div>
     <div class="progress" id="export-progress"><i id="export-progress-bar"></i></div>
     <span class="plabel" id="export-progress-label"></span>
+    <button class="btn ghost" id="btn-toggle-panel" title="显示 / 隐藏参数面板">收起参数</button>
+    <button class="btn ghost" id="btn-toggle-snapshot" title="显示 / 隐藏快照面板">关闭快照</button>
     <select id="sel-export-res" title="导出分辨率（导出前重新生成高分辨率 SDF）">
       <option value="1024">1024×1024</option>
       <option value="2048" selected>2048×2048</option>
@@ -379,28 +382,76 @@ void main() {
   </header>
 
   <main class="main">
+    <!-- 左侧：可折叠参数面板（按操作流排序） -->
     <aside class="panel" id="panel">
-      <details class="sec" open>
-        <summary>源文件</summary>
+      <details class="sec" data-panel="src" open>
+        <summary>源文件<span class="unit-hint">导入素材</span></summary>
         <div class="sec-body">
           <div class="dropzone" id="dropzone">拖拽 SVG 文件到这里<br><span class="dz-sub">或点击选择文件</span></div>
           <input type="file" id="file-input" accept=".svg,image/svg+xml" hidden>
           <div class="file-info" id="file-info">正在加载内置示例…</div>
           <img class="svg-thumb" id="svg-thumb" alt="原始矢量预览">
-          <button class="btn" id="btn-clear-svg" style="width:100%;margin-top:8px">移除图案</button>
+          <div class="btn-row">
+            <button class="btn" id="btn-load-sample" style="flex:1">加载内置示例</button>
+            <button class="btn" id="btn-clear-svg" style="flex:1">移除图案</button>
+          </div>
         </div>
       </details>
 
-      <details class="sec" open>
-        <summary>图案层 <span class="unit-hint">独立位置 / 缩放</span></summary>
+      <details class="sec" data-panel="shape" open>
+        <summary>图案层<span class="unit-hint">位置 · 缩放</span></summary>
         <div class="sec-body">
           <div id="shape-layer-sliders"></div>
           <button class="btn" id="btn-reset-shape-layer" style="width:100%">复位图案位置与缩放</button>
         </div>
       </details>
 
-      <details class="sec" open>
-        <summary>材质</summary>
+      <details class="sec" data-panel="base" open>
+        <summary>底座图层<span class="unit-hint">位于图案之下</span></summary>
+        <div class="sec-body">
+          <label class="check-row"><input type="checkbox" id="chk-base"> 启用底座（默认关闭）</label>
+          <div class="ctrl-row">
+            <span class="lbl">底座形状</span>
+            <select id="sel-base-shape" style="flex:1"></select>
+          </div>
+          <div id="base-sliders"></div>
+          <div class="ctrl-row">
+            <span class="lbl">边框材质</span>
+            <select id="sel-base-material" style="flex:1"></select>
+          </div>
+          <div class="mat-swatch">
+            <span class="mat-dot" id="base-mat-dot"></span>
+            <div>
+              <div class="mat-name" id="base-mat-name"></div>
+              <div class="mat-desc" id="base-mat-desc"></div>
+            </div>
+          </div>
+          <div class="ctrl-row">
+            <span class="lbl">底座底色</span>
+            <input type="color" id="base-fill-color">
+            <input type="text" class="hex-input" id="base-fill-val" maxlength="7" spellcheck="false">
+          </div>
+          <div class="swatches" id="base-fill-swatches" title="快捷取色"></div>
+          <div class="ctrl-row">
+            <span class="lbl">图层调试</span>
+            <select id="sel-base-debug" style="flex:1" title="单独渲染某一层，定位生成/渲染问题">
+              <option value="0" selected>正常合成</option>
+              <option value="1">只底色</option>
+              <option value="2">只底座边框</option>
+              <option value="3">只图案</option>
+            </select>
+          </div>
+          <button class="btn" id="btn-reset-base-layer" style="width:100%;margin-top:6px">复位底座位置</button>
+        </div>
+      </details>
+
+      <details class="sec" data-panel="layer" open>
+        <summary>立体参数<span class="unit-hint">px@2048 基准</span></summary>
+        <div class="sec-body" id="layer-sliders"></div>
+      </details>
+
+      <details class="sec" data-panel="mat">
+        <summary>材质预设<span class="unit-hint">细调</span></summary>
         <div class="sec-body">
           <select id="sel-mat"></select>
           <div class="mat-swatch">
@@ -410,11 +461,13 @@ void main() {
               <div class="mat-desc" id="mat-desc"></div>
             </div>
           </div>
+          <div class="sec-subtitle">精细参数</div>
+          <div id="mat-fine-sliders"></div>
         </div>
       </details>
 
-      <details class="sec" open>
-        <summary>纹路 <span class="unit-hint">程序化生成 · 高度扰动</span></summary>
+      <details class="sec" data-panel="tex">
+        <summary>程序化纹路<span class="unit-hint">高度扰动</span></summary>
         <div class="sec-body">
           <select id="sel-tex"></select>
           <div style="height:6px"></div>
@@ -423,25 +476,28 @@ void main() {
         </div>
       </details>
 
-      <details class="sec" open>
-        <summary>立体参数 <span class="unit-hint">px@2048 基准</span></summary>
-        <div class="sec-body" id="layer-sliders"></div>
-      </details>
-
-      <details class="sec" open>
-        <summary>光源</summary>
+      <details class="sec" data-panel="light" open>
+        <summary>光源设置<span class="unit-hint">主光 · 补光</span></summary>
         <div class="sec-body">
           <canvas class="light-disk" id="light-disk" width="132" height="132" title="拖拽设置主光方向：距圆心=仰角，角度=方位角"></canvas>
           <div class="light-readout" id="light-readout"></div>
+          <div class="ctrl-row">
+            <span class="lbl" style="width:52px">仰角</span>
+            <input type="number" class="num" id="light-elev-input" min="0" max="90" step="1" style="width:50px">
+            <span class="unit">°</span>
+            <span class="lbl" style="width:52px;margin-left:6px">方位角</span>
+            <input type="number" class="num" id="light-azim-input" min="0" max="360" step="1" style="width:50px">
+            <span class="unit">°</span>
+          </div>
           <div id="light-sliders"></div>
         </div>
       </details>
 
-      <details class="sec">
-        <summary>渲染与调试</summary>
+      <details class="sec" data-panel="debug">
+        <summary>预览与调试<span class="unit-hint">视图 · 自检</span></summary>
         <div class="sec-body">
-          <div class="row">
-            <span class="lbl">预览分辨率</span>
+          <div class="ctrl-row">
+            <span class="lbl">SDF 分辨率</span>
             <select id="sel-preview-res" style="flex:1">
               <option value="256">256 px</option>
               <option value="512">512 px</option>
@@ -449,7 +505,7 @@ void main() {
               <option value="2048">2048 px</option>
             </select>
           </div>
-          <div class="row">
+          <div class="ctrl-row">
             <span class="lbl">渲染模式</span>
             <select id="sel-render-mode" style="flex:1">
               <option value="auto" selected>自动（按内容判定）</option>
@@ -458,12 +514,21 @@ void main() {
             </select>
           </div>
           <label class="check-row"><input type="checkbox" id="chk-debug"> SDF 距离场调试视图</label>
-          <button class="btn" id="btn-reset" style="width:100%">重置全部参数</button>
-          <div class="hint">描边模式为 fill="none" 的线稿图标生成中心线距离场：仅线条凸起、内部镂空；含填充的图形会强制走实心管线。预览使用低分辨率 SDF 保证流畅；导出时按所选分辨率重新生成高分辨率 SDF，输出透明背景 PNG。</div>
+          <div class="btn-row">
+            <button class="btn" id="btn-fit-view" style="flex:1">适配视图</button>
+            <button class="btn" id="btn-reset-view" style="flex:1">重置平移缩放</button>
+          </div>
+          <div class="btn-row">
+            <button class="btn" id="btn-run-selfcheck" style="flex:1">运行渲染自检</button>
+            <button class="btn" id="btn-reset" style="flex:1">重置全部参数</button>
+          </div>
+          <div class="sec-subtitle">渲染自检日志</div>
+          <div class="log" id="render-log">—</div>
         </div>
       </details>
     </aside>
 
+    <!-- 中间：预览画布核心区 -->
     <section class="stage">
       <div class="canvas-wrap" id="canvas-wrap">
         <div class="stage-tools">
@@ -476,48 +541,41 @@ void main() {
       </div>
     </section>
 
-    <aside class="panel" id="base-panel">
-      <details class="sec" open>
-        <summary>底座 <span class="unit-hint">位于图案之下</span></summary>
-        <div class="sec-body">
-          <label class="check-row"><input type="checkbox" id="chk-base"> 启用底座（默认关闭）</label>
-          <div class="row">
-            <span class="lbl">底座形状</span>
-            <select id="sel-base-shape" style="flex:1"></select>
+    <!-- 右侧：快照预设管理面板 -->
+    <aside class="panel snapshot-panel" id="snapshot-panel">
+      <div class="snap-head">
+        <div class="snap-title">方案快照</div>
+        <button class="btn icon" id="btn-close-snapshot" title="关闭面板">×</button>
+      </div>
+      <div class="snap-body">
+        <div class="snap-actions">
+          <button class="btn primary" id="btn-save-snapshot" style="width:100%">保存当前快照</button>
+          <div class="btn-row">
+            <button class="btn" id="btn-import-snapshot" style="flex:1">导入快照</button>
+            <button class="btn" id="btn-export-snapshots" style="flex:1">导出快照库</button>
           </div>
-          <div id="base-sliders"></div>
-          <div class="row">
-            <span class="lbl">边框材质</span>
-            <select id="sel-base-material" style="flex:1"></select>
-          </div>
-          <div class="mat-swatch">
-            <span class="mat-dot" id="base-mat-dot"></span>
-            <div>
-              <div class="mat-name" id="base-mat-name"></div>
-              <div class="mat-desc" id="base-mat-desc"></div>
-            </div>
-          </div>
-          <div class="row">
-            <span class="lbl">底座底色</span>
-            <input type="color" id="base-fill-color">
-            <span class="val" id="base-fill-val" style="width:74px;border:none;background:none;color:var(--muted)"></span>
-          </div>
-          <div class="swatches" id="base-fill-swatches" title="快捷取色"></div>
-          <div class="row">
-            <span class="lbl">图层调试</span>
-            <select id="sel-base-debug" style="flex:1" title="单独渲染某一层，定位生成/渲染问题">
-              <option value="0" selected>正常合成</option>
-              <option value="1">只底色</option>
-              <option value="2">只底座边框</option>
-              <option value="3">只图案</option>
-            </select>
-          </div>
-          <button class="btn" id="btn-reset-base-layer" style="width:100%;margin-top:6px">复位底座位置</button>
-          <div class="hint">底座为图案下方的底板层：边界处全局裁切（超出底座的图案/边框被裁掉），边框为独立材质浮雕环，底色为平面纯色。边框宽度需小于底座大小；调节图案层与底座的位置/缩放可独立排版。「图层调试」可单独查看 底色 / 边框 / 图案 某一层的渲染结果。</div>
+          <button class="btn" id="btn-clear-snapshots" style="width:100%">清空快照库</button>
         </div>
-      </details>
+        <div class="snap-hint">快照仅保存参数（不含 SVG 原图），绑定引用当前素材；SVG 变更后旧快照渲染结果可能变化。</div>
+        <div class="snap-list" id="snap-list"></div>
+        <div class="snap-detail" id="snap-detail">
+          <div class="snap-detail-empty">选中快照后查看参数详情与对比</div>
+        </div>
+      </div>
+      <input type="file" id="snap-import-input" accept=".json,application/json" hidden>
     </aside>
   </main>
+</div>
+
+<div class="modal-mask" id="snap-name-mask">
+  <div class="modal">
+    <div class="modal-title">保存快照</div>
+    <input type="text" id="snap-name-input" placeholder="输入快照名称" maxlength="60" spellcheck="false">
+    <div class="modal-ops">
+      <button class="btn" id="snap-name-cancel">取消</button>
+      <button class="btn primary" id="snap-name-ok">保存</button>
+    </div>
+  </div>
 </div>
 
 <div class="drop-overlay" id="drop-overlay">松开以导入 SVG</div>
