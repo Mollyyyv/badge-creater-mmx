@@ -478,9 +478,14 @@
     return String(Math.round(v * 100) / 100);
   }
 
+  function sourceName(s) {
+    return s === 'ai-generate' ? 'AI 文生图' : '本地/内置';
+  }
+
   function buildSnapshotRows(p, st) {
     const add = (label, snapVal, curVal) => ({ label, snapVal, curVal });
     return [
+      add('素材来源', sourceName(p.source), sourceName(st.svgSource)),
       add('材质', matName(p.mat.key), matName(st.mat.key)),
       add('高光', fmtNum(p.mat.specular), fmtNum(st.mat.specular)),
       add('金属度', fmtNum(p.mat.metallic), fmtNum(st.mat.metallic)),

@@ -30,6 +30,8 @@
       sdf: null,
       svgName: '',
       svgText: '',
+      /* 素材来源：local-upload（本地/内置） | ai-generate（AI 文生图），随快照溯源 */
+      svgSource: 'local-upload',
       exporting: false,
       /* 底座图层（默认关闭，右侧面板操作）：形状/尺寸/边框材质/底色/独立位置；
        * fillColor 为 0..1（与 light.color 同约定，ui 的 rgbToHex/hexToRgb01 直接复用） */
@@ -89,6 +91,7 @@
       shapeScale: state.shapeScale,
       baseDebug: state.baseDebug,
       renderMode: state.renderMode,
+      source: state.svgSource || 'local-upload',
     };
   }
 
@@ -326,7 +329,7 @@
     return geom;
   }
 
-  async function loadSvg(text, name) {
+  async function loadSvg(text, name, source) {
     if (!rendererReady) {
       NS.ui.toast('渲染引擎未就绪，无法预览（请先解决渲染引擎加载问题）', true);
       return;
@@ -355,6 +358,7 @@
     state.geom = geom;
     state.svgName = name;
     state.svgText = text;
+    state.svgSource = source || 'local-upload';
     NS.ui.setFileInfo(name, parsed, geom);
     NS.ui.setThumb(text);
     await rebuildSdf();
@@ -471,8 +475,8 @@
   const handlers = {
     onParam: applyParam,
 
-    onFile(text, name) {
-      loadSvg(text, name);
+    onFile(text, name, source) {
+      loadSvg(text, name, source);
     },
 
     onExportRes(v) { state.exportRes = v; },
@@ -543,13 +547,14 @@
       state.effectiveMode = null;
       state.svgName = '';
       state.svgText = '';
+      state.svgSource = 'local-upload';
       NS.ui.setFileInfoCleared();
       NS.ui.setThumb(null);
       rebuildSdf();
     },
 
     onLoadSample() {
-      loadSvg(NS.sampleSvg, '内置示例.svg');
+      loadSvg(NS.sampleSvg, '内置示例.svg', 'local-upload');
     },
 
     /* ---- 快照 ---- */
@@ -666,6 +671,7 @@
 
   function boot() {
     NS.ui.init(state, handlers);
+    NS.ai.init(state, handlers);
     refreshSnapshotUi(null);
     NS.ui.setStatus('正在初始化 PixiJS 渲染器…');
     try {

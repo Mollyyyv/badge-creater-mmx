@@ -68,11 +68,11 @@
     return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
   }
 
-  /* 该条目是否参与蒙版：只有深色填充/描边参与（白底、纸色等浅色填充被排除） */
+  /* 该条目是否参与渲染（可见图元）：填充 / 描边 / 文字均参与；
+   * 不再按亮度丢弃彩色/浅色填充（P0-1 导入保色） */
   function isMaskEntry(e) {
-    if (!e.fill) return !!(e.stroke);        // 纯描边条目：描边参与
-    const lum = fillLuminance(e.fillColor);
-    return lum == null || lum < 0.5;         // 无法解析时保守纳入
+    if (e.kind === 'text') return e.fillColor !== 'none';
+    return !!(e.fill || e.stroke);
   }
 
   function parseInlineStyle(str) {
@@ -170,6 +170,7 @@
       fillColor: fill,
       fillRule,
       stroke: hasStroke,
+      strokeColor: hasStroke ? (st.stroke || '#000') : null,
       strokeWidth: sw,
       strokeCap: st.strokeCap,
       strokeJoin: st.strokeJoin,

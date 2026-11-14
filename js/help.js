@@ -1,0 +1,152 @@
+/*!
+ * help.js — 每个参数模块的「!」帮助提示（P0-5）
+ * 每个 summary 右侧的 .help-btn 打开 popover；内容分「作用 / 参数 / 交互 / 误用」四段。
+ * 支持 hover（300ms）/ focus / click 打开，Esc 或点击外部关闭。
+ */
+(function () {
+  'use strict';
+  const NS = window.Badge = window.Badge || {};
+
+  const HELP = {
+    source: {
+      title: '源文件',
+      what: '导入徽章图案：拖入或选择本地 SVG，或加载内置示例。',
+      params: '无参数。导入后下方显示 viewBox、路径统计与原始矢量缩略预览。',
+      how: '拖文件到虚线框，或点击虚线框选择文件；「加载内置示例」恢复示例徽章；「移除图案」清空图案（底座仍可独立渲染）。',
+      mis: '彩色/浅色填充也会被保留（不再只剩线框）；仅支持本地 SVG，不支持在线图片链接。',
+    },
+    ai: {
+      title: 'AI 文生图',
+      what: '输入文字描述，生成黑白线稿并一键矢量化成 SVG，自动载入「源文件」触发渲染。',
+      params: '模型（Doubao / OpenAI 兼容 / 内置离线）、提示词、图像尺寸、生成数量、风格强度、快捷模板。',
+      how: '输入描述 → 「开始生成」→ 预览卡片 → 「矢量化转 SVG」→ 调阈值 → 「确认加载到画布」。',
+      mis: '需通过 node server/server.js 启动后端；未配置密钥时自动回退内置示例；阈值过高会导致断线。',
+    },
+    shape: {
+      title: '图案层',
+      what: '独立调整图案在画布中的位置与缩放（不重新计算 SDF，实时生效）。',
+      params: '图案位置 X / Y（px@2048，范围 −400~400）、图案缩放（0.5~2）。',
+      how: '拖动滑块或直接输入数值；「复位图案位置与缩放」一键归零。',
+      mis: '缩放过大可能把图案移出画布；位置/缩放不影响底座。',
+    },
+    base: {
+      title: '底座图层',
+      what: '在图案下方加一个底板（圆/正多边形），可设边框、底色、独立位置。',
+      params: '启用底座、形状、大小、边框宽度、位置 X/Y、边框材质、底色、图层调试。',
+      how: '勾选「启用底座」后调节形状/大小/边框；「图层调试」可单独查看底色/边框/图案某一层。',
+      mis: '边框宽度必须小于底座大小（越界会被静默钳制）；底座超出画布的部分会被裁切。',
+    },
+    layer: {
+      title: '立体参数',
+      what: '控制徽章浮雕/倒角/底板高度的立体层次（px@2048 基准，按分辨率缩放）。',
+      params: '倒角宽度/高度/峰值、浮雕高度/软边、底板高度、立体深度。',
+      how: '拖动滑块实时生效；倒角峰值越大，倒角隆起越靠外缘。',
+      mis: '数值为 2048px 基准，预览与导出的实际像素会按分辨率等比缩放。',
+    },
+    mat: {
+      title: '材质预设',
+      what: '整枚徽章的金属/珐琅质感：选预设或细调高光/金属度/粗糙/光泽。',
+      params: '材质预设（黄金/白银/铜/铂金/钻石/全息幻彩）+ 高光、金属度、粗糙、光泽。',
+      how: '下拉选预设，或用「精细参数」微调；切换预设会重置四个精细参数。',
+      mis: '钻石/全息等特殊材质有独立的折射/色散行为，细调高光对全息影响有限。',
+    },
+    tex: {
+      title: '程序化纹路',
+      what: '给表面叠加高度扰动纹理（同心圆/竖向拉丝/斜向拉丝）。',
+      params: '纹路类型、作用域、密度、凹凸深度、模糊（拉丝）、角度（斜向）、衰减（同心）。',
+      how: '选类型后按需调密度/深度；角度只对斜向拉丝生效，衰减只对同心圆生效。',
+      mis: '竖向拉丝固定竖向（角度滑杆对其无效）；纹路只影响高度，不改变颜色。',
+    },
+    light: {
+      title: '光源设置',
+      what: '主光方向与强度、环境光、补光；圆盘拖拽可直观设置主光方向。',
+      params: '仰角/方位角、主光强度、主光颜色、环境光、补光强度。',
+      how: '拖动圆盘指针，或在仰角/方位角输入框直接填数值（双向联动）。',
+      mis: '主光强度过高会过曝高光；环境光过高会让浮雕失去立体感。',
+    },
+    debug: {
+      title: '预览与调试',
+      what: '预览分辨率、渲染模式、SDF 调试视图、视图复位与渲染自检。',
+      params: 'SDF 分辨率、渲染模式（自动/实心/描边）、调试视图开关、自检日志。',
+      how: '「运行渲染自检」把着色器编译与可见像素结果写入日志；「适配视图/重置平移缩放」复位画布。',
+      mis: 'SDF 距离场调试视图会把徽章显示为红蓝距离图，用于定位生成问题，非成品效果。',
+    },
+  };
+
+  let popover = null;
+
+  function buildPopover() {
+    popover = document.createElement('div');
+    popover.className = 'help-pop';
+    popover.setAttribute('role', 'tooltip');
+    document.body.appendChild(popover);
+  }
+
+  function open(btn) {
+    const h = HELP[btn.dataset.help];
+    if (!h) return;
+    close();
+    popover.innerHTML =
+      `<div class="help-pop-title">${h.title}</div>` +
+      `<div class="help-pop-sec"><b>作用</b><span>${h.what}</span></div>` +
+      `<div class="help-pop-sec"><b>参数</b><span>${h.params}</span></div>` +
+      `<div class="help-pop-sec"><b>交互</b><span>${h.how}</span></div>` +
+      `<div class="help-pop-sec"><b>误用</b><span>${h.mis}</span></div>`;
+    popover.classList.add('show');
+    position(btn);
+  }
+
+  function position(btn) {
+    const r = btn.getBoundingClientRect();
+    const pw = popover.offsetWidth || 300;
+    const ph = popover.offsetHeight || 200;
+    let left = r.right + 10;
+    let top = r.top;
+    if (left + pw > window.innerWidth - 8) left = r.left - pw - 10;
+    if (left < 8) left = 8;
+    if (top + ph > window.innerHeight - 8) top = Math.max(8, window.innerHeight - ph - 8);
+    popover.style.left = left + 'px';
+    popover.style.top = top + 'px';
+  }
+
+  function close() {
+    if (popover) popover.classList.remove('show');
+  }
+
+  function init() {
+    buildPopover();
+    let hoverTimer = 0;
+    document.addEventListener('mouseover', e => {
+      const btn = e.target.closest('.help-btn');
+      if (!btn) return;
+      clearTimeout(hoverTimer);
+      hoverTimer = setTimeout(() => open(btn), 300);
+    });
+    document.addEventListener('mouseout', e => {
+      if (e.target.closest('.help-btn')) clearTimeout(hoverTimer);
+    });
+    document.addEventListener('click', e => {
+      const btn = e.target.closest('.help-btn');
+      if (btn) {
+        e.preventDefault();
+        e.stopPropagation();
+        open(btn);
+        return;
+      }
+      if (popover && !popover.contains(e.target)) close();
+    });
+    document.addEventListener('focusin', e => {
+      const btn = e.target.closest('.help-btn');
+      if (btn) open(btn);
+    });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+  }
+
+  NS.help = { init };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();

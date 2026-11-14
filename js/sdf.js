@@ -293,8 +293,9 @@
     const pad = Math.max(8, Math.round(N * 0.03));
     const base = fitTransform(vb, N, N, pad);
 
-    // 1. 栅格化
+    // 1. 栅格化（掩膜黑底 + 彩色 albedo 同仿射）
     const mask = rasterMask(parsed.entries, base, N);
+    const albedo = NS.albedo ? NS.albedo.rasterize(parsed.entries, base, N) : null;
     const outerMask = (geom.outers && geom.outers.length)
       ? rasterOuter(geom.outers, base, N)
       : mask; // 回退：无填充轮廓（纯描边徽章）时用整体掩膜做倒角
@@ -331,6 +332,7 @@
     return {
       res: N,
       pixels: px, // 原始 RGBA 字节，由 PixiJS Texture.fromBuffer 直传 GPU（不经 Canvas 二次编码）
+      albedo,
       maskRange,
       outerRange,
       centerUv: contentCenterUv(geom, base, N),

@@ -21,6 +21,8 @@ uniform sampler2D uSdfTex;
 /* 底座 SDF 独立采样（R+G = 底座固体距离 16bit，B+A = 底座边框距离 16bit），
  * 与 uSdfTex 同理：A 通道是数据，不能走预乘 alpha 的 uSampler */
 uniform sampler2D uBaseSdfTex;
+/* 导入图案彩色基色（P0-1）：与 uSdfTex 同为独立 sampler，避免预乘 alpha 破坏颜色 */
+uniform sampler2D uAlbedoTex;
 
 /* 视图变换：屏幕坐标映射回 SDF 纹理坐标（缩放/平移） */
 uniform vec2 uViewScale;
@@ -55,6 +57,7 @@ uniform float uHoloOn;
 uniform float uHueSpeed;
 uniform float uHoloStrength;
 uniform float uTime;
+uniform float uAlbedoOn;
 
 /* 程序化纹路参数 */
 uniform float uTexType;
@@ -164,7 +167,8 @@ float heightAt(vec2 uv) {
 }
 
 /* 程序化纹路（高度扰动）：0.0 无 / 1.0 同心圆 / 2.0 竖向拉丝 / 3.0 斜向拉丝。
- * uv 为图案层采样坐标（suv）：纹路跟随图案位置/缩放；圆纹半径随 uShapeScale 缩放 */
+ * uv 为图案层采样坐标（suv）：纹路跟随图案位置/缩放；圆纹半径随 uShapeScale 缩放。
+ * P0-6：竖向拉丝固定竖向（不受角度影响），斜向拉丝才用 uTexAngle。 */
 float texHeight(vec2 uv, float m) {
   if (uTexType < 0.5) return 0.0;
   float scope = mix(
@@ -173,19 +177,23 @@ float texHeight(vec2 uv, float m) {
     uTexScope);
   if (scope < 0.01) return 0.0;
   vec2 p = (uv - 0.5) * uSdfSize;
-  p = mat2(uCosA, -uSinA, uSinA, uCosA) * p;
   float n;
   if (uTexType < 1.5) {
+    /* 同心圆螺纹：绕中心径向（保留原旋转） */
+    vec2 q = mat2(uCosA, -uSinA, uSinA, uCosA) * p;
     float rr = max(uBadgeRadius * uShapeScale, 1.0);
-    /* p 已含图案平移（(suv−0.5)×uSdfSize），圆心需同步减去 uShapeOffsetPx 跟随图案 */
-    float r = length(p - uTexCenterPx - uShapeOffsetPx);
+    float r = length(q - uTexCenterPx - uShapeOffsetPx);
     float fade = exp(-uTexFalloff * r / rr);
     n = 0.5 + 0.5 * sin(r * uTexDensity * 6.28318 / rr);
     n = 0.5 + (n - 0.5) * fade;
   } else {
-    float fx = fract(p.x * uTexDensity / max(uBadgeRadius * uShapeScale, 1.0));
+    /* 竖向拉丝（类型 2）固定竖向：用未旋转 p.x；斜向拉丝（类型 3）用旋转后 x */
+    float v = uTexType < 2.5
+      ? p.x
+      : (mat2(uCosA, -uSinA, uSinA, uCosA) * p).x;
+    float fx = fract(v * uTexDensity / max(uBadgeRadius * uShapeScale, 1.0));
     float sharp = abs(fx - 0.5) * 2.0;
-    float soft = 0.5 + 0.5 * sin(p.x * uTexDensity * 6.28318 / max(uBadgeRadius * uShapeScale, 1.0));
+    float soft = 0.5 + 0.5 * sin(v * uTexDensity * 6.28318 / max(uBadgeRadius * uShapeScale, 1.0));
     n = mix(sharp, soft, uTexBlur);
   }
   return (n - 0.5) * uTexDepth * scope;
@@ -228,6 +236,18 @@ Mat matShape() {
 Mat matBase() {
   return Mat(uBmBaseColor, uBmAmbient, uBmDiffuse, uBmSpecular, uBmShininess, uBmMetallic,
     uBmRoughness, uBmIor, uBmHoloOn, uBmHueSpeed, uBmHoloStrength);
+}
+/* 图案材质：开启 albedo 时，仅对「有彩色（非黑白灰）的不透明像素」用导入原色覆盖基色；
+ * 黑白线稿/描边仍用材质基色（金属），实现 P0-1 导入保色又不丢失金属线。 */
+Mat matShapeShade(vec4 albedo) {
+  Mat mt = matShape();
+  if (uAlbedoOn > 0.5) {
+    vec3 c = albedo.rgb;
+    float chroma = max(max(abs(c.r - c.g), abs(c.g - c.b)), abs(c.b - c.r));
+    float isColored = step(0.05, chroma) * albedo.a;
+    mt.baseColor = mix(mt.baseColor, c, isColored);
+  }
+  return mt;
 }
 
 /* 简化 Blinn-Phong + 菲涅尔 + 全息色散（光照 uniform 全局共享，材质经 mt 传入） */
@@ -276,9 +296,11 @@ vec3 shade(vec3 N, Mat mt) {
 void main() {
   /* 视图变换：屏幕坐标 → SDF 纹理坐标（正视图，仅缩放平移） */
   vec2 sdfUv = (vTextureCoord - uViewOffset) / max(uViewScale, vec2(0.0001));
+  vec2 suv = shapeUv(sdfUv);
 
-  vec4 t = texture2D(uSdfTex, shapeUv(sdfUv));
+  vec4 t = texture2D(uSdfTex, suv);
   float m0 = maskDist(t);
+  vec4 albedo = texture2D(uAlbedoTex, suv);
 
   /* 调试视图：红 = 内部距离，蓝 = 外部距离 */
   if (uDebug > 0.5) {
@@ -327,14 +349,14 @@ void main() {
     float borderA = smoothstep(-uAaPx, uAaPx, baseStrokeDist(tb));
     if (borderA > 0.0) col = mix(col, shade(N, matBase()), borderA);
     float shapeA = smoothstep(-uAaPx, uAaPx, m0);
-    if (shapeA > 0.0) col = mix(col, shade(N, matShape()), shapeA);
+    if (shapeA > 0.0) col = mix(col, shade(N, matShapeShade(albedo)), shapeA);
 
     /* 图层调试视图：单独渲染某一层（材质 PBR 照常），底座裁切与 alpha 保持——
      * 用于定位问题在 SDF 生成还是图层合成/材质渲染 */
     if (uBaseDebug > 0.5) {
       if (uBaseDebug < 1.5) { gl_FragColor = vec4(uBaseFillColor * alpha, alpha); return; }
       if (uBaseDebug < 2.5) { vec3 bc = shade(N, matBase()); gl_FragColor = vec4(bc * alpha * borderA, alpha * borderA); return; }
-      vec3 sc = shade(N, matShape()); gl_FragColor = vec4(sc * alpha * shapeA, alpha * shapeA); return;
+      vec3 sc = shade(N, matShapeShade(albedo)); gl_FragColor = vec4(sc * alpha * shapeA, alpha * shapeA); return;
     }
 
     gl_FragColor = vec4(col * alpha, alpha);
@@ -357,7 +379,7 @@ void main() {
   float hym = heightAt(sdfUv - ey);
   vec3 N = normalize(vec3(-(hxp - hxm), -(hyp - hym), uEps * 2.0 / uDepthScale));
 
-  vec3 col = shade(N, matShape());
+  vec3 col = shade(N, matShapeShade(albedo));
   /* 滤镜按预乘 alpha 合成：输出必须预乘，否则 alpha≈0 的边缘会把原色直接叠加成亮斑 */
   gl_FragColor = vec4(col * alpha, alpha);
 }
@@ -385,7 +407,7 @@ void main() {
     <!-- 左侧：可折叠参数面板（按操作流排序） -->
     <aside class="panel" id="panel">
       <details class="sec" data-panel="src" open>
-        <summary>源文件<span class="unit-hint">导入素材</span></summary>
+        <summary>源文件<span class="unit-hint">导入素材</span><button class="help-btn" type="button" data-help="source" aria-label="模块说明">!</button></summary>
         <div class="sec-body">
           <div class="dropzone" id="dropzone">拖拽 SVG 文件到这里<br><span class="dz-sub">或点击选择文件</span></div>
           <input type="file" id="file-input" accept=".svg,image/svg+xml" hidden>
@@ -398,8 +420,56 @@ void main() {
         </div>
       </details>
 
+      <details class="sec" data-panel="ai" open>
+        <summary>AI 文生图<span class="unit-hint">线稿生成</span><button class="help-btn" type="button" data-help="ai" aria-label="模块说明">!</button></summary>
+        <div class="sec-body">
+          <div class="ctrl-row">
+            <span class="lbl">模型</span>
+            <select id="ai-model" style="flex:1">
+              <option value="doubao-image">Doubao 文生图（推荐）</option>
+              <option value="openai">通用 OpenAI 兼容</option>
+              <option value="mock">内置示例（离线）</option>
+            </select>
+          </div>
+          <div class="ai-field">
+            <textarea id="ai-prompt" rows="3" maxlength="500" placeholder="描述徽章图案，例如：五角星、盾牌、麦穗、公安纹样"></textarea>
+            <div class="hint">系统自动追加黑白线稿约束，无需手动描述轮廓、黑白相关内容。</div>
+          </div>
+          <div class="ctrl-row">
+            <span class="lbl">图像尺寸</span>
+            <select id="ai-size" style="flex:1">
+              <option value="1024x1024" selected>1024 × 1024</option>
+              <option value="2048x2048">2048 × 2048</option>
+            </select>
+          </div>
+          <details class="sec sub" id="ai-advanced">
+            <summary>高级参数</summary>
+            <div class="sec-body">
+              <div id="ai-batch-slider"></div>
+              <div id="ai-strength-slider"></div>
+            </div>
+          </details>
+          <div class="ctrl-row">
+            <span class="lbl">快捷模板</span>
+            <select id="ai-template" style="flex:1">
+              <option value="">选择模板一键填充…</option>
+              <option value="盾牌纹样，中央五角星，两侧麦穗环绕">盾牌纹样</option>
+              <option value="麦穗环绕五角星，圆形徽章构图">麦穗五角星</option>
+              <option value="简约校徽，书本与火炬">简约校徽</option>
+              <option value="书本、火炬、橄榄枝环绕">书本火炬</option>
+            </select>
+          </div>
+          <div class="btn-row">
+            <button class="btn primary" id="ai-generate" style="flex:1">开始生成</button>
+            <button class="btn" id="ai-clear">清空提示词</button>
+          </div>
+          <div class="ai-status" id="ai-status">模型：— · 今日 0 次 · 剩余 — · 合规 —</div>
+          <div class="ai-results" id="ai-results"></div>
+        </div>
+      </details>
+
       <details class="sec" data-panel="shape" open>
-        <summary>图案层<span class="unit-hint">位置 · 缩放</span></summary>
+        <summary>图案层<span class="unit-hint">位置 · 缩放</span><button class="help-btn" type="button" data-help="shape" aria-label="模块说明">!</button></summary>
         <div class="sec-body">
           <div id="shape-layer-sliders"></div>
           <button class="btn" id="btn-reset-shape-layer" style="width:100%">复位图案位置与缩放</button>
@@ -407,7 +477,7 @@ void main() {
       </details>
 
       <details class="sec" data-panel="base" open>
-        <summary>底座图层<span class="unit-hint">位于图案之下</span></summary>
+        <summary>底座图层<span class="unit-hint">位于图案之下</span><button class="help-btn" type="button" data-help="base" aria-label="模块说明">!</button></summary>
         <div class="sec-body">
           <label class="check-row"><input type="checkbox" id="chk-base"> 启用底座（默认关闭）</label>
           <div class="ctrl-row">
@@ -446,12 +516,12 @@ void main() {
       </details>
 
       <details class="sec" data-panel="layer" open>
-        <summary>立体参数<span class="unit-hint">px@2048 基准</span></summary>
+        <summary>立体参数<span class="unit-hint">px@2048 基准</span><button class="help-btn" type="button" data-help="layer" aria-label="模块说明">!</button></summary>
         <div class="sec-body" id="layer-sliders"></div>
       </details>
 
       <details class="sec" data-panel="mat">
-        <summary>材质预设<span class="unit-hint">细调</span></summary>
+        <summary>材质预设<span class="unit-hint">细调</span><button class="help-btn" type="button" data-help="mat" aria-label="模块说明">!</button></summary>
         <div class="sec-body">
           <select id="sel-mat"></select>
           <div class="mat-swatch">
@@ -467,7 +537,7 @@ void main() {
       </details>
 
       <details class="sec" data-panel="tex">
-        <summary>程序化纹路<span class="unit-hint">高度扰动</span></summary>
+        <summary>程序化纹路<span class="unit-hint">高度扰动</span><button class="help-btn" type="button" data-help="tex" aria-label="模块说明">!</button></summary>
         <div class="sec-body">
           <select id="sel-tex"></select>
           <div style="height:6px"></div>
@@ -477,7 +547,7 @@ void main() {
       </details>
 
       <details class="sec" data-panel="light" open>
-        <summary>光源设置<span class="unit-hint">主光 · 补光</span></summary>
+        <summary>光源设置<span class="unit-hint">主光 · 补光</span><button class="help-btn" type="button" data-help="light" aria-label="模块说明">!</button></summary>
         <div class="sec-body">
           <canvas class="light-disk" id="light-disk" width="132" height="132" title="拖拽设置主光方向：距圆心=仰角，角度=方位角"></canvas>
           <div class="light-readout" id="light-readout"></div>
@@ -494,7 +564,7 @@ void main() {
       </details>
 
       <details class="sec" data-panel="debug">
-        <summary>预览与调试<span class="unit-hint">视图 · 自检</span></summary>
+        <summary>预览与调试<span class="unit-hint">视图 · 自检</span><button class="help-btn" type="button" data-help="debug" aria-label="模块说明">!</button></summary>
         <div class="sec-body">
           <div class="ctrl-row">
             <span class="lbl">SDF 分辨率</span>
@@ -587,6 +657,7 @@ void main() {
 <script src="js/svg-path-contours.js"></script>
 <script src="js/svg-parser.js"></script>
 <script src="js/contours.js"></script>
+<script src="js/albedo.js"></script>
 <script src="js/sdf.js"></script>
 <script src="js/stroke-sdf.js"></script>
 <script src="js/base-sdf.js"></script>
@@ -596,7 +667,9 @@ void main() {
 <script src="js/renderer.js"></script>
 <script src="js/exporter.js"></script>
 <script src="js/sample-svg.js"></script>
+<script src="js/help.js"></script>
 <script src="js/ui.js"></script>
+<script src="js/ai.js"></script>
 <script src="js/main.js"></script>
 </body>
 </html>

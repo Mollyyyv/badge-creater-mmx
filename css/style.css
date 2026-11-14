@@ -314,3 +314,90 @@ select:focus { outline: none; border-color: var(--accent); }
 .panel::-webkit-scrollbar, .snap-body::-webkit-scrollbar { width: 9px; }
 .panel::-webkit-scrollbar-thumb, .snap-body::-webkit-scrollbar-thumb { background: #CBD5E1; border-radius: 5px; border: 2px solid var(--bg); }
 .panel::-webkit-scrollbar-track, .snap-body::-webkit-scrollbar-track { background: transparent; }
+
+/* ---------- 「!」帮助（P0-5） ---------- */
+.help-btn {
+  flex: none; width: 20px; height: 20px; border-radius: 50%;
+  border: 1px solid var(--border-strong); background: var(--panel-2);
+  color: var(--muted); font-size: 12px; font-weight: 700; line-height: 1;
+  cursor: pointer; padding: 0; margin-left: 2px;
+}
+.help-btn:hover, .help-btn:focus { border-color: var(--accent); color: var(--accent); outline: none; }
+
+.help-pop {
+  position: fixed; z-index: 80; width: 300px; max-width: 90vw;
+  background: #fff; border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: var(--shadow-pop); padding: 12px 14px;
+  display: none; font-size: 12px; line-height: 1.7; color: var(--text-2);
+}
+.help-pop.show { display: block; }
+.help-pop-title { font-weight: 700; font-size: 13px; color: var(--text); margin-bottom: 6px; }
+.help-pop-sec { display: flex; gap: 8px; margin: 4px 0; }
+.help-pop-sec b { flex: none; width: 34px; color: var(--nav-blue); }
+.help-pop-sec span { flex: 1; }
+
+/* ---------- AI 文生图模块 ---------- */
+.sec.sub { border: none; box-shadow: none; background: var(--panel-2); margin: 6px 0 8px; }
+.sec.sub summary { padding: 8px 10px; font-size: 12px; font-weight: 600; color: var(--text-2); }
+.sec.sub .sec-body { padding: 2px 10px 10px; border-top: none; }
+
+.ai-field textarea {
+  width: 100%; resize: vertical; min-height: 58px;
+  border: 1px solid var(--border-strong); border-radius: 10px;
+  padding: 8px 10px; font-size: 12.5px; font-family: inherit; color: var(--text);
+  margin-top: 4px;
+}
+.ai-field textarea:focus { outline: none; border-color: var(--accent); }
+
+.ai-status {
+  font-size: 11px; color: var(--muted); margin-top: 10px; line-height: 1.7;
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
+  padding: 6px 10px;
+}
+.ai-status.warn { color: var(--amber); border-color: #f3d9a8; background: #fffaf0; }
+
+.ai-results { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.ai-loading {
+  display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px;
+  padding: 10px; border: 1px dashed var(--border-strong); border-radius: 10px;
+}
+.ai-spinner {
+  width: 16px; height: 16px; border: 2px solid var(--border-strong); border-top-color: var(--accent);
+  border-radius: 50%; animation: ai-spin .8s linear infinite; flex: none;
+}
+@keyframes ai-spin { to { transform: rotate(360deg); } }
+
+.ai-card {
+  border: 1px solid var(--border); border-radius: 12px; background: var(--panel);
+  padding: 8px; box-shadow: var(--shadow-card);
+}
+.ai-thumb {
+  display: block; width: 100%; aspect-ratio: 1 / 1; object-fit: contain;
+  background: repeating-conic-gradient(#E9EDF2 0% 25%, #F7F9FB 0% 50%) 0 0 / 12px 12px;
+  border: 1px solid var(--border); border-radius: 8px;
+}
+.ai-card-meta { display: flex; align-items: center; justify-content: space-between; margin: 6px 0; }
+.ai-badge {
+  font-size: 10.5px; padding: 2px 8px; border-radius: 999px; font-weight: 600;
+}
+.ai-badge.ok { color: #15803d; background: #dcfce7; }
+.ai-badge.warn { color: #b45309; background: #fef3c7; }
+
+/* 矢量化弹窗 */
+.ai-vmask {
+  position: fixed; inset: 0; z-index: 75; background: rgba(16, 24, 40, .42);
+  display: none; align-items: center; justify-content: center;
+}
+.ai-vmask.show { display: flex; }
+.ai-vmodal {
+  width: 440px; max-width: 92vw; max-height: 92vh; overflow-y: auto;
+  background: #fff; border-radius: 14px; padding: 18px; box-shadow: var(--shadow-pop);
+}
+.ai-vmodal .modal-title { margin-bottom: 6px; }
+.ai-vpreview {
+  margin-top: 10px; background: repeating-conic-gradient(#E9EDF2 0% 25%, #F7F9FB 0% 50%) 0 0 / 14px 14px;
+  border: 1px solid var(--border); border-radius: 10px; min-height: 140px;
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+}
+.ai-vpreview img { max-width: 100%; max-height: 300px; }
+.ai-vnote { font-size: 11px; color: var(--muted); margin-top: 6px; line-height: 1.6; }

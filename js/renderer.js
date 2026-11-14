@@ -18,6 +18,7 @@
   let sdfInfo = null;
   let sdfTexture = null;
   let baseTexture = null;
+  let albedoTexture = null;
   let baseFit = 1;
   let zoom = 1;
   let aaPx = 1.3;
@@ -52,6 +53,7 @@
     /* Filter 仅初始化一次（约束：禁止频繁新建 Filter 实例） */
     uniforms.uSdfTex = PIXI.Texture.WHITE;
     uniforms.uBaseSdfTex = PIXI.Texture.WHITE;
+    uniforms.uAlbedoTex = PIXI.Texture.WHITE;
     filter = new PIXI.Filter(
       NS.shader.VERTEX_SRC,
       NS.shader.stripPrecisionLine(NS.shader.readFragmentSrc()),
@@ -167,6 +169,16 @@
     });
     /* SDF 以独立 sampler 传给滤镜（精灵本身保持纯白贴图），避免预乘 alpha 破坏数据通道 */
     filter.uniforms.uSdfTex = sdfTexture;
+    /* 导入图案彩色基色（P0-1）：同样独立 sampler，避免预乘 alpha 破坏边缘颜色 */
+    if (albedoTexture) { albedoTexture.destroy(true); albedoTexture = null; }
+    if (out.albedo) {
+      albedoTexture = PIXI.Texture.fromBuffer(out.albedo, out.res, out.res, {
+        scaleMode: PIXI.SCALE_MODES.LINEAR,
+        mipmap: PIXI.MIPMAP_MODES.ON,
+        alphaMode: PIXI.ALPHA_MODES.NPM,
+      });
+    }
+    filter.uniforms.uAlbedoTex = albedoTexture || PIXI.Texture.WHITE;
     setBaseTexture(baseOut);
     sprite.visible = true;
     zoom = 1;

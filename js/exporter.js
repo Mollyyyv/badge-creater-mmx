@@ -13,6 +13,7 @@
   let exportFilter = null;
   let exportTexture = null;
   let exportBaseTexture = null;
+  let exportAlbedoTexture = null;
 
   function downloadBlob(blob, name) {
     const a = document.createElement('a');
@@ -40,6 +41,7 @@
     const exportUniforms = NS.shader.createUniforms();
     exportUniforms.uSdfTex = PIXI.Texture.WHITE;
     exportUniforms.uBaseSdfTex = PIXI.Texture.WHITE;
+    exportUniforms.uAlbedoTex = PIXI.Texture.WHITE;
     exportFilter = new PIXI.Filter(
       NS.shader.VERTEX_SRC,
       NS.shader.stripPrecisionLine(NS.shader.readFragmentSrc()),
@@ -49,6 +51,58 @@
     exportSprite = new PIXI.Sprite(PIXI.Texture.WHITE);
     exportSprite.position.set(0, 0);
     exportSprite.filters = [exportFilter];
+  }
+
+  /* P0-7 导出归一：按 alpha 包围盒裁切 → 6% 对称留白重排；alpha<8 像素清理。
+   * 返回新的 RGBA 数组（res×res×4），保证四边留白一致、无黑边/贴边。 */
+  function normalizeExport(pixels, res) {
+    let minX = res, minY = res, maxX = -1, maxY = -1;
+    for (let y = 0; y < res; y++) {
+      for (let x = 0; x < res; x++) {
+        if (pixels[(y * res + x) * 4 + 3] > 8) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < 0) return pixels; // 全透明：保持原样
+
+    const cw = maxX - minX + 1;
+    const ch = maxY - minY + 1;
+    const pad = 0.06;
+    const scale = Math.min((res * (1 - 2 * pad)) / cw, (res * (1 - 2 * pad)) / ch);
+    const dw = Math.max(1, Math.round(cw * scale));
+    const dh = Math.max(1, Math.round(ch * scale));
+    const ox = Math.round((res - dw) / 2);
+    const oy = Math.round((res - dh) / 2);
+
+    const src = document.createElement('canvas');
+    src.width = cw; src.height = ch;
+    const sctx = src.getContext('2d');
+    const simg = sctx.createImageData(cw, ch);
+    for (let y = 0; y < ch; y++) {
+      const sy = minY + y;
+      for (let x = 0; x < cw; x++) {
+        const si = (sy * res + (minX + x)) * 4;
+        const di = (y * cw + x) * 4;
+        simg.data[di] = pixels[si];
+        simg.data[di + 1] = pixels[si + 1];
+        simg.data[di + 2] = pixels[si + 2];
+        simg.data[di + 3] = pixels[si + 3];
+      }
+    }
+    sctx.putImageData(simg, 0, 0);
+
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = res; outCanvas.height = res;
+    const octx = outCanvas.getContext('2d');
+    octx.clearRect(0, 0, res, res);
+    octx.imageSmoothingEnabled = true;
+    octx.imageSmoothingQuality = 'high';
+    octx.drawImage(src, 0, 0, cw, ch, ox, oy, dw, dh);
+    return octx.getImageData(0, 0, res, res).data;
   }
 
   async function exportPng(state) {
@@ -112,6 +166,16 @@
         });
       }
       exportFilter.uniforms.uBaseSdfTex = exportBaseTexture || PIXI.Texture.WHITE;
+      /* 导入图案彩色基色（P0-1）：上传 albedo 纹理，供导出着色一致 */
+      if (exportAlbedoTexture) { exportAlbedoTexture.destroy(true); exportAlbedoTexture = null; }
+      if (out.albedo) {
+        exportAlbedoTexture = PIXI.Texture.fromBuffer(out.albedo, out.res, out.res, {
+          scaleMode: PIXI.SCALE_MODES.LINEAR,
+          mipmap: PIXI.MIPMAP_MODES.ON,
+          alphaMode: PIXI.ALPHA_MODES.NPM,
+        });
+      }
+      exportFilter.uniforms.uAlbedoTex = exportAlbedoTexture || PIXI.Texture.WHITE;
       exportSprite.width = res;
       exportSprite.height = res;
       exportRenderer.resize(res, res);
@@ -138,15 +202,22 @@
           pixels[i + 2] = Math.min(255, Math.round(pixels[i + 2] * k));
         }
       }
+      /* alpha<8 残留清理（去噪/去黑边） */
+      for (let i = 3; i < pixels.length; i += 4) {
+        if (pixels[i] < 8) { pixels[i - 3] = pixels[i - 2] = pixels[i - 1] = 0; pixels[i] = 0; }
+      }
 
-      /* 4. PNG 编码 + 下载 */
+      /* 4. 归一：alpha 包围盒裁切 + 6% 对称留白（P0-7） */
+      const normalized = normalizeExport(pixels, res);
+
+      /* 5. PNG 编码 + 下载 */
       NS.ui.setProgress(0.94, '编码');
       const canvas = document.createElement('canvas');
       canvas.width = res;
       canvas.height = res;
       const ctx = canvas.getContext('2d');
       const imgData = ctx.createImageData(res, res);
-      imgData.data.set(pixels);
+      imgData.data.set(normalized);
       ctx.putImageData(imgData, 0, 0);
 
       const blob = await new Promise((resolve, reject) => {

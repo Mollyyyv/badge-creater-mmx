@@ -62,6 +62,8 @@ void main(void) {
       uBaseColor: [1, 1, 1], uAmbient: 0.2, uDiffuse: 0.5, uSpecular: 0.65,
       uShininess: 42, uMetallic: 0.9, uRoughness: 0.2, uIor: 1.0,
       uHoloOn: 0, uHueSpeed: 0, uHoloStrength: 0, uTime: 0,
+      /* 导入图案彩色基色（P0-1）：uAlbedoTex 由 renderer/exporter 注入，uAlbedoOn 开关 */
+      uAlbedoOn: 0,
       uTexType: 0, uTexScope: 0, uTexDensity: 10, uTexDepth: 0,
       uTexBlur: 0.35, uTexFalloff: 0.7, uCosA: 1, uSinA: 0,
       uTexCenterPx: [0, 0], uBadgeRadius: 100,
@@ -148,6 +150,8 @@ void main(void) {
     u.uFillIntensity = st.light.fill;
 
     u.uDebug = st.debug ? 1 : 0;
+    /* 导入图案彩色基色开关：有 albedo 时用图案原色覆盖材质基色 */
+    u.uAlbedoOn = (sdf && sdf.albedo) ? 1 : 0;
 
     /* 底座图层：仅在真实底座输出就绪时启用（防止占位白纹理 + enabled=1 整屏填充）；
      * 边框材质与图案材质完全独立，从 PRESETS 注入 uBm* 组 */
