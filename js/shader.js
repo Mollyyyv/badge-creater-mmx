@@ -83,6 +83,8 @@ void main(void) {
       /* 区域填色（uPaintTex 纹理在 renderer/exporter 构造时注入占位）：
        * 开关 + 图案层 UV → 填色贴图 UV 的仿射（区域图固定内容取景） */
       uPaintOn: 0, uPaintUvScale: [1, 1], uPaintUvOffset: [0, 0],
+      /* 线稿材质增强：按墨线典型半宽自动判定（实心 → uLineMode = 0，走原路径） */
+      uLineMode: 0, uSlopeCap: 8, uLineMetalFill: 0,
       /* 图层调试视图：0 = 正常，1 = 只底色，2 = 只底座边框，3 = 只图案 */
       uBaseDebug: 0,
     };
@@ -192,6 +194,26 @@ void main(void) {
       u.uPaintUvScale = tr.scale;
       u.uPaintUvOffset = tr.offset;
     }
+
+    /* 线稿材质增强：墨线典型半宽（归一化到 2048 基准）越小 → 越接近线稿。
+     * 细线无法在「3D 浮雕高度」与「金属高光」之间两全：高度一旦接近线宽，
+     * 法线就接近水平，金属只剩环境色（发黑）。故线稿模式下：
+     *  - 图案高度按 uSlopeCap × 到边界距离收敛（边界高度为 0，无断崖）
+     *  - 宽化高光 + 斜面金属补光，让每条线都能看到材质 */
+    const la = st.lineArt || { enabled: true, boost: 1, relief: 0.35 };
+    const stats = sdf.inkStats;
+    const hw2048 = stats ? stats.typicalHalfWidth * (2048 / sdf.res) : 2048;
+    const thin = 1 - smooth(6, 30, hw2048);
+    const mode = la.enabled ? Math.min(1, Math.max(0, thin * la.boost)) : 0;
+    u.uLineMode = mode;
+    u.uSlopeCap = 8 + (0.22 + 0.5 * la.relief - 8) * mode;
+    u.uLineMetalFill = 0.28 * mode;
+  }
+
+  /* GLSL smoothstep 的 JS 等价（用于 uniform 侧一次性计算） */
+  function smooth(a, b, x) {
+    const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+    return t * t * (3 - 2 * t);
   }
 
   /* 着色器编译/链接自检：在裸 GL 上编译顶点 + 片元，捕获并打印编译日志 */

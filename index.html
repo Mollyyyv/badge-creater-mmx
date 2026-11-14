@@ -88,6 +88,14 @@ uniform float uFillIntensity;
 
 uniform float uDebug;
 
+/* 线稿材质增强（按墨线典型半宽自动判定；实心底板时 uLineMode = 0，完全走原路径）：
+ * uLineMode      0..1 线稿适配强度
+ * uSlopeCap      图案高度相对「到墨线边界距离」的斜率上限（细线≈0.4，实心≈8 即不限）
+ * uLineMetalFill 斜面金属补光强度（倾斜面保留基色，避免金属只剩环境色发黑） */
+uniform float uLineMode;
+uniform float uSlopeCap;
+uniform float uLineMetalFill;
+
 /* 底座图层参数（默认关闭；开启后底座固体场驱动 alpha 与全局裁切） */
 uniform float uBaseEnabled;
 uniform float uBaseMaskRange;
@@ -152,7 +160,10 @@ float baseHeightAt(vec2 buv) {
 
 /* 分层高度场：镂空 = 0.0 → 底板 → 浮雕（软边）→ 外轮廓倒角隆起 → 纹路扰动。
  * 底座开启：底色为 0 高度平面 + 底座外缘倒角 + 边框浮雕；图案在其上叠加。
- * 底座关闭：与原公式逐位一致（向下兼容） */
+ * 底座关闭：与原公式逐位一致（向下兼容）。
+ * 线稿增强：图案高度收敛到 uSlopeCap × 到墨线边界的距离 —— 边界处高度必为 0（消除断崖），
+ * 细线的整个可用深度很小 → 自动变成极浅的凸面，金属高光才能覆盖整条线；
+ * 粗实心区域 m 很大，min 不生效 → 保持原有立体观感。 */
 float heightAt(vec2 uv) {
   float h = 0.0;
   if (uBaseEnabled > 0.5) {
@@ -163,14 +174,15 @@ float heightAt(vec2 uv) {
   float m = maskDist(t);
   if (m <= 0.0) return h;
   float o = max(outerDist(t), 0.0);
-  if (uBaseEnabled <= 0.5) h = uBaseHeight;
-  float rStart = uChamferWidth * 0.6;
-  h += uReliefHeight * (1.0 - smoothstep(rStart, rStart + uReliefSoft, m));
+  float hAbove = uReliefHeight * (1.0 - smoothstep(uChamferWidth * 0.6, uChamferWidth * 0.6 + uReliefSoft, m));
   float uu = o / max(uChamferWidth, 0.5);
   float pk = clamp(uChamferFalloff, 0.05, 0.95);
-  h += uChamferHeight * smoothstep(0.0, pk, uu) * (1.0 - smoothstep(pk, 1.0, uu));
-  h += texHeight(suv, m);
-  return h;
+  hAbove += uChamferHeight * smoothstep(0.0, pk, uu) * (1.0 - smoothstep(pk, 1.0, uu));
+  hAbove += texHeight(suv, m);
+  /* 线稿：图案凸起高度不超过「可用深度 × 斜率上限」（粗区域 min 不生效） */
+  hAbove = min(hAbove, uSlopeCap * m);
+  if (uBaseEnabled <= 0.5) h += uBaseHeight;
+  return h + hAbove;
 }
 
 /* 程序化纹路（高度扰动）：0.0 无 / 1.0 同心圆 / 2.0 竖向拉丝 / 3.0 斜向拉丝。
@@ -235,14 +247,18 @@ struct Mat {
   float holoOn;
   float hueSpeed;
   float holoStrength;
+  float metalFill;
 };
+/* 图案材质：线稿模式下宽化高光（金属 shininess 高，倾斜线面否则完全吃不到高光），
+ * 并开启斜面金属补光；实心底板 uLineMode = 0 → 与原参数完全一致 */
 Mat matShape() {
-  return Mat(uBaseColor, uAmbient, uDiffuse, uSpecular, uShininess, uMetallic,
-    uRoughness, uIor, uHoloOn, uHueSpeed, uHoloStrength);
+  float shin = mix(uShininess, max(5.0, uShininess * 0.22), uLineMode);
+  return Mat(uBaseColor, uAmbient, uDiffuse, uSpecular, shin, uMetallic,
+    uRoughness, uIor, uHoloOn, uHueSpeed, uHoloStrength, uLineMetalFill);
 }
 Mat matBase() {
   return Mat(uBmBaseColor, uBmAmbient, uBmDiffuse, uBmSpecular, uBmShininess, uBmMetallic,
-    uBmRoughness, uBmIor, uBmHoloOn, uBmHueSpeed, uBmHoloStrength);
+    uBmRoughness, uBmIor, uBmHoloOn, uBmHueSpeed, uBmHoloStrength, 0.0);
 }
 /* 图案材质：开启 albedo 时，仅对「有彩色（非黑白灰）的不透明像素」用导入原色覆盖基色；
  * 黑白线稿/描边仍用材质基色（金属），实现 P0-1 导入保色又不丢失金属线。 */
@@ -297,6 +313,11 @@ vec3 shade(vec3 N, Mat mt) {
     float body = mt.ambient * uAmbientLight + kd * (ndl * uLightIntensity + ndf * uFillIntensity);
     col = mix(col, irid * body + irid * ks * pow(ndh, mt.shininess) * uLightIntensity, mt.holoStrength * 0.85);
   }
+
+  /* 线稿金属补光：金属材质漫反射系数极小（kd = diffuse×(1−metallic)），
+   * 倾斜面拿不到高光时只剩环境色 → 近似黑。这里按倾斜程度补回基色，
+   * 让线稿的每一段斜面都保持材质本色（图案层专属，底座 metalFill = 0）。 */
+  col += mt.baseColor * (1.0 - max(N.z, 0.0)) * mt.metalFill;
   return col;
 }
 
@@ -579,6 +600,10 @@ void main() {
           </div>
           <div class="sec-subtitle">精细参数</div>
           <div id="mat-fine-sliders"></div>
+          <div class="sec-subtitle">线稿材质增强</div>
+          <label class="check-row"><input type="checkbox" id="chk-line-art"> 自动增强线稿材质（细线）</label>
+          <div id="line-art-sliders"></div>
+          <div class="fill-hint" id="line-art-status">墨线厚度：—</div>
         </div>
       </details>
 

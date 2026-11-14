@@ -19,6 +19,7 @@
   let shapeSliderEls = {};
   let baseSliderEls = {};
   let matSliderEls = {};
+  let lineSliderEls = {};
   let baseFillColorInput = null;
   let baseFillHexInput = null;
   let lightColorInput = null;
@@ -82,6 +83,11 @@
       roughness: { label: '粗糙', min: 0, max: 1, step: 0.01 },
       shininess: { label: '光泽', min: 1, max: 200, step: 1 },
     },
+    /* 线稿材质增强（细线专用；粗实心图案自动不生效） */
+    line: {
+      boost: { label: '增强强度', min: 0, max: 1, step: 0.05 },
+      relief: { label: '线条立体感', min: 0, max: 1, step: 0.05 },
+    },
   };
 
   const TEX_KEYMAP = { density: 'texDensity', depth: 'texDepth', blur: 'texBlur', angle: 'texAngle', falloff: 'texFalloff' };
@@ -89,6 +95,7 @@
   const SHAPE_KEYMAP = { offsetX: 'shapeOffsetX', offsetY: 'shapeOffsetY', scale: 'shapeScale' };
   const BASE_KEYMAP = { radiusScale: 'baseRadiusScale', borderWidth: 'baseBorderWidth', offsetX: 'baseOffsetX', offsetY: 'baseOffsetY' };
   const MAT_KEYMAP = { specular: 'matSpecular', metallic: 'matMetallic', roughness: 'matRoughness', shininess: 'matShininess' };
+  const LINE_KEYMAP = { boost: 'lineBoost', relief: 'lineRelief' };
 
   /* 底座底色快捷取色（预设常用徽章底色） */
   const FILL_SWATCH_COLORS = ['#8060D6', '#5B3FA8', '#1F6FB2', '#B23B3B', '#2E8B57', '#C9872E', '#E8E2D0', '#22262E'];
@@ -246,6 +253,25 @@
     for (const k of Object.keys(texSliderEls)) {
       texSliderEls[k].row.style.display = SLIDERS.tex[k].show.includes(t) ? '' : 'none';
     }
+  }
+
+  /* ---------- 线稿材质增强 ---------- */
+
+  function updateLineArt() {
+    if (!lineSliderEls.boost || !state.lineArt) return;
+    $('chk-line-art').checked = state.lineArt.enabled;
+    setSlider(lineSliderEls.boost, state.lineArt.boost);
+    setSlider(lineSliderEls.relief, state.lineArt.relief);
+    const stats = state.sdf && state.sdf.inkStats;
+    if (!stats || !(stats.typicalHalfWidth > 0)) {
+      $('line-art-status').textContent = '墨线厚度：—（等待距离场生成）';
+      return;
+    }
+    /* 归一化到 2048 基准，与着色器判定同口径 */
+    const hw = stats.typicalHalfWidth * (2048 / state.sdf.res);
+    const isLine = hw < 30;
+    $('line-art-status').textContent =
+      `墨线典型半宽 ${hw.toFixed(1)}px@2048 · ${isLine ? '已识别为线稿，自动增强' : '粗实心图案，保持原有立体参数'}`;
   }
 
   /* ---------- 底座面板 ---------- */
@@ -715,6 +741,14 @@
       matSliderEls[k] = makeSlider(matWrap, { ...SLIDERS.mat[k], value: state.mat[k] }, MAT_KEYMAP[k]);
     }
 
+    // 线稿材质增强（细线自动判定，粗实心图案不生效）
+    $('chk-line-art').addEventListener('change', e => handlers.onParam('lineArtEnabled', e.target.checked));
+    const lineWrap = $('line-art-sliders');
+    for (const k of Object.keys(SLIDERS.line)) {
+      lineSliderEls[k] = makeSlider(lineWrap, { ...SLIDERS.line[k], value: state.lineArt[k] }, LINE_KEYMAP[k]);
+    }
+    updateLineArt();
+
     // 纹路
     const selTex = $('sel-tex');
     for (const t of TEX_OPTIONS) {
@@ -981,12 +1015,13 @@
     setLightReadout();
     updateTexVisibility();
     updateFill();
+    updateLineArt();
   }
 
   NS.ui = {
     init, setState, resetAll, toast, setStatus, setProgress, setExporting, setZoomLabel,
     setFileInfo, setFileInfoCleared, setThumb, updateMat, updateTexVisibility,
-    updateBase, updateBaseMat, updateBaseFill, updateFill,
+    updateBase, updateBaseMat, updateBaseFill, updateFill, updateLineArt,
     renderSnapshots, renderSnapshotDetail, openSnapshotNameModal, appendLog,
   };
 })();

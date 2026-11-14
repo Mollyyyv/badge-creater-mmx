@@ -251,6 +251,38 @@
     return r > 0 ? r : (geom.radius || 0);
   }
 
+  /* 墨线厚度统计（线稿判定用）：
+   * maxHalfWidth     = 墨线内部距离场最大值（最粗元素的半宽）
+   * typicalHalfWidth = 墨线内部距离的 P90（典型半宽：线稿很小、实心底板很大）
+   * fill             = 墨线像素占比
+   * mask 为空时按 field > 0 判定墨线（描边管线复用） */
+  function inkStats(field, mask) {
+    const n = field.length;
+    let maxD = 0, count = 0;
+    for (let i = 0; i < n; i++) {
+      if (mask ? !mask[i] : !(field[i] > 0)) continue;
+      count++;
+      if (field[i] > maxD) maxD = field[i];
+    }
+    if (!count || !(maxD > 0)) {
+      return { maxHalfWidth: 0, typicalHalfWidth: 0, fill: 0 };
+    }
+    const bins = 64;
+    const hist = new Uint32Array(bins + 1);
+    for (let i = 0; i < n; i++) {
+      if (mask ? !mask[i] : !(field[i] > 0)) continue;
+      const b = Math.min(bins, Math.max(0, Math.round(field[i] / maxD * bins)));
+      hist[b]++;
+    }
+    const target = count * 0.9;
+    let acc = 0, p90 = maxD;
+    for (let b = 0; b <= bins; b++) {
+      acc += hist[b];
+      if (acc >= target) { p90 = (b / bins) * maxD; break; }
+    }
+    return { maxHalfWidth: maxD, typicalHalfWidth: p90, fill: count / n };
+  }
+
   /* 底座感知取景（实心/描边管线共用）：把底座圆盘（圆心 (cx,cy)、半径 R 用户单位）
    * 并入取景盒。底座与图案共用同一 SDF 域，而 fit 只按内容盒取景——radiusScale
    * 使 R×scale 超过纹理半宽时，底座边界整环落在纹理外，画布上只剩被纹理边缘
@@ -343,6 +375,8 @@
        * 底座开关/倍率会改变这个 fit，区域图固定内容取景，二者需换算） */
       fit: base,
       viewBox: vb,
+      /* 墨线厚度特征：着色器据此自动判定「线稿」并收敛浮雕/调整材质响应 */
+      inkStats: inkStats(m1.field, mask),
     };
   }
 
@@ -352,6 +386,7 @@
     baseAwareViewBox, // 取景盒并入底座圆盘（描边 SDF 复用）
     bboxToViewBox,  // 内容包围盒 → 取景盒（区域填色固定取景复用）
     rasterMask,     // 全部图元 → 墨线掩膜（区域填色连通域识别复用，保证与 SDF 同源）
+    inkStats,       // 墨线厚度统计（线稿判定，描边管线复用）
     pack,           // 0..1 → 16bit 双通道字节（描边 SDF 打包复用）
     _test: { boundarySites, edt1d, edt2dSync, signedField, pack, fitTransform, contentCenterUv, contentRadius, baseAwareViewBox, rasterMask },
   };

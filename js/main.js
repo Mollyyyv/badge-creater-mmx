@@ -55,6 +55,9 @@
       region: null,
       fill: { tool: 'off', color: '#C0392B', fills: {}, on: false, history: [] },
       svgSig: '',
+      /* 线稿材质增强：按 SDF 统计的墨线典型半宽自动判定线稿；
+       * boost = 增强强度（同时缩放高度收敛/宽化高光/金属补光），relief = 线条立体感 */
+      lineArt: { enabled: true, boost: 1, relief: 0.35 },
     };
   }
 
@@ -101,6 +104,7 @@
         fills: { ...state.fill.fills },
         svgSig: state.svgSig,
       },
+      lineArt: { ...state.lineArt },
       renderMode: state.renderMode,
       source: state.svgSource || 'local-upload',
     };
@@ -141,6 +145,7 @@
     if (p.shapeOffset) state.shapeOffset = [...p.shapeOffset];
     if (p.shapeScale != null) state.shapeScale = p.shapeScale;
     if (p.baseDebug != null) state.baseDebug = p.baseDebug;
+    if (p.lineArt) state.lineArt = { ...state.lineArt, ...p.lineArt };
 
     /* 区域填色：仅当快照与当前图案一致时恢复（区域 id 与图案强绑定，错位会串色） */
     if (p.fill && p.fill.svgSig && state.region && p.fill.svgSig === state.svgSig) {
@@ -311,6 +316,19 @@
         break;
       case 'baseDebug':
         state.baseDebug = value; /* 纯 uniform：图层调试视图即时切换 */
+        break;
+      /* ---- 线稿材质增强（纯 uniform，零 SDF 重算） ---- */
+      case 'lineArtEnabled':
+        state.lineArt.enabled = !!value;
+        NS.ui.updateLineArt();
+        break;
+      case 'lineBoost':
+        state.lineArt.boost = value;
+        NS.ui.updateLineArt();
+        break;
+      case 'lineRelief':
+        state.lineArt.relief = value;
+        NS.ui.updateLineArt();
         break;
       default:
         if (key in TEX_KEYMAP) state.tex[TEX_KEYMAP[key]] = value;
@@ -513,6 +531,7 @@
       }
       if (!out) out = NS.baseSdf.blankShape(res); // 无图案 → 空白图案场（图案层不出现，底座独立渲染）
       state.sdf = out;
+      NS.ui.updateLineArt(); // 墨线厚度特征随新 SDF 更新（线稿自动判定提示）
 
       /* 底座 SDF：闭式生成（与图案同坐标空间，圆/正多边形 + 边框环打包双通道） */
       let baseOut = null;

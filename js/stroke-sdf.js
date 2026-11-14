@@ -491,6 +491,8 @@
       /* 与实心管线同契约：区域填色的 UV 仿射需要本次实际取景 */
       fit,
       viewBox: vb,
+      /* 线稿厚度特征（描边管线按 field > 0 判定墨线） */
+      inkStats: NS.sdf.inkStats(field, null),
     };
   }
 
