@@ -336,6 +336,12 @@ select:focus { outline: none; border-color: var(--accent); }
 .help-pop-sec b { flex: none; width: 34px; color: var(--nav-blue); }
 .help-pop-sec span { flex: 1; }
 
+/* ---------- 区域填色模块 ---------- */
+.fill-hint {
+  font-size: 11px; line-height: 1.6; color: var(--muted-2);
+  margin: 6px 0 2px;
+}
+
 /* ---------- AI 文生图模块 ---------- */
 .sec.sub { border: none; box-shadow: none; background: var(--panel-2); margin: 6px 0 8px; }
 .sec.sub summary { padding: 8px 10px; font-size: 12px; font-weight: 600; color: var(--text-2); }

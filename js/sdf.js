@@ -339,6 +339,10 @@
       badgeRadiusPx: contentRadius(geom) * base.scale,
       maskFill,
       outerFill,
+      /* 本次生成实际使用的取景（区域填色用它把 SDF UV 映射回用户坐标：
+       * 底座开关/倍率会改变这个 fit，区域图固定内容取景，二者需换算） */
+      fit: base,
+      viewBox: vb,
     };
   }
 
@@ -346,7 +350,9 @@
     generate,
     fitTransform,   // SVG 内容盒 → 纹理适配仿射（描边 SDF 取景复用）
     baseAwareViewBox, // 取景盒并入底座圆盘（描边 SDF 复用）
+    bboxToViewBox,  // 内容包围盒 → 取景盒（区域填色固定取景复用）
+    rasterMask,     // 全部图元 → 墨线掩膜（区域填色连通域识别复用，保证与 SDF 同源）
     pack,           // 0..1 → 16bit 双通道字节（描边 SDF 打包复用）
-    _test: { boundarySites, edt1d, edt2dSync, signedField, pack, fitTransform, contentCenterUv, contentRadius, baseAwareViewBox },
+    _test: { boundarySites, edt1d, edt2dSync, signedField, pack, fitTransform, contentCenterUv, contentRadius, baseAwareViewBox, rasterMask },
   };
 })();

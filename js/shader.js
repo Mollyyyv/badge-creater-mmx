@@ -80,6 +80,9 @@ void main(void) {
       uBmHoloOn: 0, uBmHueSpeed: 0, uBmHoloStrength: 0,
       /* 图案层独立位置 / 缩放 */
       uShapeOffsetPx: [0, 0], uShapeScale: 1,
+      /* 区域填色（uPaintTex 纹理在 renderer/exporter 构造时注入占位）：
+       * 开关 + 图案层 UV → 填色贴图 UV 的仿射（区域图固定内容取景） */
+      uPaintOn: 0, uPaintUvScale: [1, 1], uPaintUvOffset: [0, 0],
       /* 图层调试视图：0 = 正常，1 = 只底色，2 = 只底座边框，3 = 只图案 */
       uBaseDebug: 0,
     };
@@ -180,6 +183,15 @@ void main(void) {
     u.uShapeOffsetPx = [st.shapeOffset[0] * s, st.shapeOffset[1] * s];
     u.uShapeScale = st.shapeScale;
     u.uBaseDebug = st.baseDebug || 0;
+
+    /* 区域填色：填充色贴图已上传（fill.on）才启用；仿射把当前 SDF 取景映射到
+     * 区域图固定取景（底座开关/倍率改变 SDF 取景时仍能对齐） */
+    u.uPaintOn = (st.fill && st.fill.on && st.region) ? 1 : 0;
+    if (st.region && sdf.fit && NS.regionFill) {
+      const tr = NS.regionFill.uvTransform(sdf, st.region);
+      u.uPaintUvScale = tr.scale;
+      u.uPaintUvOffset = tr.offset;
+    }
   }
 
   /* 着色器编译/链接自检：在裸 GL 上编译顶点 + 片元，捕获并打印编译日志 */

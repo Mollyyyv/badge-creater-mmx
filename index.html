@@ -23,6 +23,13 @@ uniform sampler2D uSdfTex;
 uniform sampler2D uBaseSdfTex;
 /* 导入图案彩色基色（P0-1）：与 uSdfTex 同为独立 sampler，避免预乘 alpha 破坏颜色 */
 uniform sampler2D uAlbedoTex;
+/* 区域填色贴图（封闭区域平涂色）：RGBA，rgb = 平涂色、a = 该区域是否已填。
+ * 与 uAlbedoTex 同为独立 sampler（避免预乘 alpha 在区域边界产生暗边） */
+uniform sampler2D uPaintTex;
+uniform float uPaintOn;
+/* 图案层 UV(suv) → 填色贴图 UV 的仿射（区域图固定内容取景，SDF 取景随底座变化） */
+uniform vec2 uPaintUvScale;
+uniform vec2 uPaintUvOffset;
 
 /* 视图变换：屏幕坐标映射回 SDF 纹理坐标（缩放/平移） */
 uniform vec2 uViewScale;
@@ -302,6 +309,14 @@ void main() {
   float m0 = maskDist(t);
   vec4 albedo = texture2D(uAlbedoTex, suv);
 
+  /* 区域填色：平涂色贴图（跟随图案层 suv，故随图案一起平移/缩放）。
+   * uPaintOn = 0 时整段贡献为 0，渲染与原实现逐位一致。
+   * 墨线 alpha(aInk) 用于把填色限制在「非墨线」区域，墨线本身永不被染色 */
+  vec4 paint = texture2D(uPaintTex, suv * uPaintUvScale + uPaintUvOffset);
+  float aInk = smoothstep(-uAaPx, uAaPx, m0);
+  float paintA = paint.a * uPaintOn;
+  float paintCov = paintA * (1.0 - aInk);
+
   /* 调试视图：红 = 内部距离，蓝 = 外部距离 */
   if (uDebug > 0.5) {
     float dd = m0 / max(uMaskRange * 0.25, 0.001);
@@ -348,23 +363,30 @@ void main() {
     vec3 col = uBaseFillColor;
     float borderA = smoothstep(-uAaPx, uAaPx, baseStrokeDist(tb));
     if (borderA > 0.0) col = mix(col, shade(N, matBase()), borderA);
-    float shapeA = smoothstep(-uAaPx, uAaPx, m0);
+    float shapeA = aInk;
     if (shapeA > 0.0) col = mix(col, shade(N, matShapeShade(albedo)), shapeA);
+    /* 填色平涂在图案层最上（仍受底座 alpha 裁切）：与底色同样是「不参与材质光照」的平涂 */
+    col = mix(col, paint.rgb, paintCov);
 
     /* 图层调试视图：单独渲染某一层（材质 PBR 照常），底座裁切与 alpha 保持——
      * 用于定位问题在 SDF 生成还是图层合成/材质渲染 */
     if (uBaseDebug > 0.5) {
       if (uBaseDebug < 1.5) { gl_FragColor = vec4(uBaseFillColor * alpha, alpha); return; }
       if (uBaseDebug < 2.5) { vec3 bc = shade(N, matBase()); gl_FragColor = vec4(bc * alpha * borderA, alpha * borderA); return; }
-      vec3 sc = shade(N, matShapeShade(albedo)); gl_FragColor = vec4(sc * alpha * shapeA, alpha * shapeA); return;
+      /* 只图案：墨线材质 + 填色平涂（填色属于图案层） */
+      vec3 sc = mix(shade(N, matShapeShade(albedo)), paint.rgb, paintCov);
+      float pa = max(shapeA, paintA);
+      gl_FragColor = vec4(sc * alpha * pa, alpha * pa);
+      return;
     }
 
     gl_FragColor = vec4(col * alpha, alpha);
     return;
   }
 
-  /* 底座关闭：原管线（逐位一致，向下兼容） */
-  float alpha = smoothstep(-uAaPx, uAaPx, m0);
+  /* 底座关闭：原管线（无填色时逐位一致，向下兼容）。
+   * 填色区原本在 SDF 之外（alpha = 0），这里用 paintA 补充图案层覆盖 */
+  float alpha = max(aInk, paintA);
   if (alpha <= 0.0) {
     gl_FragColor = vec4(0.0);
     return;
@@ -380,6 +402,8 @@ void main() {
   vec3 N = normalize(vec3(-(hxp - hxm), -(hyp - hym), uEps * 2.0 / uDepthScale));
 
   vec3 col = shade(N, matShapeShade(albedo));
+  /* 填色：平涂色直接覆盖（不参与材质光照），仅作用于非墨线像素 */
+  col = mix(col, paint.rgb, paintCov);
   /* 滤镜按预乘 alpha 合成：输出必须预乘，否则 alpha≈0 的边缘会把原色直接叠加成亮斑 */
   gl_FragColor = vec4(col * alpha, alpha);
 }
@@ -473,6 +497,28 @@ void main() {
         <div class="sec-body">
           <div id="shape-layer-sliders"></div>
           <button class="btn" id="btn-reset-shape-layer" style="width:100%">复位图案位置与缩放</button>
+        </div>
+      </details>
+
+      <details class="sec" data-panel="fill" open>
+        <summary>区域填色<span class="unit-hint">封闭区域平涂</span><button class="help-btn" type="button" data-help="fill" aria-label="模块说明">!</button></summary>
+        <div class="sec-body">
+          <div class="btn-row">
+            <button class="btn" id="btn-fill-tool" style="flex:1">填色</button>
+            <button class="btn" id="btn-erase-tool" style="flex:1">清除颜色</button>
+          </div>
+          <div class="fill-hint" id="fill-hint">开启后在画布上点击线条围合的内部即可填色；拖拽仍可平移画布。</div>
+          <div class="ctrl-row">
+            <span class="lbl">填色颜色</span>
+            <input type="color" id="fill-color">
+            <input type="text" class="hex-input" id="fill-color-val" maxlength="7" spellcheck="false">
+          </div>
+          <div class="swatches" id="fill-swatches" title="快捷取色"></div>
+          <div class="btn-row">
+            <button class="btn" id="btn-fill-undo" style="flex:1">撤销</button>
+            <button class="btn" id="btn-fill-clear" style="flex:1">清空全部填色</button>
+          </div>
+          <div class="fill-hint" id="fill-status">可填区域 — 个 · 已填 — 个</div>
         </div>
       </details>
 
@@ -661,6 +707,7 @@ void main() {
 <script src="js/sdf.js"></script>
 <script src="js/stroke-sdf.js"></script>
 <script src="js/base-sdf.js"></script>
+<script src="js/region-fill.js"></script>
 <script src="js/materials.js"></script>
 <script src="js/lighting.js"></script>
 <script src="js/shader.js"></script>

@@ -488,6 +488,9 @@
       maskFill: inside / (N * N),
       outerFill: inside / (N * N),
       segCount: geo.segCount,
+      /* 与实心管线同契约：区域填色的 UV 仿射需要本次实际取景 */
+      fit,
+      viewBox: vb,
     };
   }
 

@@ -50,6 +50,11 @@
       shapeScale: 1,
       /* 图层调试视图（底座面板）：0 = 正常合成，1 = 只底色，2 = 只底座边框，3 = 只图案 */
       baseDebug: 0,
+      /* 区域填色：region = 换图时构建的封闭区域图（固定 1024² 内容取景，与底座无关）；
+       * fill.fills = 区域 id → #rrggbb，fill.on = 填色贴图已上传（着色器开关） */
+      region: null,
+      fill: { tool: 'off', color: '#C0392B', fills: {}, on: false, history: [] },
+      svgSig: '',
     };
   }
 
@@ -90,6 +95,12 @@
       shapeOffset: [...state.shapeOffset],
       shapeScale: state.shapeScale,
       baseDebug: state.baseDebug,
+      /* 区域填色：区域 id 与图案强绑定，恢复时用 svgSig 校验是否同一份图案 */
+      fill: {
+        color: state.fill.color,
+        fills: { ...state.fill.fills },
+        svgSig: state.svgSig,
+      },
       renderMode: state.renderMode,
       source: state.svgSource || 'local-upload',
     };
@@ -131,6 +142,14 @@
     if (p.shapeScale != null) state.shapeScale = p.shapeScale;
     if (p.baseDebug != null) state.baseDebug = p.baseDebug;
 
+    /* 区域填色：仅当快照与当前图案一致时恢复（区域 id 与图案强绑定，错位会串色） */
+    if (p.fill && p.fill.svgSig && state.region && p.fill.svgSig === state.svgSig) {
+      state.fill.fills = { ...(p.fill.fills || {}) };
+      state.fill.history = [];
+      if (p.fill.color) state.fill.color = p.fill.color;
+      applyPaint();
+    }
+
     /* 渲染模式可能改变几何提取路径，需重建 geom（失败则回退） */
     if (p.renderMode && p.renderMode !== state.renderMode && state.parsed) {
       const prevMode = state.renderMode;
@@ -160,6 +179,39 @@
 
   function sync() {
     NS.shader.syncUniforms(NS.renderer.uniforms, state, state.sdf, { base: state.baseSdf });
+  }
+
+  /* ================= 区域填色 ================= */
+
+  /* 图案签名（FNV-1a）：快照恢复填色时校验是否为同一份图案 */
+  function svgSig(text) {
+    let h = 0x811c9dc5;
+    const s = String(text || '');
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return (h >>> 0).toString(16);
+  }
+
+  /* SDF UV → 图案层采样坐标（与片元 shapeUv 同式），供取点命中 */
+  function sdfToShapeUv(uv) {
+    const res = state.sdf ? state.sdf.res : 2048;
+    const scale = Math.max(state.shapeScale || 1, 0.05);
+    const k = res / 2048;
+    return [
+      (uv[0] - 0.5) / scale + 0.5 + (state.shapeOffset[0] * k) / res,
+      (uv[1] - 0.5) / scale + 0.5 + (state.shapeOffset[1] * k) / res,
+    ];
+  }
+
+  /* 区域 id → 填色贴图重绘并上传（零 SDF 重算） */
+  function applyPaint() {
+    const out = NS.regionFill.rasterizePaint(state.region, state.fill.fills);
+    state.fill.on = !!out;
+    NS.renderer.setPaint(out);
+    sync();
+    NS.ui.updateFill();
   }
 
   /* ================= 参数路由 ================= */
@@ -361,6 +413,21 @@
     state.svgSource = source || 'local-upload';
     NS.ui.setFileInfo(name, parsed, geom);
     NS.ui.setThumb(text);
+
+    /* 区域填色：换图重建封闭区域图并清空填色（区域 id 与图案强绑定） */
+    const prevColor = state.fill.color;
+    state.fill = { tool: 'off', color: prevColor, fills: {}, on: false, history: [] };
+    state.svgSig = svgSig(text);
+    state.region = null;
+    try {
+      state.region = NS.regionFill.build(parsed, geom);
+    } catch (err) {
+      console.warn('[区域填色] 区域识别失败：', err);
+    }
+    NS.renderer.setFillMode(false);
+    NS.renderer.setPaint(null);
+    NS.ui.updateFill();
+
     await rebuildSdf();
   }
 
@@ -518,9 +585,11 @@
       const parsed = state.parsed, geom = state.geom, svgName = state.svgName, svgText = state.svgText;
       /* 渲染模式是用户选择而非材质参数，重置时保留（文档 D5） */
       const renderMode = state.renderMode, effectiveMode = state.effectiveMode;
-      /* 底座与图案层位置是用户设计选择（非材质参数），重置时保留（计划 D8） */
+      /* 底座与图案层位置是用户设计选择（非材质参数），重置时保留（计划 D8）；
+       * 区域填色同属设计选择，一并保留（区域图与图案绑定，不重建） */
       const base = state.base, baseSdf = state.baseSdf;
       const shapeOffset = state.shapeOffset, shapeScale = state.shapeScale;
+      const region = state.region, fill = state.fill, sig = state.svgSig;
       state = defaultState();
       NS.ui.setState(state);
       state.parsed = parsed;
@@ -533,6 +602,10 @@
       state.baseSdf = baseSdf;
       state.shapeOffset = shapeOffset;
       state.shapeScale = shapeScale;
+      state.region = region;
+      state.fill = fill;
+      state.svgSig = sig;
+      NS.renderer.setFillMode(state.fill.tool !== 'off');
       NS.ui.resetAll();
       if (state.previewRes !== prevRes || !state.sdf) rebuildSdf();
       else if (state.base.enabled && !state.baseSdf) scheduleRebuild();
@@ -548,13 +621,85 @@
       state.svgName = '';
       state.svgText = '';
       state.svgSource = 'local-upload';
+      /* 区域图与填色随图案一起清空 */
+      state.region = null;
+      state.svgSig = '';
+      state.fill = { tool: 'off', color: state.fill.color, fills: {}, on: false, history: [] };
+      NS.renderer.setFillMode(false);
+      NS.renderer.setPaint(null);
       NS.ui.setFileInfoCleared();
       NS.ui.setThumb(null);
+      NS.ui.updateFill();
       rebuildSdf();
     },
 
     onLoadSample() {
       loadSvg(NS.sampleSvg, '内置示例.svg', 'local-upload');
+    },
+
+    /* ---- 区域填色 ---- */
+
+    /* 工具切换：fill / erase；再次点击同一工具 = 退出填色（恢复画布平移光标） */
+    onFillTool(tool) {
+      if (!state.region) {
+        NS.ui.toast('当前图案没有可填的封闭区域', 'warn');
+        return;
+      }
+      state.fill.tool = state.fill.tool === tool ? 'off' : tool;
+      NS.renderer.setFillMode(state.fill.tool !== 'off');
+      NS.ui.updateFill();
+    },
+
+    onFillColor(hex) {
+      state.fill.color = hex;
+      NS.ui.updateFill();
+    },
+
+    /* 画布取点：SDF UV → 图案层 UV → 区域图 UV → 区域 id */
+    onFillPick(p) {
+      if (state.fill.tool === 'off' || !state.region || !state.sdf) return;
+      const uv = NS.renderer.screenToSdfUv(p.clientX, p.clientY);
+      if (!uv) return;
+      const suv = sdfToShapeUv(uv);
+      const tr = NS.regionFill.uvTransform(state.sdf, state.region);
+      const id = NS.regionFill.regionAt(
+        state.region,
+        suv[0] * tr.scale[0] + tr.offset[0],
+        suv[1] * tr.scale[1] + tr.offset[1]
+      );
+      if (!id) {
+        NS.ui.toast('该位置不是封闭区域（请点击线条围合的内部）', 'warn');
+        return;
+      }
+      const prev = state.fill.fills[id] || null;
+      if (state.fill.tool === 'erase') {
+        if (!prev) { NS.ui.toast('该区域尚未填色', 'warn'); return; }
+        delete state.fill.fills[id];
+      } else {
+        if (prev === state.fill.color) return;
+        state.fill.fills[id] = state.fill.color;
+      }
+      state.fill.history.push({ id, prev });
+      applyPaint();
+    },
+
+    onFillUndo() {
+      const last = state.fill.history && state.fill.history.pop();
+      if (!last) { NS.ui.toast('没有可撤销的填色操作', 'warn'); return; }
+      if (last.prev == null) delete state.fill.fills[last.id];
+      else state.fill.fills[last.id] = last.prev;
+      applyPaint();
+    },
+
+    onFillClear() {
+      if (!NS.regionFill.fillCount(state.fill.fills)) {
+        NS.ui.toast('当前没有填色', 'warn');
+        return;
+      }
+      state.fill.fills = {};
+      state.fill.history = [];
+      applyPaint();
+      NS.ui.toast('已清空全部填色', 'ok');
     },
 
     /* ---- 快照 ---- */
@@ -686,6 +831,8 @@
     NS.renderer.onViewChange = () => {
       sync();
     };
+    // 填色取点（仅在填色模式且判定为点击时由 renderer 回调）
+    NS.renderer.onPick = handlers.onFillPick;
     NS.ui.resetAll();
     loadSvg(NS.sampleSvg, '内置示例.svg');
   }

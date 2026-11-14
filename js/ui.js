@@ -23,6 +23,8 @@
   let baseFillHexInput = null;
   let lightColorInput = null;
   let lightColorHexInput = null;
+  let fillColorInput = null;
+  let fillColorHexInput = null;
   let lightElevInput = null;
   let lightAzimInput = null;
   let selectedSnapshotId = null;
@@ -282,6 +284,33 @@
 
   function setSlider(sl, v) {
     sl.set(v);
+  }
+
+  /* 区域填色面板：工具激活态 / 颜色 / 可填区域统计 */
+  function updateFill() {
+    if (!fillColorInput || !state) return;
+    const total = state.region ? state.region.count : 0;
+    const noRegion = total <= 0;
+    if (noRegion && state.fill.tool !== 'off') state.fill.tool = 'off';
+    $('btn-fill-tool').classList.toggle('primary', state.fill.tool === 'fill');
+    $('btn-erase-tool').classList.toggle('primary', state.fill.tool === 'erase');
+    ['btn-fill-tool', 'btn-erase-tool', 'btn-fill-undo', 'btn-fill-clear'].forEach(id => {
+      $(id).disabled = noRegion;
+    });
+    const hex = state.fill.color;
+    if (fillColorInput.value.toLowerCase() !== hex.toLowerCase()) fillColorInput.value = hex;
+    if (document.activeElement !== fillColorHexInput) fillColorHexInput.value = hex.toUpperCase();
+    const used = NS.regionFill.fillCount(state.fill.fills);
+    $('fill-status').textContent = noRegion
+      ? '当前图案没有可填的封闭区域'
+      : `可填区域 ${total} 个 · 已填 ${used} 个`;
+    $('fill-hint').textContent = noRegion
+      ? '图案中没有被线条完全围合的空白区域（或区域过小被忽略）。'
+      : state.fill.tool === 'fill'
+        ? '填色模式：点击封闭区域填入当前颜色；拖拽可平移画布，滚轮缩放。'
+        : state.fill.tool === 'erase'
+          ? '清除模式：点击已填色的区域即可擦除；再次点击按钮退出。'
+          : '点击「填色」进入取色模式；「清除颜色」用于擦掉某一区域的颜色。';
   }
 
   /* ---------- 光源圆盘 + 仰角/方位角 ---------- */
@@ -749,6 +778,46 @@
     $('btn-clear-svg').addEventListener('click', () => handlers.onClearSvg());
     $('btn-load-sample').addEventListener('click', () => handlers.onLoadSample());
 
+    // 区域填色
+    fillColorInput = $('fill-color');
+    fillColorHexInput = $('fill-color-val');
+    fillColorInput.value = state.fill.color.toLowerCase();
+    fillColorHexInput.value = state.fill.color.toUpperCase();
+    fillColorInput.addEventListener('input', () => {
+      fillColorHexInput.value = fillColorInput.value.toUpperCase();
+      handlers.onFillColor(fillColorInput.value);
+    });
+    fillColorHexInput.addEventListener('change', () => {
+      let v = fillColorHexInput.value.trim();
+      if (!/^#?[0-9a-fA-F]{6}$/.test(v)) {
+        fillColorHexInput.value = fillColorInput.value.toUpperCase();
+        toast('请输入合法的 6 位十六进制色值', 'warn');
+        return;
+      }
+      if (v[0] !== '#') v = '#' + v;
+      v = v.toLowerCase();
+      fillColorInput.value = v;
+      fillColorHexInput.value = v.toUpperCase();
+      handlers.onFillColor(v);
+    });
+    const fillSwatchWrap = $('fill-swatches');
+    for (const c of FILL_SWATCH_COLORS) {
+      const b = el('button', 'swatch');
+      b.style.background = c;
+      b.title = c.toUpperCase();
+      b.addEventListener('click', () => {
+        fillColorInput.value = c;
+        fillColorHexInput.value = c.toUpperCase();
+        handlers.onFillColor(c);
+      });
+      fillSwatchWrap.appendChild(b);
+    }
+    $('btn-fill-tool').addEventListener('click', () => handlers.onFillTool('fill'));
+    $('btn-erase-tool').addEventListener('click', () => handlers.onFillTool('erase'));
+    $('btn-fill-undo').addEventListener('click', () => handlers.onFillUndo());
+    $('btn-fill-clear').addEventListener('click', () => handlers.onFillClear());
+    updateFill();
+
     // 底座
     $('chk-base').addEventListener('change', e => handlers.onParam('baseEnabled', e.target.checked));
     const selBaseShape = $('sel-base-shape');
@@ -911,12 +980,13 @@
     drawLightDisk();
     setLightReadout();
     updateTexVisibility();
+    updateFill();
   }
 
   NS.ui = {
     init, setState, resetAll, toast, setStatus, setProgress, setExporting, setZoomLabel,
     setFileInfo, setFileInfoCleared, setThumb, updateMat, updateTexVisibility,
-    updateBase, updateBaseMat, updateBaseFill,
+    updateBase, updateBaseMat, updateBaseFill, updateFill,
     renderSnapshots, renderSnapshotDetail, openSnapshotNameModal, appendLog,
   };
 })();

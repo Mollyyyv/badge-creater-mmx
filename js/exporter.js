@@ -14,6 +14,7 @@
   let exportTexture = null;
   let exportBaseTexture = null;
   let exportAlbedoTexture = null;
+  let exportPaintTexture = null;
 
   function downloadBlob(blob, name) {
     const a = document.createElement('a');
@@ -42,6 +43,7 @@
     exportUniforms.uSdfTex = PIXI.Texture.WHITE;
     exportUniforms.uBaseSdfTex = PIXI.Texture.WHITE;
     exportUniforms.uAlbedoTex = PIXI.Texture.WHITE;
+    exportUniforms.uPaintTex = PIXI.Texture.WHITE;
     exportFilter = new PIXI.Filter(
       NS.shader.VERTEX_SRC,
       NS.shader.stripPrecisionLine(NS.shader.readFragmentSrc()),
@@ -176,12 +178,27 @@
         });
       }
       exportFilter.uniforms.uAlbedoTex = exportAlbedoTexture || PIXI.Texture.WHITE;
+      /* 区域填色贴图：区域图固定 1024²，与导出 SDF 分辨率无关（UV 仿射在 syncUniforms 内按 out.fit 换算） */
+      if (exportPaintTexture) { exportPaintTexture.destroy(true); exportPaintTexture = null; }
+      if (state.region && state.fill && state.fill.on) {
+        const paint = NS.regionFill.rasterizePaint(state.region, state.fill.fills);
+        if (paint) {
+          exportPaintTexture = PIXI.Texture.fromBuffer(paint.pixels, paint.res, paint.res, {
+            scaleMode: PIXI.SCALE_MODES.LINEAR,
+            mipmap: PIXI.MIPMAP_MODES.ON,
+            alphaMode: PIXI.ALPHA_MODES.NPM,
+          });
+        }
+      }
+      exportFilter.uniforms.uPaintTex = exportPaintTexture || PIXI.Texture.WHITE;
       exportSprite.width = res;
       exportSprite.height = res;
       exportRenderer.resize(res, res);
 
       const u = exportFilter.uniforms;
       NS.shader.syncUniforms(u, state, out, { aaPx: 1.3, time: 1.0, base: baseOut });
+      /* 填色开关以「本次是否真的上传了纹理」为准，避免占位白纹理被当成填色 */
+      u.uPaintOn = exportPaintTexture ? 1 : 0;
       u.uViewScale = [1, 1];   /* 导出正视图：SDF 铺满画布，无缩放平移 */
       u.uViewOffset = [0, 0];
 

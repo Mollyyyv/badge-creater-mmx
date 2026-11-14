@@ -19,11 +19,17 @@
   let sdfTexture = null;
   let baseTexture = null;
   let albedoTexture = null;
+  let paintTexture = null;
   let baseFit = 1;
   let zoom = 1;
   let aaPx = 1.3;
   let viewPos = { x: 0, y: 0 };
   let onViewChange = null;
+  let onPick = null;       /* 填色取点回调（仅填色模式且判定为点击时触发） */
+  let fillMode = false;
+  let press = null;        /* 当前按键起点（用于点击/拖拽判别） */
+
+  const CLICK_SLOP = 4;    /* 像素位移阈值：≤ 视为点击，> 视为拖拽平移 */
   let t0 = 0;
   let initialized = false;
 
@@ -54,6 +60,7 @@
     uniforms.uSdfTex = PIXI.Texture.WHITE;
     uniforms.uBaseSdfTex = PIXI.Texture.WHITE;
     uniforms.uAlbedoTex = PIXI.Texture.WHITE;
+    uniforms.uPaintTex = PIXI.Texture.WHITE;
     filter = new PIXI.Filter(
       NS.shader.VERTEX_SRC,
       NS.shader.stripPrecisionLine(NS.shader.readFragmentSrc()),
@@ -73,21 +80,39 @@
     const view = app.view;
     view.style.cursor = 'grab';
     let drag = null;
+    const idleCursor = () => (fillMode ? 'crosshair' : 'grab');
     view.addEventListener('wheel', onWheel, { passive: false });
     view.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return; /* 仅左键：填色与平移共用，右键不绑定任何动作 */
       drag = { x: e.clientX, y: e.clientY };
+      /* 点击 / 拖拽判别：位移未超过阈值才算「点击」，否则按平移处理 ——
+       * 填色模式下既能在画布上取点填色，也能直接拖拽平移 */
+      press = { x: e.clientX, y: e.clientY, moved: false };
       try { view.setPointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
       view.style.cursor = 'grabbing';
     });
     view.addEventListener('pointermove', e => {
       if (!drag) return;
+      if (press && !press.moved &&
+        Math.hypot(e.clientX - press.x, e.clientY - press.y) > CLICK_SLOP) press.moved = true;
       viewPos.x += e.clientX - drag.x;
       viewPos.y += e.clientY - drag.y;
       drag.x = e.clientX; drag.y = e.clientY;
     });
-    const endDrag = () => { drag = null; view.style.cursor = 'grab'; };
-    view.addEventListener('pointerup', endDrag);
-    view.addEventListener('pointercancel', endDrag);
+    const endDrag = () => {
+      drag = null;
+      view.style.cursor = idleCursor();
+    };
+    view.addEventListener('pointerup', e => {
+      const p = press;
+      press = null;
+      endDrag();
+      if (fillMode && p && !p.moved && onPick && e.button === 0) {
+        onPick({ clientX: e.clientX, clientY: e.clientY });
+      }
+    });
+    view.addEventListener('pointercancel', () => { press = null; endDrag(); });
+    view.style.cursor = idleCursor();
     view.addEventListener('dblclick', () => fit());
     window.addEventListener('resize', onResize);
 
@@ -202,6 +227,37 @@
     filter.uniforms.uBaseSdfTex = baseTexture || PIXI.Texture.WHITE;
   }
 
+  /* 区域填色贴图：out = { pixels, res } 或 null（无填色 → 占位白纹理 + uPaintOn=0）。
+   * 每次填色/擦除重建一次（区域填色量级为 1024²，上传成本可忽略） */
+  function setPaint(out) {
+    if (paintTexture) { paintTexture.destroy(true); paintTexture = null; }
+    if (out && out.pixels) {
+      paintTexture = PIXI.Texture.fromBuffer(out.pixels, out.res, out.res, {
+        scaleMode: PIXI.SCALE_MODES.LINEAR,
+        mipmap: PIXI.MIPMAP_MODES.ON,
+        alphaMode: PIXI.ALPHA_MODES.NPM,
+      });
+    }
+    if (filter) filter.uniforms.uPaintTex = paintTexture || PIXI.Texture.WHITE;
+  }
+
+  /* 屏幕坐标 → SDF 纹理 UV（供区域填色取点；与精灵缩放/平移一致）。
+   * viewToLocal 已按 displaySize(res×baseFit×zoom) 归一化，返回的是相对画布中心的
+   * 偏移（−0.5..0.5），加 0.5 即为纹理 UV —— 不可再除以 res。 */
+  function screenToSdfUv(clientX, clientY) {
+    if (!app || !sdfInfo) return null;
+    const rect = app.view.getBoundingClientRect();
+    const l = viewToLocal(clientX - rect.left, clientY - rect.top);
+    return [l.x + 0.5, l.y + 0.5];
+  }
+
+  /* 填色模式：画布光标改为十字；拖拽平移仍保留（点击 / 拖拽按位移阈值区分） */
+  function setFillMode(on) {
+    fillMode = !!on;
+    if (!fillMode) press = null;
+    if (app) app.view.style.cursor = fillMode ? 'crosshair' : 'grab';
+  }
+
   /* 清空画布（移除图案且底座关闭时隐藏，避免旧纹理残留） */
   function clearSdf() {
     sprite.visible = false;
@@ -302,12 +358,14 @@
   }
 
   NS.renderer = {
-    init, setSdf, setBaseSdf, clearSdf, fit, zoomBy, updateAa, readStats, diagnose, captureThumbnail,
+    init, setSdf, setBaseSdf, setPaint, clearSdf, fit, zoomBy, updateAa,
+    readStats, diagnose, captureThumbnail, screenToSdfUv, setFillMode,
     get aaPx() { return aaPx; },
     get sdfVisible() { return !!(sprite && sprite.visible); },
     get uniforms() { return filter ? filter.uniforms : uniforms; },
     get gl() { return app ? app.renderer.gl : null; },
     get zoom() { return zoom; },
     set onViewChange(fn) { onViewChange = fn; },
+    set onPick(fn) { onPick = fn; },
   };
 })();
