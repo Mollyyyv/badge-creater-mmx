@@ -442,6 +442,15 @@
       regionHeightSlider.set(r.heightOffset || 0);
       $('chk-region-visible').checked = r.visible !== false;
       $('chk-region-locked').checked = !!r.locked;
+      /* 锁定禁止编辑：禁用 名称/颜色/材质/高度/可见，保留锁定复选框可解锁 */
+      const locked = !!r.locked;
+      $('region-name').disabled = locked;
+      regionColorInput.disabled = locked;
+      regionColorHexInput.disabled = locked;
+      $('region-swatches').querySelectorAll('button').forEach(b => { b.disabled = locked; });
+      $('sel-region-material').disabled = locked;
+      if (regionHeightSlider) { regionHeightSlider.slider.disabled = locked; regionHeightSlider.num.disabled = locked; }
+      $('chk-region-visible').disabled = locked;
     } else {
       single.style.display = 'none';
       multi.style.display = '';

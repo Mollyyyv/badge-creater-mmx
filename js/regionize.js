@@ -375,7 +375,9 @@
       const o = i * 4;
       if (r && r.colorOverride) {
         const c = NS.regionFill.hexToRgb(r.colorOverride);
-        px[o] = c[0]; px[o + 1] = c[1]; px[o + 2] = c[2]; px[o + 3] = 255;
+        if (c) {
+          px[o] = c[0]; px[o + 1] = c[1]; px[o + 2] = c[2]; px[o + 3] = 255;
+        }
       }
     }
     return { pixels: px, res: rg.res };

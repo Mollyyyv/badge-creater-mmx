@@ -88,7 +88,7 @@ void main(void) {
        * PixiJS 7 的数组 uniform（uniform vec4 x[N] / uniform float y[N]）走
        * gl.uniform4fv/uniform1fv，只接受扁平序列——嵌套 JS 数组会被 ToNumber 转 NaN，
        * 故这里一律用扁平 Float32Array。uMatLut* = 8×vec4（槽 0 inherit 占位 +
-       * 1..6 六种材质预设 + 7 备用）；uRegionHeight = 128×float（按区域 id 索引）。 */
+       * 1..6 六种材质预设 + 7 备用）；uRegionHeight = 256×float（按区域 id 索引）。 */
       uRegionOn: 0,
       uRegionUvScale: [1, 1], uRegionUvOffset: [0, 0],
       uSelectedId: 0, uHoverId: 0,
@@ -96,7 +96,7 @@ void main(void) {
       uMatLutP0: new Float32Array(8 * 4),
       uMatLutP1: new Float32Array(8 * 4),
       uMatLutP2: new Float32Array(8 * 4),
-      uRegionHeight: new Float32Array(128),
+      uRegionHeight: new Float32Array(256),
       /* 线稿材质增强：按墨线典型半宽自动判定（实心 → uLineMode = 0，走原路径） */
       uLineMode: 0, uSlopeCap: 8, uLineMetalFill: 0,
       /* 图层调试视图：0 = 正常，1 = 只底色，2 = 只底座边框，3 = 只图案 */
@@ -261,7 +261,7 @@ void main(void) {
     u.uRegionHeight.fill(0);
     if (st.regionGraph) {
       for (const r of st.regionGraph.regions) {
-        if (r.id < 128) u.uRegionHeight[r.id] = r.heightOffset * s;
+        if (r.id < 256) u.uRegionHeight[r.id] = r.heightOffset * s;
       }
     }
     const sel = st.selection || { ids: new Set(), hover: 0 };

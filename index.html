@@ -41,12 +41,12 @@ uniform vec2 uPaintUvOffset;
  * uMatLutP0 = [metallic, roughness, shininess, ior]
  * uMatLutP1 = [ambient, diffuse, specular, holoOn]
  * uMatLutP2 = [hueSpeed, holoStrength, 0, 0]
- * uRegionHeight[128] = 区域 id → 高度偏移（id 图 NEAREST 采样保证字节精确） */
+ * uRegionHeight[256] = 区域 id → 高度偏移（id 图 NEAREST 采样保证字节精确） */
 uniform vec4 uMatLutBase[8];
 uniform vec4 uMatLutP0[8];
 uniform vec4 uMatLutP1[8];
 uniform vec4 uMatLutP2[8];
-uniform float uRegionHeight[128];
+uniform float uRegionHeight[256];
 uniform vec2 uRegionUvScale;
 uniform vec2 uRegionUvOffset;
 uniform float uSelectedId;
@@ -228,7 +228,7 @@ float heightAt(vec2 puv) {
   hAbove = min(hAbove, uSlopeCap * m);
   if (uRegionOn > 0.5) {
     float rid = regionIdAt(puv);
-    hAbove += uRegionHeight[int(clamp(rid, 0.0, 127.0))];
+    hAbove += uRegionHeight[int(clamp(rid, 0.0, 255.0))];
   }
   return h + hAbove;
 }

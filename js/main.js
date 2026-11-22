@@ -197,16 +197,20 @@
 
     /* 区域编辑：仅当快照与当前图案一致时，按 region id 对齐恢复可编辑字段（本任务只恢复 state） */
     if (p.regions && p.regions.length && state.regionGraph && p.fill && p.fill.svgSig === state.svgSig) {
-      for (const saved of p.regions) {
-        const r = state.regionGraph.regions[saved.id - 1];
-        if (r) {
-          r.name = saved.name; r.colorOverride = saved.colorOverride; r.material = saved.material;
-          r.heightOffset = saved.heightOffset; r.visible = saved.visible; r.locked = saved.locked; r.z = saved.z;
+      try {
+        for (const saved of p.regions) {
+          const r = state.regionGraph.regions[saved.id - 1];
+          if (r) {
+            r.name = saved.name; r.colorOverride = saved.colorOverride; r.material = saved.material;
+            r.heightOffset = saved.heightOffset; r.visible = saved.visible; r.locked = saved.locked; r.z = saved.z;
+          }
         }
+        state.regionHistory = [];
+        state.regionRedo = [];
+        applyRegionTextures();
+      } catch (err) {
+        console.warn('[快照恢复] 区域字段恢复失败：', err);
       }
-      state.regionHistory = [];
-      state.regionRedo = [];
-      applyRegionTextures();
     }
 
     /* 渲染模式可能改变几何提取路径，需重建 geom（失败则回退） */
@@ -387,17 +391,16 @@
 
   /* 区域编辑派发器：统一写字段 + 记撤销 + 触发热点重烘焙（P1 区域级编辑）。
    * material 槽约定 0=inherit、1..6=PRESETS；colorOverride 接受 '#rrggbb' 或 null。
-   * locked 区域不记撤销；colorOverride/material/visible 需要重烘焙贴图，
+   * 锁定区域禁止编辑（先解锁，锁定开关本身也记撤销）；colorOverride/material/visible 需要重烘焙贴图，
    * heightOffset 经 uRegionHeight uniform 同步（sync()），name/locked/z 不触渲染。 */
   function applyRegionOp(regionId, field, value) {
     const rg = state.regionGraph; if (!rg) return;
     const r = rg.regions[regionId - 1]; if (!r) return;
+    if (field !== 'locked' && r.locked) { NS.ui.toast('该区域已锁定，先解锁再编辑', 'warn'); return; }
     const prev = r[field];
     if (prev === value) return;
-    if (!r.locked) {
-      state.regionHistory.push({ regionId, field, prev, next: value });
-      state.regionRedo = []; // 新编辑清空重做栈
-    }
+    state.regionHistory.push({ regionId, field, prev, next: value });
+    state.regionRedo = []; // 新编辑清空重做栈
     r[field] = value;
     if (field === 'colorOverride' || field === 'material' || field === 'visible') applyRegionTextures();
     sync();
@@ -690,6 +693,9 @@
     try {
       state.regionGraph = NS.regionize.build(parsed, geom);
       applyRegionTextures();
+      if (state.regionGraph && state.regionGraph.count > 120) {
+        NS.ui.toast('区域数 ' + state.regionGraph.count + ' 超过 120，建议简化画稿或合并碎屑', 'warn');
+      }
     } catch (err) {
       console.warn('[区域编辑] 区域识别失败：', err);
       applyRegionTextures(); // 清掉上一 SVG 的残留区域纹理（配合 uRegionOn 门控双保险）
