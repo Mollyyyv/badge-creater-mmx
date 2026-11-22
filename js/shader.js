@@ -63,6 +63,8 @@ void main(void) {
       uPatternUvOff: [0, 0], uPatternUvScale: 1, uPatternRot: [1, 0],
       uBaseUvOff: [0, 0], uBaseUvScale: 1, uBaseRot: [1, 0],
       uBaseClip: 0, uUnlit: 0,
+      /* 裁切基准（A 块）：0 = 底座外侧（默认，与改动前逐像素一致）/ 1 = 边框里侧 / 2 = 不裁切 */
+      uClipMode: 0, uBaseInnerRange: 1,
       uBaseColor: [1, 1, 1], uAmbient: 0.2, uDiffuse: 0.5, uSpecular: 0.65,
       uShininess: 42, uMetallic: 0.9, uRoughness: 0.2, uIor: 1.0,
       uHoloOn: 0, uHueSpeed: 0, uHoloStrength: 0, uTime: 0,
@@ -173,6 +175,10 @@ void main(void) {
     u.uBaseEnabled = (st.base && st.base.enabled && baseOut) ? 1 : 0;
     /* 图案 Pass 的底板裁切：底板启用且可见时才裁 */
     u.uBaseClip = (st.base && st.base.enabled && st.baseVisible !== false && baseOut) ? 1 : 0;
+    /* 裁切基准：内侧需要内接形场就绪才生效（旧底座输出无 inner → 回退外侧） */
+    const cm = st.clipMode || 'solid';
+    u.uClipMode = (cm === 'inner' && baseOut && baseOut.inner) ? 1 : (cm === 'none' ? 2 : 0);
+    u.uBaseInnerRange = (baseOut && baseOut.inner) ? baseOut.inner.range : 1;
     if (baseOut) {
       u.uBaseMaskRange = baseOut.maskRange;
       u.uBaseOuterRange = baseOut.outerRange;

@@ -44,6 +44,9 @@
         fillColor: [0.5, 0.38, 0.84],
       },
       baseSdf: null,
+      /* 图案裁切基准（底座启用且可见时生效）：
+       * 'solid' = 按底座外侧（默认，与改动前一致）/ 'inner' = 按边框里侧 / 'none' = 不裁切 */
+      clipMode: 'solid',
       /* 图层独立变换（双 Pass 架构：各自 sprite 的 UV 变换，零 SDF 重算）
        * x/y 以 px@2048 为基准（正 = 内容向右/下移动），rotation 单位为度 */
       patternTransform: { x: 0, y: 0, scale: 1, rotation: 0 },
@@ -114,6 +117,7 @@
       baseVisible: state.baseVisible,
       unlit: state.unlit,
       baseDebug: state.baseDebug,
+      clipMode: state.clipMode,
       /* 区域填色：区域 id 与图案强绑定，恢复时用 svgSig 校验是否同一份图案 */
       fill: {
         color: state.fill.color,
@@ -185,6 +189,7 @@
     if (p.baseVisible != null) state.baseVisible = !!p.baseVisible;
     if (p.unlit != null) state.unlit = !!p.unlit;
     if (p.baseDebug != null) state.baseDebug = p.baseDebug;
+    state.clipMode = (p.clipMode === 'inner' || p.clipMode === 'none') ? p.clipMode : 'solid';
     if (p.lineArt) state.lineArt = { ...state.lineArt, ...p.lineArt };
 
     /* 区域填色：仅当快照与当前图案一致时恢复（区域 id 与图案强绑定，错位会串色） */
@@ -571,6 +576,9 @@
         break;
       case 'baseDebug':
         state.baseDebug = value; /* 纯 uniform：图层调试视图即时切换 */
+        break;
+      case 'clipMode':
+        state.clipMode = value; /* 纯 uniform（uClipMode / uBaseInnerRange），不重建 SDF */
         break;
       /* ---- 线稿材质增强（纯 uniform，零 SDF 重算） ---- */
       case 'lineArtEnabled':

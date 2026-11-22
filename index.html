@@ -149,6 +149,12 @@ uniform float uBaseUvScale;
 uniform vec2 uBaseRot;
 /* 图案 Pass 是否按底板裁切（底板启用且可见时才裁切） */
 uniform float uBaseClip;
+/* 裁切基准：0 = 按底座外侧(solid)，1 = 按边框里侧(inner)，2 = 不裁切 */
+uniform float uClipMode;
+uniform float uBaseInnerRange;
+/* 底座内接形场（R+G = 内接形距离 16bit）：与 uBaseSdfTex 同为独立 sampler
+ * （A 通道是数据而非 alpha，不能走预乘 alpha 的 uSampler） */
+uniform sampler2D uBaseInnerTex;
 /* 线稿预览：1 = 关闭光照，只输出原始/填充平涂色 */
 uniform float uUnlit;
 
@@ -169,6 +175,10 @@ float baseSolidDist(vec4 t) {
 }
 float baseStrokeDist(vec4 t) {
   return ((t.b * 65280.0 + t.a * 255.0) / 65535.0 - 0.5) * 2.0 * uBaseOuterRange;
+}
+/* 内接形场解码（正值 = 在边框里侧之内）：与 baseSolidDist 同式、同量程体系 */
+float innerDist(vec4 t) {
+  return ((t.r * 65280.0 + t.g * 255.0) / 65535.0 - 0.5) * 2.0 * uBaseInnerRange;
 }
 
 /* 徽章 UV → 图层内容 UV（正向变换的逆：平移 → 缩放 → 反向旋转）。
@@ -442,10 +452,14 @@ void main() {
     gl_FragColor = vec4(0.0);
     return;
   }
-  /* 底板裁切：图案超出底板固体区的部分丢弃（底板独立位移/缩放/旋转后依然正确） */
-  if (uBaseClip > 0.5) {
+  /* 底板裁切（裁切基准可切换：底座外侧 / 边框里侧 / 不裁切）。
+   * 底板独立位移/缩放/旋转后依然正确：bu 由底板自身图层变换从徽章 UV 反算 */
+  if (uBaseClip > 0.5 && uClipMode < 2.0) {
     vec2 buv = layerUv(badgeUv, uBaseUvOff, uBaseUvScale, uBaseRot);
-    if (baseSolidDist(texture2D(uBaseSdfTex, buv)) <= -uAaPx) {
+    float clipD = (uClipMode < 0.5)
+      ? baseSolidDist(texture2D(uBaseSdfTex, buv))      /* 外侧（默认，保持现状） */
+      : innerDist(texture2D(uBaseInnerTex, buv));       /* 边框里侧 */
+    if (clipD <= -uAaPx) {
       gl_FragColor = vec4(0.0);
       return;
     }
@@ -724,6 +738,14 @@ void main() {
             <input type="text" class="hex-input" id="base-fill-val" maxlength="7" spellcheck="false">
           </div>
           <div class="swatches" id="base-fill-swatches" title="快捷取色"></div>
+          <div class="ctrl-row">
+            <span class="lbl">裁切基准</span>
+            <select id="sel-base-clip" style="flex:1" title="图案压到底座边框时按哪一侧裁切">
+              <option value="solid" selected>按底座外侧（默认）</option>
+              <option value="inner">按边框里侧</option>
+              <option value="none">不裁切</option>
+            </select>
+          </div>
           <div class="ctrl-row">
             <span class="lbl">图层调试</span>
             <select id="sel-base-debug" style="flex:1" title="单独渲染某一层，定位生成/渲染问题">

@@ -313,6 +313,8 @@
     $('sel-base-shape').value = state.base.shape;
     $('sel-base-material').value = state.base.borderMaterial;
     $('sel-base-debug').value = String(state.baseDebug || 0);
+    const selBaseClip = $('sel-base-clip');
+    if (selBaseClip) selBaseClip.value = state.clipMode || 'solid';
     setSlider(baseSliderEls.scale, state.baseTransform.scale);
     setSlider(baseSliderEls.rotation, state.baseTransform.rotation);
     setSlider(baseSliderEls.offsetX, state.baseTransform.x);
@@ -647,6 +649,8 @@
   function shapeName(k) {
     return NS.baseSdf.SHAPES[k] ? NS.baseSdf.SHAPES[k].label : String(k);
   }
+  const CLIP_NAMES = { solid: '底座外侧', inner: '边框里侧', none: '不裁切' };
+  function clipName(k) { return CLIP_NAMES[k] || CLIP_NAMES.solid; }
   function fmtNum(v) {
     if (typeof v !== 'number') return String(v);
     return String(Math.round(v * 100) / 100);
@@ -695,6 +699,7 @@
       add('底板旋转', fmtNum(snapBase(p).rotation), fmtNum(st.baseTransform.rotation)),
       add('边框宽度', fmtNum(p.base.borderWidth), fmtNum(st.base.borderWidth)),
       add('边框材质', matName(p.base.borderMaterial), matName(st.base.borderMaterial)),
+      add('裁切基准', clipName(p.clipMode), clipName(st.clipMode)),
       add('倒角宽度', fmtNum(p.layers.chamferWidth), fmtNum(st.layers.chamferWidth)),
       add('倒角高度', fmtNum(p.layers.chamferHeight), fmtNum(st.layers.chamferHeight)),
       add('倒角峰值', fmtNum(p.layers.chamferFalloff), fmtNum(st.layers.chamferFalloff)),
@@ -1071,6 +1076,9 @@
 
     const selBaseDebug = $('sel-base-debug');
     selBaseDebug.addEventListener('change', () => handlers.onParam('baseDebug', Number(selBaseDebug.value)));
+
+    const selBaseClip = $('sel-base-clip');
+    selBaseClip.addEventListener('change', () => handlers.onParam('clipMode', selBaseClip.value));
 
     const baseWrap = $('base-sliders');
     for (const k of Object.keys(SLIDERS.base)) {

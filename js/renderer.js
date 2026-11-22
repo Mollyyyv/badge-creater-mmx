@@ -23,6 +23,8 @@
   let baseSdfInfo = null;
   let sdfTexture = null;
   let baseTexture = null;
+  /* 底座内接形场纹理（「按边框里侧裁切」基准，R+G 16bit；无 inner 时为占位白纹理） */
+  let baseInnerTexture = null;
   let albedoTexture = null;
   let paintTexture = null;
   let regionIdTexture = null;
@@ -80,6 +82,7 @@
     [uniforms, baseUniforms].forEach(u => {
       u.uSdfTex = PIXI.Texture.WHITE;
       u.uBaseSdfTex = PIXI.Texture.WHITE;
+      u.uBaseInnerTex = PIXI.Texture.WHITE;
       u.uAlbedoTex = PIXI.Texture.WHITE;
       u.uPaintTex = PIXI.Texture.WHITE;
       u.uIdTex = PIXI.Texture.WHITE;
@@ -311,6 +314,23 @@
     const tex = baseTexture || PIXI.Texture.WHITE;
     if (filter) filter.uniforms.uBaseSdfTex = tex;
     if (baseFilter) baseFilter.uniforms.uBaseSdfTex = tex;
+    /* 内接形场：与底板纹理同分辨率、同来源；缺失时回落占位白纹理（配合 uClipMode 回退外侧） */
+    setBaseInner(baseOut ? baseOut.inner : null, baseOut ? baseOut.res : 0);
+  }
+
+  /* 底座内接形场纹理（uBaseInnerTex）：独立 sampler + NPM 直通（R/G 为数据通道） */
+  function setBaseInner(innerOut, res) {
+    if (baseInnerTexture) { baseInnerTexture.destroy(true); baseInnerTexture = null; }
+    if (innerOut && innerOut.pixels) {
+      baseInnerTexture = PIXI.Texture.fromBuffer(innerOut.pixels, res, res, {
+        scaleMode: PIXI.SCALE_MODES.LINEAR,
+        mipmap: PIXI.MIPMAP_MODES.ON,
+        alphaMode: PIXI.ALPHA_MODES.NPM,
+      });
+    }
+    const itex = baseInnerTexture || PIXI.Texture.WHITE;
+    if (filter) filter.uniforms.uBaseInnerTex = itex;
+    if (baseFilter) baseFilter.uniforms.uBaseInnerTex = itex;
   }
 
   /* 区域填色贴图：out = { pixels, res } 或 null（无填色 → 占位白纹理 + uPaintOn=0） */
@@ -510,7 +530,7 @@
   }
 
   NS.renderer = {
-    init, setSdf, setBaseSdf, setPaint, setRegionTextures, clearSdf, fit, zoomBy, updateAa, viewCenter,
+    init, setSdf, setBaseSdf, setBaseInner, setPaint, setRegionTextures, clearSdf, fit, zoomBy, updateAa, viewCenter,
     readStats, diagnose, captureThumbnail, screenToSdfUv, setFillMode,
     setLayerVisibility, extentOf,
     get aaPx() { return aaPx; },
