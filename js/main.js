@@ -306,6 +306,13 @@
     NS.ui.updateTransforms();
   }
 
+  /* 以画布中心为锚点缩放当前层（供快捷键 Z / Shift+Z 使用，等价于滚轮缩放的离散步进） */
+  function zoomCurrent(step) {
+    const c = NS.renderer ? NS.renderer.viewCenter() : null;
+    if (!c) return; // 无画布信息则不缩放
+    zoomLayersAt(step, c.clientX, c.clientY);
+  }
+
   /* 拖拽移动当前图层（dx/dy 为 CSS 像素 → 徽章 UV） */
   function dragLayers(dx, dy) {
     const d = NS.renderer.pixelSize || 1;
@@ -343,6 +350,10 @@
         applyParam('layerMode', 'base');
       } else if (k === '3') {
         applyParam('layerMode', 'group');
+      } else if (k === 'z' && !e.shiftKey) {
+        zoomCurrent(1.15);          // 放大当前层
+      } else if (k === 'z' && e.shiftKey) {
+        zoomCurrent(1 / 1.15);      // 缩小当前层
       } else if (k === 'escape') {
         state.fill.tool = 'off';
         NS.renderer.setFillMode(false);

@@ -422,6 +422,14 @@
     zoomAt(rect.left + rect.width / 2, rect.top + rect.height / 2, f);
   }
 
+  /* 画布容器中心（客户区坐标），供快捷键以画布中心为锚点缩放当前图层。
+   * 纯几何求中心，不改变任何渲染 uniform 与状态（符合不改渲染内核约束）。 */
+  function viewCenter() {
+    if (!app || !app.view) return null;
+    const r = app.view.getBoundingClientRect();
+    return { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+  }
+
   /* 渲染自检：渲染一帧后读回像素，统计可见像素数（alpha > 8） */
   function readStats() {
     if (!app || !initialized) return null;
@@ -502,7 +510,7 @@
   }
 
   NS.renderer = {
-    init, setSdf, setBaseSdf, setPaint, setRegionTextures, clearSdf, fit, zoomBy, updateAa,
+    init, setSdf, setBaseSdf, setPaint, setRegionTextures, clearSdf, fit, zoomBy, updateAa, viewCenter,
     readStats, diagnose, captureThumbnail, screenToSdfUv, setFillMode,
     setLayerVisibility, extentOf,
     get aaPx() { return aaPx; },

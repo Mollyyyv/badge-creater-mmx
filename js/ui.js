@@ -348,9 +348,9 @@
     $('chk-base-visible').checked = state.baseVisible !== false;
     $('chk-unlit').checked = !!state.unlit;
     const hints = {
-      pattern: '当前编辑图案层：可拾取面域填色，滚轮缩放图案；底板锁定',
-      base: '当前编辑底板层：滚轮缩放底板；图案锁定，填色不可用',
-      group: '整体变换：滚轮同步缩放图案 + 底板；填色仅作用图案面域',
+      pattern: '图案层①：滚轮 / Z·Shift+Z 缩放，拖拽移动；区域填色可用（先选层再缩放）',
+      base: '底板层②：滚轮 / Z·Shift+Z 缩放，拖拽移动；图案锁定',
+      group: '整体③：滚轮 / Z·Shift+Z 同步缩放图案 + 底板（先选层再缩放）',
     };
     $('layer-hint').textContent = hints[state.layerMode] || hints.pattern;
   }
