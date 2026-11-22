@@ -64,6 +64,11 @@
       /* 线稿材质增强：按 SDF 统计的墨线典型半宽自动判定线稿；
        * boost = 增强强度（同时缩放高度收敛/宽化高光/金属补光），relief = 线条立体感 */
       lineArt: { enabled: true, boost: 1, relief: 0.35 },
+      /* 区域编辑：regionGraph = regionize.build 输出（彩色区域图，与 regionFill 的空白区填色并存）；
+       * selection = 选中集 + 悬浮 id；regionHistory = 区域编辑撤销栈 */
+      regionGraph: null,
+      selection: { ids: new Set(), hover: 0 },
+      regionHistory: [],
     };
   }
 
@@ -114,6 +119,8 @@
         fills: { ...state.fill.fills },
         svgSig: state.svgSig,
       },
+      /* 区域编辑：只序列化可编辑 regions 数组（不含 ids Int32Array） */
+      regions: state.regionGraph ? state.regionGraph.regions.map(r => ({ ...r })) : null,
       lineArt: { ...state.lineArt },
       renderMode: state.renderMode,
       source: state.svgSource || 'local-upload',
@@ -185,6 +192,18 @@
       state.fill.history = [];
       if (p.fill.color) state.fill.color = p.fill.color;
       applyPaint();
+    }
+
+    /* 区域编辑：仅当快照与当前图案一致时，按 region id 对齐恢复可编辑字段（本任务只恢复 state） */
+    if (p.regions && p.regions.length && state.regionGraph && p.fill && p.fill.svgSig === state.svgSig) {
+      for (const saved of p.regions) {
+        const r = state.regionGraph.regions[saved.id - 1];
+        if (r) {
+          r.name = saved.name; r.colorOverride = saved.colorOverride; r.material = saved.material;
+          r.heightOffset = saved.heightOffset; r.visible = saved.visible; r.locked = saved.locked; r.z = saved.z;
+        }
+      }
+      state.regionHistory = [];
     }
 
     /* 渲染模式可能改变几何提取路径，需重建 geom（失败则回退） */
@@ -595,6 +614,15 @@
     } catch (err) {
       console.warn('[区域填色] 区域识别失败：', err);
     }
+    /* 区域编辑：区域图与填色区域图并存，换图重建；识别失败则保持空（仅日志） */
+    state.regionGraph = null;
+    state.selection = { ids: new Set(), hover: 0 };
+    state.regionHistory = [];
+    try {
+      state.regionGraph = NS.regionize.build(parsed, geom);
+    } catch (err) {
+      console.warn('[区域编辑] 区域识别失败：', err);
+    }
     NS.renderer.setFillMode(false);
     NS.renderer.setPaint(null);
     NS.ui.updateFill();
@@ -773,6 +801,7 @@
       const patternTransform = state.patternTransform, baseTransform = state.baseTransform;
       const layerMode = state.layerMode, patternVisible = state.patternVisible, baseVisible = state.baseVisible;
       const region = state.region, fill = state.fill, sig = state.svgSig;
+      const regionGraph = state.regionGraph, selection = state.selection, regionHistory = state.regionHistory;
       state = defaultState();
       NS.ui.setState(state);
       state.parsed = parsed;
@@ -791,6 +820,9 @@
       state.region = region;
       state.fill = fill;
       state.svgSig = sig;
+      state.regionGraph = regionGraph;
+      state.selection = selection;
+      state.regionHistory = regionHistory;
       NS.renderer.setFillMode(state.fill.tool !== 'off');
       NS.ui.resetAll();
       if (state.previewRes !== prevRes || !state.sdf) rebuildSdf();
@@ -811,6 +843,10 @@
       state.region = null;
       state.svgSig = '';
       state.fill = { tool: 'off', color: state.fill.color, fills: {}, on: false, history: [] };
+      /* 区域编辑随图案一起清空 */
+      state.regionGraph = null;
+      state.selection = { ids: new Set(), hover: 0 };
+      state.regionHistory = [];
       NS.renderer.setFillMode(false);
       NS.renderer.setPaint(null);
       NS.ui.setFileInfoCleared();
