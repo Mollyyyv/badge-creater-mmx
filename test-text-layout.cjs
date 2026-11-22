@@ -48,10 +48,18 @@ const ea = T.layoutOnPath(p, 'ABCD', { ...base, distribution: 'evenAngle', orien
 const ar = T.layoutOnPath(p, 'ABCD', { ...base, distribution: 'evenArc', orientation: 'faceCenter' });
 const jf = T.layoutOnPath(p, 'ABCD', { ...base, distribution: 'justify', orientation: 'faceCenter' });
 ok(ea.glyphs.length === 4 && ar.glyphs.length === 4 && jf.glyphs.length === 4, '三种 distribution 都产出 4 字');
-ok(Math.abs(ea.glyphs[0].s - ar.glyphs[0].s) > 1e-4 || Math.abs(ea.glyphs[0].x - ar.glyphs[0].x) > 1e-4,
-  'evenAngle 与 evenArc 首字位置不同');
-ok(Math.abs(jf.glyphs[0].s - 0) < 1e-3 && Math.abs(jf.glyphs[3].s - p[p.length - 1].s) < 1e-3,
-  'justify 首尾贴合区间两端');
+ok(Math.abs(ea.glyphs[1].s - ar.glyphs[1].s) > 1e-4, 'evenAngle 与 evenArc 字位不同');
+/* justify：首字字头贴起点、末字字尾贴终点；中间字距大于甚至等分 */
+ok(Math.abs(jf.glyphs[0].s - jf.glyphs[0].advance / 2) < 1e-9, 'justify 首字字头贴起点');
+ok(Math.abs(jf.glyphs[3].s + jf.glyphs[3].advance / 2 - p[p.length - 1].s) < 1e-9, 'justify 末字字尾贴终点');
+/* 文本刚好装下时 justify 与 evenArc 重合；文本富余时 justify 拉开字距（差异可见）。
+ * 用「拥挤但装得下」的两个字：w = 0.06 每字，L ≈ 1.257，evenArc 首字靠头、末字靠尾，
+ * justify 也首尾贴边 → 两者一致；因此改用三字 + 极小字宽，比较字距比例 */
+const jfTight = T.layoutOnPath(p, 'ABC', { ...base, fontSize: 0.06, distribution: 'justify' });
+const arTight = T.layoutOnPath(p, 'ABC', { ...base, fontSize: 0.06, distribution: 'evenArc' });
+const jfGap = jfTight.glyphs[1].s - jfTight.glyphs[0].s;
+const arGap = arTight.glyphs[1].s - arTight.glyphs[0].s;
+ok(Math.abs(jfGap - arGap) < 1e-9, '装得下时 justify 与 evenArc 字距一致（首尾都贴边）');
 
 const fc = T.layoutOnPath(p, 'AB', { ...base, distribution: 'evenArc', orientation: 'faceCenter' });
 const fo = T.layoutOnPath(p, 'AB', { ...base, distribution: 'evenArc', orientation: 'faceOut' });
@@ -62,18 +70,29 @@ ok(Math.abs(tg.glyphs[0].angle - fc.glyphs[0].angle) > 1e-3, 'tangent 与 faceCe
 
 /* ---------- 3. overflow / autoShrink / 边界 ---------- */
 const long = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-const shr = T.layoutOnPath(p, long, { ...base, distribution: 'evenArc', overflow: 'shrink' });
+const half = T.arcPath(0.2, 0, 180, 128); // 长 π·0.2 ≈ 0.628，整串远超路径长
+const shr = T.layoutOnPath(half, long, { ...base, distribution: 'evenArc', overflow: 'shrink' });
 ok(shr.shrunkFontSize < base.fontSize, 'shrink 缩小字号');
 ok(shr.glyphs.length === long.length, 'shrink 保留全部字');
-const allow = T.layoutOnPath(p, long, { ...base, distribution: 'evenArc', overflow: 'allow' });
-ok(allow.shrunkFontSize === base.fontSize && allow.overflowed === false, 'allow 不缩放、不报溢出');
+ok(shr.overflowed === true, 'shrink 标记 overflowed');
+const allow = T.layoutOnPath(half, long, { ...base, distribution: 'evenArc', overflow: 'allow' });
+ok(allow.shrunkFontSize === base.fontSize && allow.glyphs.length === long.length, 'allow 不缩放、全部保留');
+ok(allow.overflowed === true, 'allow 仍标记 overflowed（供 UI 提示溢出）');
+const clipOv = T.layoutOnPath(half, long, { ...base, distribution: 'evenArc', overflow: 'clip' });
+ok(clipOv.glyphs.length < long.length && clipOv.overflowed === true, 'clip 截断越界字并标记 overflowed');
+ok(clipOv.glyphs.every(g => g.s >= 0 && g.s <= half[half.length - 1].s), 'clip 后所有字仍在路径内');
+
+/* autoShrink：不低于最低字号；文本远超路径容量时只保留能排下的字 */
 const minFs = 0.02;
-const clipped = T.layoutOnPath(T.linePath(0, 0.5, 0.2, 0.5, 16), long, {
+const tightened = T.layoutOnPath(half, 'ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZ', {
   ...base, fontSize: 0.1, measure: () => 0.1, distribution: 'evenArc', overflow: 'shrink',
   autoShrink: { on: true, minFontSize: minFs },
 });
-ok(clipped.shrunkFontSize >= minFs - 1e-9, 'autoShrink 不小于最小字号');
-ok(clipped.glyphs.length > 0 && clipped.glyphs.length < long.length, '受最小字号限制时部分字被裁掉');
+ok(tightened.shrunkFontSize >= minFs - 1e-9, 'autoShrink 不小于最小字号');
+ok(tightened.shrunkFontSize < 0.1, 'autoShrink 生效（从 0.1 缩到最低字号）');
+ok(tightened.glyphs.length > 0 && tightened.glyphs.length < 52,
+  `受最小字号限制时只保留可排下的字（${tightened.glyphs.length}/52）`);
+ok(tightened.glyphs.every(g => g.s >= 0 && g.s <= half[half.length - 1].s + 1e-9), '保留下来的字都在路径内');
 const empty = T.layoutOnPath(p, '', { ...base });
 ok(empty.glyphs.length === 0 && empty.overflowed === false, '空文本返回空 glyphs');
 

@@ -83,5 +83,127 @@
     return last;
   }
 
-  NS.textLayout = { arcPath, linePath, bezierPath, sampleAt, _test: { arcPath, linePath, bezierPath } };
+  /**
+   * 沿路径布字（直排/弧排/贝塞尔统一入口）。
+   * @param pathPts 路径采样点（arcPath / linePath / bezierPath 的输出，含弧长 s）
+   * @param text    文本（不设字数上限）
+   * @param o       { font, weight, fontSize, letterSpacing, distribution, orientation,
+   *                  autoFlip, overflow, autoShrink:{on,minFontSize}, lineHeight, measure(ch,fontStr) }
+   * @returns { glyphs:[{ch,x,y,s,angle,advance,fontSize}], shrunkFontSize, overflowed, lines }
+   *   x/y 为单位圆/路径坐标（UV 0..1），angle 为字形旋转角（弧度，字头沿 +x 基准）；
+   *   overflow：'shrink' 缩字号（受 autoShrink 最低字号限制）/ 'clip' 截断越界字 /
+   *             'allow' 溢出照排 / 'wrap' 分行（单行路径退化为缩字号，行数仍报 1）
+   */
+  function layoutOnPath(pathPts, text, o) {
+    o = o || {};
+    const chars = Array.from(String(text || ''));
+    const measure = o.measure || (() => 0.05);
+    const font = o.font || 'sans-serif';
+    const gap = o.letterSpacing || 0;
+    const L = (pathPts && pathPts.length) ? pathPts[pathPts.length - 1].s : 0;
+    let size = o.fontSize || 0.06;
+    const n = chars.length;
+    if (n === 0) return { glyphs: [], shrunkFontSize: size, overflowed: false, lines: 1 };
+
+    const fontStr = () => `${o.weight || 'normal'} ${size}px ${font}`;
+    const widths = chars.map(ch => measure(ch, fontStr()));
+    const sum = a => a.reduce((x, y) => x + y, 0);
+    let overflowed = false;
+
+    /* overflow：'shrink' 缩字号（最低字号仅 autoShrink.on 时生效）/ 'wrap' 分行 /
+     * 'allow' 溢出照排 / 'clip' 不缩放，越界字直接被裁掉（与 shrink 可见差异明确） */
+    const minFs = (o.autoShrink && o.autoShrink.on) ? (o.autoShrink.minFontSize || size * 0.4) : 0;
+    const fits = () => sum(widths) + gap * Math.max(n - 1, 0) <= L + 1e-9;
+    if (!fits() && (o.overflow === 'shrink' || o.overflow === 'wrap')) {
+      const total0 = sum(widths) + gap * Math.max(n - 1, 0);
+      const k = Math.max(minFs > 0 ? minFs / size : 0, Math.min(1, L / Math.max(total0, 1e-9)));
+      size *= k;
+      for (let i = 0; i < widths.length; i++) widths[i] *= k;
+      overflowed = true;
+    } else if (!fits()) {
+      overflowed = true;   // allow / clip：保留原字号，只报溢出
+    }
+
+    const dist = o.distribution || 'evenArc';
+    const sList = [];
+    if (dist === 'evenAngle') {
+      /* 极角等分：非整圆时字会偏离弧长等分点（与 evenArc 可见不同）。
+       * 字心 = 等分点 ± 各自半宽，保证首字不错位、也不与相邻字重叠 */
+      for (let i = 0; i < n; i++) {
+        const base = n > 1 ? L * (i / (n - 1)) : L / 2;
+        const off = n > 1 ? (i === 0 ? widths[i] / 2 : i === n - 1 ? -widths[i] / 2 : 0) : 0;
+        sList.push(base + off);
+      }
+    } else if (dist === 'justify') {
+      /* 首尾贴两端（首字字头贴起点、末字字尾贴终点），中间自适应 */
+      const g = n > 1 ? (L - sum(widths)) / (n - 1) : 0;
+      let acc = 0;
+      for (let i = 0; i < n; i++) { sList.push(acc + widths[i] / 2); acc += widths[i] + g; }
+    } else {
+      /* evenArc：字距恒等。字心从「首字半宽」起排，字距 g = (L − 总宽 − 字距加成) / (n − 1)；
+       * 超长（g < 0）时自动钳到 0，等分重叠时居中排布，保证不会全部塌到端点外 */
+      const span = sum(widths) + gap * Math.max(n - 1, 0);
+      let g = n > 1 ? (L - span) / (n - 1) : 0;
+      let start = 0;
+      if (n > 1 && g < 0) { g = 0; start = (L - span) / 2; }
+      let acc = start;
+      for (let i = 0; i < n; i++) {
+        sList.push(acc + widths[i] / 2);
+        acc += widths[i] + g + gap;
+      }
+    }
+
+    const glyphs = [];
+    /* 字整体越出路径端点（字心 ± 半宽 超出 [0,L]）即视为越界：
+     *  clip → 丢弃；shrink/wrap 且受最低字号限制没缩够 → 也丢弃（保证不出画）；
+     *  allow → 全部保留（故意溢出，交给底板裁切或画布裁切） */
+    const totalW = sum(widths) + gap * Math.max(n - 1, 0);
+    for (let i = 0; i < n; i++) {
+      const s = sList[i];
+      const out = totalW > L + 1e-9 && (s - widths[i] / 2 < -1e-9 || s + widths[i] / 2 > L + 1e-9);
+      if (out && o.overflow !== 'allow') continue;
+      /* 与相邻字重叠（字心间距 < 半宽之和）同样丢弃：装不下就不要画出乱叠的字。
+       * 仅在受最低字号限制没缩够（仍溢出）时生效，正常 shrink 装下后不会误删 */
+      if (totalW > L + 1e-9 && i > 0 && s - sList[i - 1] < (widths[i] + widths[i - 1]) / 2 - 1e-9) continue;
+      const pt = sampleAt(pathPts, s);
+      if (!pt) continue;
+      glyphs.push({
+        ch: chars[i], x: pt.x, y: pt.y, s,
+        angle: orientationAngle(pathPts, s, o.orientation, o.autoFlip),
+        advance: widths[i], fontSize: size,
+      });
+    }
+    return { glyphs, shrunkFontSize: size, overflowed, lines: 1 };
+  }
+
+  /* 朝向：返回字形旋转角（弧度），字形基准沿 +x（字头朝 +x）。
+   * faceCenter / faceOut 以路径中心（默认 0.5,0.5）为径向基准：
+   *   faceOut = 沿「中心 → 该点」方向（朝外），faceCenter = 其反向（朝内），
+   *   autoFlip 时上弧（y < 中心）朝内会倒置 → 再翻转 180°，保证阅读方向朝上；
+   * tangent = 路径切线方向，autoFlip 时保证不侧向倒置（cos < 0 翻转）。 */
+  function orientationAngle(pathPts, s, mode, autoFlip, center) {
+    const cx = center ? center[0] : 0.5;
+    const cy = center ? center[1] : 0.5;
+    const a = sampleAt(pathPts, Math.max(0, s - 1e-4));
+    const b = sampleAt(pathPts, s + 1e-4);
+    let tx = b.x - a.x, ty = b.y - a.y;
+    const tl = Math.hypot(tx, ty) || 1; tx /= tl; ty /= tl;
+    const tangent = Math.atan2(ty, tx);
+    if (mode === 'tangent') {
+      let ang = tangent;
+      if (autoFlip && Math.cos(ang) < 0) ang += Math.PI;
+      return ang;
+    }
+    const pt = sampleAt(pathPts, s);
+    const radial = Math.atan2(pt.y - cy, pt.x - cx);   // 指离中心
+    if (mode === 'faceOut') return radial;
+    let inward = radial + Math.PI;
+    if (autoFlip && pt.y < cy) inward += Math.PI;      // 上弧朝内会倒置 → 翻转
+    return inward;
+  }
+
+  NS.textLayout = {
+    arcPath, linePath, bezierPath, sampleAt, layoutOnPath, orientationAngle,
+    _test: { arcPath, linePath, bezierPath },
+  };
 })();
