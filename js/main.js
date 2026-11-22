@@ -984,7 +984,7 @@
 
     /* 画布点击分流：填色工具开着走原 onFillPick；否则走区域选中 */
     onCanvasPick(p) {
-      if (state.fill.tool !== 'off') { onFillPick(p); return; }
+      if (state.fill.tool !== 'off') { handlers.onFillPick(p); return; }
       const id = pickRegion(p.clientX, p.clientY);
       selectRegion(id, p.shiftKey);
       NS.ui.toast(id ? ('已选中区域 ' + (state.regionGraph.regions[id - 1].name || id)) : '已清空选择', 'ok');
