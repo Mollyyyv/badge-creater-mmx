@@ -25,6 +25,8 @@
   let baseTexture = null;
   let albedoTexture = null;
   let paintTexture = null;
+  let regionIdTexture = null;
+  let regionColorTexture = null;
   let baseFit = 1;
   let zoom = 1;
   let aaPx = 1.3;
@@ -77,6 +79,8 @@
       u.uBaseSdfTex = PIXI.Texture.WHITE;
       u.uAlbedoTex = PIXI.Texture.WHITE;
       u.uPaintTex = PIXI.Texture.WHITE;
+      u.uIdTex = PIXI.Texture.WHITE;
+      u.uRegionColorTex = PIXI.Texture.WHITE;
     });
 
     const frag = NS.shader.stripPrecisionLine(NS.shader.readFragmentSrc());
@@ -315,6 +319,31 @@
     if (filter) filter.uniforms.uPaintTex = paintTexture || PIXI.Texture.WHITE;
   }
 
+  /* 区域 id 贴图 + 颜色覆盖贴图（P1 区域级编辑）：idOut/colorOut = { pixels, res } 或 null。
+   * 与 setPaint 同构：独立 sampler + NPM 直通，避免预乘破坏 id（R+G 16bit）/ 覆盖色数据通道。 */
+  function setRegionTextures(idOut, colorOut) {
+    if (regionIdTexture) { regionIdTexture.destroy(true); regionIdTexture = null; }
+    if (idOut && idOut.pixels) {
+      regionIdTexture = PIXI.Texture.fromBuffer(idOut.pixels, idOut.res, idOut.res, {
+        scaleMode: PIXI.SCALE_MODES.LINEAR,
+        mipmap: PIXI.MIPMAP_MODES.ON,
+        alphaMode: PIXI.ALPHA_MODES.NPM,
+      });
+    }
+    if (regionColorTexture) { regionColorTexture.destroy(true); regionColorTexture = null; }
+    if (colorOut && colorOut.pixels) {
+      regionColorTexture = PIXI.Texture.fromBuffer(colorOut.pixels, colorOut.res, colorOut.res, {
+        scaleMode: PIXI.SCALE_MODES.LINEAR,
+        mipmap: PIXI.MIPMAP_MODES.ON,
+        alphaMode: PIXI.ALPHA_MODES.NPM,
+      });
+    }
+    if (filter) {
+      filter.uniforms.uIdTex = regionIdTexture || PIXI.Texture.WHITE;
+      filter.uniforms.uRegionColorTex = regionColorTexture || PIXI.Texture.WHITE;
+    }
+  }
+
   /* 屏幕坐标 → 徽章 UV（相机变换后的 0..1 空间；图层变换由 main 继续做逆变换） */
   function screenToSdfUv(clientX, clientY) {
     if (!app || !sdfInfo) return null;
@@ -455,7 +484,7 @@
   }
 
   NS.renderer = {
-    init, setSdf, setBaseSdf, setPaint, clearSdf, fit, zoomBy, updateAa,
+    init, setSdf, setBaseSdf, setPaint, setRegionTextures, clearSdf, fit, zoomBy, updateAa,
     readStats, diagnose, captureThumbnail, screenToSdfUv, setFillMode,
     setLayerVisibility, extentOf,
     get aaPx() { return aaPx; },

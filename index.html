@@ -26,6 +26,11 @@ uniform sampler2D uAlbedoTex;
 /* 区域填色贴图（封闭区域平涂色）：RGBA，rgb = 平涂色、a = 该区域是否已填。
  * 与 uAlbedoTex 同为独立 sampler（避免预乘 alpha 在区域边界产生暗边） */
 uniform sampler2D uPaintTex;
+/* 区域 id 贴图（R+G = 区域 id 16bit，B = 材质槽，A = id 掩码）与颜色覆盖贴图
+ * （RGB = 覆盖色，A = 是否覆盖）：与 uPaintTex 同为独立 sampler，避免预乘破坏数据通道。
+ * 本任务只声明，不采样（采样逻辑属 T4） */
+uniform sampler2D uIdTex;
+uniform sampler2D uRegionColorTex;
 uniform float uPaintOn;
 /* 图案层 UV(suv) → 填色贴图 UV 的仿射（区域图固定内容取景，SDF 取景随底座变化） */
 uniform vec2 uPaintUvScale;
@@ -745,6 +750,7 @@ void main() {
 <script src="js/stroke-sdf.js"></script>
 <script src="js/base-sdf.js"></script>
 <script src="js/region-fill.js"></script>
+<script src="js/regionize.js"></script>
 <script src="js/materials.js"></script>
 <script src="js/lighting.js"></script>
 <script src="js/shader.js"></script>

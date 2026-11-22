@@ -368,6 +368,15 @@
     NS.ui.updateFill();
   }
 
+  /* 区域编辑：id 贴图 + 颜色覆盖贴图上传（零 SDF 重算；regionGraph 为 null 时回落到白纹理） */
+  function applyRegionTextures() {
+    const rg = state.regionGraph;
+    NS.renderer.setRegionTextures(
+      rg ? NS.regionize.idPixels(rg) : null,
+      rg ? NS.regionize.colorOverridePixels(rg) : null
+    );
+  }
+
   /* ================= 参数路由 ================= */
 
   const TEX_KEYMAP = { texDensity: 'density', texDepth: 'depth', texBlur: 'blur', texAngle: 'angle', texFalloff: 'falloff' };
@@ -620,6 +629,7 @@
     state.regionHistory = [];
     try {
       state.regionGraph = NS.regionize.build(parsed, geom);
+      applyRegionTextures();
     } catch (err) {
       console.warn('[区域编辑] 区域识别失败：', err);
     }
@@ -847,6 +857,7 @@
       state.regionGraph = null;
       state.selection = { ids: new Set(), hover: 0 };
       state.regionHistory = [];
+      applyRegionTextures();
       NS.renderer.setFillMode(false);
       NS.renderer.setPaint(null);
       NS.ui.setFileInfoCleared();

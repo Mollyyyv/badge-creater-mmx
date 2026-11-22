@@ -18,6 +18,8 @@
   let exportBaseTexture = null;
   let exportAlbedoTexture = null;
   let exportPaintTexture = null;
+  let exportRegionIdTexture = null;
+  let exportRegionColorTexture = null;
 
   function downloadBlob(blob, name) {
     const a = document.createElement('a');
@@ -52,6 +54,8 @@
       u.uBaseSdfTex = PIXI.Texture.WHITE;
       u.uAlbedoTex = PIXI.Texture.WHITE;
       u.uPaintTex = PIXI.Texture.WHITE;
+      u.uIdTex = PIXI.Texture.WHITE;
+      u.uRegionColorTex = PIXI.Texture.WHITE;
     });
     const frag = NS.shader.stripPrecisionLine(NS.shader.readFragmentSrc());
     exportBaseFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, baseUniforms);
@@ -212,6 +216,17 @@
         }
       }
       exportFilter.uniforms.uPaintTex = exportPaintTexture || PIXI.Texture.WHITE;
+      /* 区域 id 贴图 + 颜色覆盖贴图（P1 区域级编辑）：与 SDF 分辨率无关，独立 sampler + NPM 直通 */
+      if (exportRegionIdTexture) { exportRegionIdTexture.destroy(true); exportRegionIdTexture = null; }
+      if (exportRegionColorTexture) { exportRegionColorTexture.destroy(true); exportRegionColorTexture = null; }
+      if (state.regionGraph) {
+        const idOut = NS.regionize.idPixels(state.regionGraph);
+        exportRegionIdTexture = PIXI.Texture.fromBuffer(idOut.pixels, idOut.res, idOut.res, { scaleMode: PIXI.SCALE_MODES.LINEAR, mipmap: PIXI.MIPMAP_MODES.ON, alphaMode: PIXI.ALPHA_MODES.NPM });
+        const cOut = NS.regionize.colorOverridePixels(state.regionGraph);
+        exportRegionColorTexture = PIXI.Texture.fromBuffer(cOut.pixels, cOut.res, cOut.res, { scaleMode: PIXI.SCALE_MODES.LINEAR, mipmap: PIXI.MIPMAP_MODES.ON, alphaMode: PIXI.ALPHA_MODES.NPM });
+      }
+      exportFilter.uniforms.uIdTex = exportRegionIdTexture || PIXI.Texture.WHITE;
+      exportFilter.uniforms.uRegionColorTex = exportRegionColorTexture || PIXI.Texture.WHITE;
       const baseTex = exportBaseTexture || PIXI.Texture.WHITE;
       exportBaseFilter.uniforms.uBaseSdfTex = baseTex;
       exportFilter.uniforms.uBaseSdfTex = baseTex;
