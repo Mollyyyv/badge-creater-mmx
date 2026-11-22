@@ -161,6 +161,15 @@ uniform float uUnlit;
 /* 图层调试视图：0 = 正常，1 = 只底色，2 = 只底座边框（图案 Pass 由 JS 控制显隐） */
 uniform float uBaseDebug;
 
+/* ================= 文本图层（uPass = 2）：最多 6 层，按 z 合成 =================
+ * 每层一张烘焙好的透明位图（uTextTex[k]，A 通道 = 字面遮罩、RG = 字心编码）与两组 vec4 标量：
+ *  uTextA：x = 可见(0/1)，y = 材质槽（0..6），z = 高度偏移(px@2048)，w = alpha 归一化除数
+ *  uTextB：保留（后续立体/描边扩展），当前未使用。
+ * 采样器数组用 const 循环变量索引（GLSL ES 1.00 允许 const-index 表达式；动态索引非法）。 */
+uniform sampler2D uTextTex[6];
+uniform vec4 uTextA[6];
+uniform vec4 uTextB[6];
+
 /* 16bit 双通道距离解码（正值 = 徽章内部）。
  * 通道在 GPU 上是归一化值 0..1，还原字节值须 ×255：
  * 高字节 ×255×256 + 低字节 ×255，再 /65535 得打包前的 0..1。 */
@@ -446,6 +455,42 @@ void main() {
     return;
   }
 
+  /* ================= 文本层 Pass（uPass = 2） =================
+   * 顺序：底板 → 图案 → 文本（文本始终压在图案之上）。
+   * 每层：采样烘焙位图得字面遮罩 a → 受底板裁切（遵循阶段 A 的 uClipMode）
+   * → 字面微浮雕法线（T.rg = 字心编码，中央微凸，不依赖 dFdx 扩展）
+   * → matRegion(slot) + shade 复用图案材质光照 → 预乘 alpha 自下而上 over 合成 */
+  if (uPass > 1.5) {
+    vec4 acc = vec4(0.0);
+    for (int k = 0; k < 6; k++) {
+      /* 该层不可见（占位白纹理 / 隐藏 / 空文本）：跳过 */
+      if (uTextA[k].x < 0.5) continue;
+      vec4 T = texture2D(uTextTex[k], badgeUv);
+      float ac = T.a / max(uTextA[k].w, 0.001);
+      if (ac <= 0.002) continue;
+      /* 底板裁切（与图案一致，遵循 uClipMode） */
+      if (uBaseClip > 0.5 && uClipMode < 2.0) {
+        vec2 buv0 = layerUv(badgeUv, uBaseUvOff, uBaseUvScale, uBaseRot);
+        float cd0 = (uClipMode < 0.5)
+          ? baseSolidDist(texture2D(uBaseSdfTex, buv0))
+          : innerDist(texture2D(uBaseInnerTex, buv0));
+        if (cd0 <= -uAaPx) continue;
+      }
+      /* 字面微浮雕：T.rg 为字心（UV），到字心的径向偏移让字面中央沿法线、笔画边缘倾斜。
+       * 字面若为平法线，金属材质只剩环境色会发黑；这里给一个微凸斜面让材质显现。
+       * 不注入 dFdx/dFdy（WebGL1 不保证 GL_OES_standard_derivatives） */
+      vec2 rel = badgeUv - T.rg;
+      float tilt = min(length(rel) * 6.0, 1.0) * 0.55;
+      vec3 N = normalize(vec3(-rel.x * tilt * 40.0, -rel.y * tilt * 40.0, 1.0));
+      vec3 col = shade(N, matRegion(uTextA[k].y));
+      /* over 合成（acc 预乘）：src over dst */
+      acc.rgb = col * ac + acc.rgb * (1.0 - ac);
+      acc.a = ac + acc.a * (1.0 - ac);
+    }
+    gl_FragColor = acc;
+    return;
+  }
+
   /* ================= 图案 Pass（uPass = 1） ================= */
   vec2 puv = layerUv(badgeUv, uPatternUvOff, uPatternUvScale, uPatternRot);
   if (puv.x < 0.0 || puv.x > 1.0 || puv.y < 0.0 || puv.y > 1.0) {
@@ -559,9 +604,11 @@ void main() {
       <button type="button" data-mode="pattern" class="active">图案层</button>
       <button type="button" data-mode="base">底板层</button>
       <button type="button" data-mode="group">整体</button>
+      <button type="button" data-mode="text">文本</button>
     </div>
     <label class="lb-chk"><input type="checkbox" id="chk-pattern-visible" checked> 图案</label>
     <label class="lb-chk"><input type="checkbox" id="chk-base-visible" checked> 底板</label>
+    <label class="lb-chk"><input type="checkbox" id="chk-text-visible" checked> 文本</label>
     <label class="lb-chk"><input type="checkbox" id="chk-unlit" title="快捷键 L"> 线稿预览</label>
     <span class="lb-hint" id="layer-hint"></span>
   </div>
@@ -764,6 +811,123 @@ void main() {
         <div class="sec-body" id="layer-sliders"></div>
       </details>
 
+      <details class="sec" data-panel="text" open>
+        <summary>文本图层<span class="unit-hint">独立第三类图层 · 参与材质光照</span><button class="help-btn" type="button" data-help="text" aria-label="模块说明">!</button></summary>
+        <div class="sec-body">
+          <div id="text-presets" class="btn-row" style="flex-wrap:wrap"></div>
+          <div class="ctrl-row">
+            <span class="lbl">图层</span>
+            <select id="sel-text-layer" style="flex:1" title="选择要编辑的文本图层"></select>
+          </div>
+          <div class="btn-row">
+            <button class="btn" id="btn-text-new" style="flex:1">新建空层</button>
+            <button class="btn" id="btn-text-up" title="上移一层（z 更大）">↑</button>
+            <button class="btn" id="btn-text-down" title="下移一层">↓</button>
+            <button class="btn" id="btn-text-del" title="删除选中层">删除</button>
+          </div>
+          <div class="ctrl-row">
+            <span class="lbl">内容</span>
+            <input type="text" id="text-content" spellcheck="false" style="flex:1" placeholder="输入文字（不设字数上限）">
+          </div>
+          <div class="ctrl-row">
+            <span class="lbl">名称</span>
+            <input type="text" id="text-name" spellcheck="false" style="flex:1">
+            <label class="lb-chk"><input type="checkbox" id="text-visible"> 可见</label>
+          </div>
+          <div class="ctrl-row">
+            <span class="lbl">锚点</span>
+            <select id="sel-text-anchor" style="flex:1">
+              <option value="polar">极坐标（绕中心）</option>
+              <option value="percent">画布百分比</option>
+              <option value="center">居中</option>
+            </select>
+          </div>
+          <div id="text-anchor-sliders"></div>
+          <div class="ctrl-row">
+            <span class="lbl">排版</span>
+            <select id="sel-text-layout" style="flex:1">
+              <option value="arc">弧排</option>
+              <option value="straight">直排</option>
+              <option value="bezier">贝塞尔</option>
+            </select>
+          </div>
+          <div class="ctrl-row">
+            <span class="lbl">字分布</span>
+            <select id="sel-text-dist" style="flex:1">
+              <option value="evenAngle">按极角等分</option>
+              <option value="evenArc">按弧长等距</option>
+              <option value="justify">首尾撑满</option>
+            </select>
+          </div>
+          <div class="ctrl-row">
+            <span class="lbl">朝向</span>
+            <select id="sel-text-orient" style="flex:1">
+              <option value="faceCenter">朝向圆心</option>
+              <option value="faceOut">背离圆心</option>
+              <option value="tangent">沿切线</option>
+            </select>
+          </div>
+          <label class="check-row"><input type="checkbox" id="text-autoflip"> 自动翻转（上弧不倒置）</label>
+          <div class="ctrl-row">
+            <span class="lbl">溢出</span>
+            <select id="sel-text-overflow" style="flex:1">
+              <option value="shrink">缩字号</option>
+              <option value="wrap">换行（单行缩字号）</option>
+              <option value="allow">允许溢出</option>
+              <option value="clip">截断越界字</option>
+            </select>
+          </div>
+          <div id="text-param-sliders"></div>
+          <div class="ctrl-row">
+            <span class="lbl">材质槽</span>
+            <select id="sel-text-material" style="flex:1"></select>
+          </div>
+          <div class="ctrl-row">
+            <span class="lbl">字体</span>
+            <select id="sel-text-font" style="flex:1">
+              <option value="sans-serif">无衬线（系统默认）</option>
+              <option value="serif">衬线</option>
+              <option value="monospace">等宽</option>
+              <option value="'Microsoft YaHei', 'PingFang SC', sans-serif">微软雅黑 / 苹方</option>
+              <option value="'SimSun', 'Songti SC', serif">宋体</option>
+              <option value="'KaiTi', 'Kaiti SC', serif">楷体</option>
+            </select>
+          </div>
+          <div class="ctrl-row">
+            <span class="lbl">字重</span>
+            <select id="sel-text-weight" style="flex:1">
+              <option value="normal">常规</option>
+              <option value="bold">粗体</option>
+              <option value="900">超粗</option>
+            </select>
+          </div>
+          <div class="ctrl-row">
+            <span class="lbl">填充</span>
+            <select id="sel-text-filltype" style="flex:1">
+              <option value="solid">单色</option>
+              <option value="gradient">渐变</option>
+            </select>
+          </div>
+          <div class="ctrl-row">
+            <span class="lbl">填充色</span>
+            <input type="color" id="text-fill-color">
+            <input type="text" class="hex-input" id="text-fill-val" maxlength="7" spellcheck="false">
+          </div>
+          <div class="ctrl-row" id="text-grad-row" style="display:none">
+            <span class="lbl">渐变终点</span>
+            <input type="color" id="text-grad-to">
+            <input type="text" class="hex-input" id="text-grad-val" maxlength="7" spellcheck="false">
+          </div>
+          <div class="ctrl-row">
+            <span class="lbl">描边</span>
+            <input type="number" class="num" id="text-stroke-w" min="0" max="24" step="1" style="width:56px">
+            <input type="color" id="text-stroke-color">
+          </div>
+          <label class="check-row"><input type="checkbox" id="text-autoshrink"> 最小字号保护（autoShrink）</label>
+          <div class="fill-hint" id="text-status">尚无文本图层：点上方模板或「新建空层」</div>
+        </div>
+      </details>
+
       <details class="sec" data-panel="mat">
         <summary>材质预设<span class="unit-hint">细调</span><button class="help-btn" type="button" data-help="mat" aria-label="模块说明">!</button></summary>
         <div class="sec-body">
@@ -909,6 +1073,9 @@ void main() {
 <script src="js/sdf.js"></script>
 <script src="js/stroke-sdf.js"></script>
 <script src="js/base-sdf.js"></script>
+<script src="js/text-layout.js"></script>
+<script src="js/text-layers.js"></script>
+<script src="js/text-bake.js"></script>
 <script src="js/region-fill.js"></script>
 <script src="js/regionize.js"></script>
 <script src="js/materials.js"></script>

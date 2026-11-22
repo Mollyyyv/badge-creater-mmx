@@ -19,6 +19,9 @@
   let baseSprite = null;
   let filter = null;       // 图案层
   let baseFilter = null;   // 底板层
+  let textSprite = null;   // 文本层（uPass = 2）
+  let textFilter = null;   // 文本层 Pass
+  let textTextures = [];   // 最多 6 张烘焙位图（uTextTex[6]）
   let sdfInfo = null;
   let baseSdfInfo = null;
   let sdfTexture = null;
@@ -55,6 +58,7 @@
   /* 两套 uniform 预声明，保证 UniformGroup 同步签名稳定 */
   const uniforms = NS.shader.createUniforms();
   const baseUniforms = NS.shader.createUniforms();
+  const textUniforms = NS.shader.createUniforms();
 
   function init(wrap) {
     wrapEl = wrap;
@@ -79,7 +83,8 @@
     /* Filter 仅初始化一次（约束：禁止频繁新建 Filter 实例） */
     uniforms.uPass = 1;      /* 图案层 Pass */
     baseUniforms.uPass = 0;  /* 底板层 Pass */
-    [uniforms, baseUniforms].forEach(u => {
+    textUniforms.uPass = 2;  /* 文本层 Pass（按 z 合成最多 6 层） */
+    [uniforms, baseUniforms, textUniforms].forEach(u => {
       u.uSdfTex = PIXI.Texture.WHITE;
       u.uBaseSdfTex = PIXI.Texture.WHITE;
       u.uBaseInnerTex = PIXI.Texture.WHITE;
@@ -88,6 +93,7 @@
       u.uIdTex = PIXI.Texture.WHITE;
       u.uRegionColorTex = PIXI.Texture.WHITE;
       u.uRegionLut = PIXI.Texture.WHITE;
+      u.uTextTex = [0, 1, 2, 3, 4, 5].map(() => PIXI.Texture.WHITE);
     });
 
     const frag = NS.shader.stripPrecisionLine(NS.shader.readFragmentSrc());
@@ -95,6 +101,8 @@
     baseFilter.resolution = 0;
     filter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, uniforms);
     filter.resolution = 0;
+    textFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, textUniforms);
+    textFilter.resolution = 0;
 
     baseSprite = new PIXI.Sprite(PIXI.Texture.WHITE);
     baseSprite.position.set(0, 0);
@@ -106,9 +114,15 @@
     patternSprite.filters = [filter];
     patternSprite.visible = false;
 
+    textSprite = new PIXI.Sprite(PIXI.Texture.WHITE);
+    textSprite.position.set(0, 0);
+    textSprite.filters = [textFilter];
+    textSprite.visible = false;
+
     layerRoot = new PIXI.Container();
     layerRoot.addChild(baseSprite);
     layerRoot.addChild(patternSprite);
+    layerRoot.addChild(textSprite);
     app.stage.addChild(layerRoot);
 
     sizeSprites();
@@ -193,13 +207,14 @@
     const h = Math.max(1, wrapEl.clientHeight);
     if (baseSprite) { baseSprite.width = w; baseSprite.height = h; }
     if (patternSprite) { patternSprite.width = w; patternSprite.height = h; }
+    if (textSprite) { textSprite.width = w; textSprite.height = h; }
   }
 
   function tick() {
     if (!app || !filter) return;
     const view = computeView();
     const t = (performance.now() - t0) / 1000;
-    [uniforms, baseUniforms].forEach(u => {
+    [uniforms, baseUniforms, textUniforms].forEach(u => {
       u.uTime = t;
       u.uAaPx = aaPx;
       u.uViewScale = view.scale;
@@ -260,6 +275,31 @@
   function applyVisibility() {
     if (patternSprite) patternSprite.visible = showPattern && !!sdfInfo;
     if (baseSprite) baseSprite.visible = showBase && !!baseSdfInfo;
+    /* 文本层：有可见文本层才绘制（无文本层时 Pass 完全不出现，渲染与改动前一致） */
+    if (textSprite) {
+      const u = textFilter ? textFilter.uniforms : textUniforms;
+      const anyOn = Array.isArray(u.uTextA) && u.uTextA.some(v => v && v[0] > 0.5);
+      textSprite.visible = showText !== false && anyOn;
+    }
+  }
+
+  /* 文本层显隐（顶层开关；层内可见性由 uTextA[k].x 决定） */
+  let showText = true;
+  function setTextVisible(v) {
+    showText = !!v;
+    applyVisibility();
+  }
+
+  /* 绑定最多 6 张烘焙位图（uTextTex[6]）；缺失位置用占位白纹理（配合 uTextA.x=0 不绘制） */
+  function setTextTextures(textures) {
+    const list = Array.isArray(textures) ? textures : [];
+    textTextures.forEach(t => { if (t && t !== PIXI.Texture.WHITE) t.destroy(true); });
+    textTextures = [];
+    for (let k = 0; k < 6; k++) {
+      textTextures.push(list[k] || PIXI.Texture.WHITE);
+    }
+    if (textFilter) textFilter.uniforms.uTextTex = textTextures;
+    applyVisibility();
   }
 
   /* 图层显隐（预览用；导出由 main 决定是否跟随） */
@@ -331,6 +371,20 @@
     const itex = baseInnerTexture || PIXI.Texture.WHITE;
     if (filter) filter.uniforms.uBaseInnerTex = itex;
     if (baseFilter) baseFilter.uniforms.uBaseInnerTex = itex;
+  }
+
+  /* 单张文本烘焙位图 → 纹理（NPM 直通：A 通道是字面遮罩，不能预乘）。
+   * reuse 传入时复用旧纹理并就地替换底层资源，避免每次改动都新建实例。 */
+  function createTextTexture(pixels, res, reuse) {
+    res = res || 1024;
+    if (reuse && reuse.baseTexture) {
+      /* PixiJS 7：Texture.fromBuffer 每次返回新纹理，这里直接销毁重建，由调用方缓存 */
+    }
+    return PIXI.Texture.fromBuffer(pixels, res, res, {
+      scaleMode: PIXI.SCALE_MODES.LINEAR,
+      mipmap: PIXI.MIPMAP_MODES.ON,
+      alphaMode: PIXI.ALPHA_MODES.NPM,
+    });
   }
 
   /* 区域填色贴图：out = { pixels, res } 或 null（无填色 → 占位白纹理 + uPaintOn=0） */
@@ -531,12 +585,14 @@
 
   NS.renderer = {
     init, setSdf, setBaseSdf, setBaseInner, setPaint, setRegionTextures, clearSdf, fit, zoomBy, updateAa, viewCenter,
-    readStats, diagnose, captureThumbnail, screenToSdfUv, setFillMode,
+    setTextTextures, createTextTexture, setTextVisible,    readStats, diagnose, captureThumbnail, screenToSdfUv, setFillMode,
     setLayerVisibility, extentOf,
     get aaPx() { return aaPx; },
     get sdfVisible() { return !!((patternSprite && patternSprite.visible) || (baseSprite && baseSprite.visible)); },
     get uniforms() { return filter ? filter.uniforms : uniforms; },
     get baseUniforms() { return baseFilter ? baseFilter.uniforms : baseUniforms; },
+    get textUniforms() { return textFilter ? textFilter.uniforms : textUniforms; },
+    set textVisible(v) { setTextVisible(v); },
     get gl() { return app ? app.renderer.gl : null; },
     get zoom() { return zoom; },
     get pixelSize() { return displaySize(); },

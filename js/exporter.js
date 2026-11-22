@@ -14,6 +14,9 @@
   let exportBaseSprite = null;   // 底板层
   let exportFilter = null;
   let exportBaseFilter = null;
+  let exportTextFilter = null;   // 文本层 Pass（uPass = 2）
+  let exportTextSprite = null;
+  let exportTextTextures = [];
   let exportTexture = null;
   let exportBaseTexture = null;
   let exportAlbedoTexture = null;
@@ -46,25 +49,31 @@
       antialias: true,
       resolution: 1,
     });
-    /* 双 Pass：底板 + 图案，与预览同一份着色器（uPass 分流） */
+    /* 三 Pass：底板 + 图案 + 文本，与预览同一份着色器（uPass 分流） */
     const patternUniforms = NS.shader.createUniforms();
     const baseUniforms = NS.shader.createUniforms();
+    const textUniforms = NS.shader.createUniforms();
     patternUniforms.uPass = 1;
     baseUniforms.uPass = 0;
-    [patternUniforms, baseUniforms].forEach(u => {
+    textUniforms.uPass = 2;
+    [patternUniforms, baseUniforms, textUniforms].forEach(u => {
       u.uSdfTex = PIXI.Texture.WHITE;
       u.uBaseSdfTex = PIXI.Texture.WHITE;
+      u.uBaseInnerTex = PIXI.Texture.WHITE;
       u.uAlbedoTex = PIXI.Texture.WHITE;
       u.uPaintTex = PIXI.Texture.WHITE;
       u.uIdTex = PIXI.Texture.WHITE;
       u.uRegionColorTex = PIXI.Texture.WHITE;
       u.uRegionLut = PIXI.Texture.WHITE;
+      u.uTextTex = [0, 1, 2, 3, 4, 5].map(() => PIXI.Texture.WHITE);
     });
     const frag = NS.shader.stripPrecisionLine(NS.shader.readFragmentSrc());
     exportBaseFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, baseUniforms);
     exportBaseFilter.resolution = 0;
     exportFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, patternUniforms);
     exportFilter.resolution = 0;
+    exportTextFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, textUniforms);
+    exportTextFilter.resolution = 0;
 
     exportBaseSprite = new PIXI.Sprite(PIXI.Texture.WHITE);
     exportBaseSprite.position.set(0, 0);
@@ -74,9 +83,15 @@
     exportSprite.position.set(0, 0);
     exportSprite.filters = [exportFilter];
 
+    exportTextSprite = new PIXI.Sprite(PIXI.Texture.WHITE);
+    exportTextSprite.position.set(0, 0);
+    exportTextSprite.filters = [exportTextFilter];
+    exportTextSprite.visible = false;
+
     exportRoot = new PIXI.Container();
     exportRoot.addChild(exportBaseSprite);
     exportRoot.addChild(exportSprite);
+    exportRoot.addChild(exportTextSprite);
   }
 
   /* P0-7 导出归一：按 alpha 包围盒裁切 → 6% 对称留白重排；alpha<8 像素清理。
@@ -140,7 +155,7 @@
       ensureExportRenderer();
 
       /* 无图案且底座关闭：无可导出内容 */
-      if (!state.parsed && !state.base.enabled) {
+      if (!state.parsed && !state.base.enabled && !(state.textLayers && state.textLayers.some(l => l.visible !== false && (l.content || '').trim()))) {
         NS.ui.toast('无图案可导出（请上传图案或启用底座）', true);
         NS.ui.setStatus('导出取消：无图案可导出');
         return;
@@ -241,13 +256,45 @@
       exportBaseFilter.uniforms.uBaseSdfTex = baseTex;
       exportFilter.uniforms.uBaseSdfTex = baseTex;
 
-      [exportSprite, exportBaseSprite].forEach(s => {
+      /* 文本层：导出侧独立重烘（与预览同一套 text-layers/text-bake 代码，保证所见即所得），
+       * 按 z 升序取可见层、最多 6 层，与预览的 syncTextLayers 同源排序规则 */
+      exportTextTextures.forEach(t => { if (t && t !== PIXI.Texture.WHITE) t.destroy(true); });
+      exportTextTextures = [];
+      const textRes = Math.min(1024, res);
+      const bakedMap = {};
+      const textLayers = (state.textLayers || []).filter(l => l && l.visible !== false);
+      for (const l of textLayers) {
+        NS.ui.setStatus(`导出：烘焙文本层「${l.name || l.id}」…`);
+        try { bakedMap[l.id] = NS.textBake.bake(l, textRes); }
+        catch (err) { console.warn('[导出] 文本层烘焙失败：', err); }
+      }
+      const textSlots = NS.shader.syncTextLayers(exportTextFilter.uniforms, state.textLayers, bakedMap);
+      for (let k = 0; k < 6; k++) {
+        const l = textSlots[k];
+        if (!l) { exportTextTextures.push(PIXI.Texture.WHITE); continue; }
+        const b = bakedMap[l.id];
+        exportTextTextures.push(PIXI.Texture.fromBuffer(b.pixels, b.res, b.res, {
+          scaleMode: PIXI.SCALE_MODES.LINEAR,
+          mipmap: PIXI.MIPMAP_MODES.ON,
+          alphaMode: PIXI.ALPHA_MODES.NPM,
+        }));
+      }
+      exportTextFilter.uniforms.uTextTex = exportTextTextures;
+      exportTextFilter.uniforms.uBaseInnerTex = baseOut && baseOut.inner
+        ? PIXI.Texture.fromBuffer(baseOut.inner.pixels, baseOut.res, baseOut.res, {
+          scaleMode: PIXI.SCALE_MODES.LINEAR, alphaMode: PIXI.ALPHA_MODES.NPM,
+        })
+        : PIXI.Texture.WHITE;
+      exportFilter.uniforms.uBaseInnerTex = exportTextFilter.uniforms.uBaseInnerTex;
+
+      [exportSprite, exportBaseSprite, exportTextSprite].forEach(s => {
         s.width = res;
         s.height = res;
       });
       /* 图层显隐跟随（所见即所得） */
       exportSprite.visible = state.patternVisible !== false;
       exportBaseSprite.visible = !!state.base.enabled && state.baseVisible !== false;
+      exportTextSprite.visible = state.textVisible !== false && textSlots.length > 0;
       exportRenderer.resize(res, res);
 
       NS.shader.syncUniforms(exportFilter.uniforms, state, out, { aaPx: 1.3, time: 1.0, base: baseOut });
@@ -255,6 +302,10 @@
       exportFilter.uniforms.uSelectedId = 0;
       exportFilter.uniforms.uHoverId = 0;
       NS.shader.syncUniforms(exportBaseFilter.uniforms, state, out, { aaPx: 1.3, time: 1.0, base: baseOut });
+      NS.shader.syncUniforms(exportTextFilter.uniforms, state, out, { aaPx: 1.3, time: 1.0, base: baseOut });
+      NS.shader.syncTextLayers(exportTextFilter.uniforms, state.textLayers, bakedMap);
+      exportTextFilter.uniforms.uSelectedId = 0;
+      exportTextFilter.uniforms.uHoverId = 0;
 
       /* 导出相机：覆盖两图层的联合包围盒（图层缩放后不被裁切；normalize 再裁边留白） */
       const e1 = NS.renderer.extentOf(state.patternTransform, 0.5);
@@ -269,7 +320,7 @@
       }
       const span = Math.max(ext[2] - ext[0], ext[3] - ext[1]) * 1.04;
       const ccx = (ext[0] + ext[2]) / 2, ccy = (ext[1] + ext[3]) / 2;
-      [exportFilter.uniforms, exportBaseFilter.uniforms].forEach(u => {
+      [exportFilter.uniforms, exportBaseFilter.uniforms, exportTextFilter.uniforms].forEach(u => {
         u.uViewScale = [1 / span, 1 / span];
         u.uViewOffset = [0.5 - ccx / span, 0.5 - ccy / span];
         u.uTime = 1.0;

@@ -57,6 +57,8 @@
       baseVisible: true,
       /* 线稿预览（关闭光照，只看轮廓/平涂） */
       unlit: false,
+      /* 文本图层总显隐（顶部工具栏「文本」复选框；单层可见性在层内 visible） */
+      textVisible: true,
       /* 图层调试视图（底座面板）：0 = 正常合成，1 = 只底色，2 = 只底座边框，3 = 只图案 */
       baseDebug: 0,
       /* 区域填色：region = 换图时构建的封闭区域图（固定 1024² 内容取景，与底座无关）；
@@ -73,6 +75,15 @@
       selection: { ids: new Set(), hover: 0 },
       regionHistory: [],
       regionRedo: [],
+      /* 文本图层（独立第三类图层，与图案/底板平级）：
+       * textLayers = NS.textLayers 图层数组；textSelection = 当前编辑层 id；
+       * textBaked = { id → { pixels, res, coverage, alphaMax, glyphs } } 形状级烘焙缓存 */
+      textLayers: [],
+      textSelection: null,
+      textBaked: {},        /* id → { pixels, res, coverage, alphaMax, glyphs }（像素缓存） */
+      textPrevLayer: {},    /* id → 上次布局所用的图层快照（形状级比较基准） */
+      textTexCache: {},     /* id → { bytes, tex }（纹理缓存，避免逐帧重传） */
+      shaderTextSlots: [],  /* 当前参与显示的层（按 z 升序，最多 6 层） */
     };
   }
 
@@ -129,6 +140,9 @@
       lineArt: { ...state.lineArt },
       renderMode: state.renderMode,
       source: state.svgSource || 'local-upload',
+      /* 文本图层：JSON 1:1 保存（未知字段原样保留），恢复后按层重烘 */
+      textLayers: NS.textLayers.serialize(state.textLayers),
+      textVisible: state.textVisible !== false,
     };
   }
 
@@ -218,6 +232,18 @@
       }
     }
 
+    /* 文本图层：快照里有的按 1:1 恢复（缺省字段用默认层补齐），然后逐层重烘 */
+    if (Array.isArray(p.textLayers)) {
+      state.textLayers = NS.textLayers.deserialize(p.textLayers);
+      state.textVisible = p.textVisible !== false;
+      state.textBaked = {};
+      state.textPrevLayer = {};
+      state.textTexCache = {};
+      state.textSelection = state.textLayers.length ? state.textLayers[state.textLayers.length - 1].id : null;
+      for (const l of state.textLayers) refreshTextLayer(l.id, true);
+      syncTextPass();
+    }
+
     /* 渲染模式可能改变几何提取路径，需重建 geom（失败则回退） */
     if (p.renderMode && p.renderMode !== state.renderMode && state.parsed) {
       const prevMode = state.renderMode;
@@ -249,6 +275,11 @@
     /* 双 Pass：两套 filter 的 uniform 用同一份 state 同步（uPass 在建 Filter 时固定） */
     NS.shader.syncUniforms(NS.renderer.uniforms, state, state.sdf, { base: state.baseSdf });
     NS.shader.syncUniforms(NS.renderer.baseUniforms, state, state.sdf, { base: state.baseSdf });
+    /* 文本 Pass：同源同步（纹理由 syncTextPass 绑定；这里只刷标量与相机） */
+    const tu = NS.renderer.textUniforms;
+    NS.shader.syncUniforms(tu, state, state.sdf || NS.baseSdf.blankShape(64), { base: state.baseSdf });
+    NS.shader.syncTextLayers(tu, state.textLayers, state.textBaked);
+    if (NS.renderer.setTextVisible) NS.renderer.setTextVisible(state.textVisible !== false);
 
     /* 图层显隐 + 图层调试视图：只底色/只边框时隐藏图案，只图案时隐藏底板并取消裁切 */
     const dbg = state.baseDebug || 0;
@@ -257,6 +288,181 @@
     if (dbg === 3) bv = false;
     else if (dbg === 1 || dbg === 2) pv = false;
     NS.renderer.setLayerVisibility(pv, bv);
+  }
+
+  /* ================= 文本图层（独立第三类图层，uPass = 2） ================= */
+
+  const TEXT_MAX = 6;            // 着色器固定 6 层（uTextTex / uTextA 数组长度）
+  const TEXT_BAKE_RES = 1024;    // 单层烘焙位图分辨率（覆盖 UV 0..1 全域）
+  const textStatsCount = { bake: {}, layout: {} };  // 诊断：每层重光栅化 / 重布局次数
+
+  function findTextLayer(id) {
+    return state.textLayers.find(x => x.id === id) || null;
+  }
+
+  function nextTextId() {
+    let k = 1;
+    while (findTextLayer('t' + k)) k++;
+    return 't' + k;
+  }
+
+  /* 构建单层位图 → PIXI 纹理（NPM 直通；字节与上次完全相同则复用纹理，零上传） */
+  function textTextureFor(id) {
+    const b = state.textBaked[id];
+    if (!b || !b.pixels) return null;
+    const cache = state.textTexCache;
+    let ent = cache[id];
+    if (!ent) ent = cache[id] = { bytes: null, tex: null };
+    if (ent.bytes === b.pixels && ent.tex) return ent.tex;
+    ent.bytes = b.pixels;
+    ent.tex = NS.renderer.createTextTexture(b.pixels, b.res, ent.tex);
+    return ent.tex;
+  }
+
+  /* 把文本层栈同步到文本 Pass：uTextA[6] + 每槽位一张烘焙纹理（无纹理的槽位 uTextA.x=0） */
+  function syncTextPass() {
+    if (!NS.renderer || !NS.renderer.textUniforms) return;
+    const u = NS.renderer.textUniforms;
+    const slots = NS.shader.syncTextLayers(u, state.textLayers, state.textBaked);
+    state.shaderTextSlots = slots;
+    NS.renderer.setTextTextures(slots.map(l => textTextureFor(l.id)));
+  }
+
+  /* 两级缓存核心（约束 4）：只重算该层；
+   *  - 布局级参数：layoutOf（纯几何 + measure，≤2ms），字形集合不变则复用旧像素；
+   *  - 形状级参数：isDirtyShape 判定 → 只重光栅化该层。
+   * force = true 时无条件重光栅化（新建 / 需要刷新像素的场合）。 */
+  function refreshTextLayer(id, force) {
+    const l = findTextLayer(id);
+    if (!l) return null;
+    const prevOut = state.textBaked[id] || null;
+    const prevLayer = state.textPrevLayer[id] || null;
+    try {
+      const res = force
+        ? { out: NS.textBake.bake(l, TEXT_BAKE_RES), rasterized: true }
+        : NS.textBake.apply(prevLayer, l, prevOut, TEXT_BAKE_RES);
+      state.textBaked[id] = res.out;
+      state.textPrevLayer[id] = JSON.parse(JSON.stringify(l));
+      textStatsCount.layout[id] = (textStatsCount.layout[id] || 0) + 1;
+      if (res.rasterized) textStatsCount.bake[id] = (textStatsCount.bake[id] || 0) + 1;
+      return res.out;
+    } catch (err) {
+      console.warn('[文本图层] 烘焙失败：', err);
+      NS.ui.toast('文本烘焙失败：' + err.message, true);
+      return prevOut;
+    }
+  }
+
+  /* 诊断信息（验收 2：改 A 层时 B/C 的 bake 计数不变） */
+  function textStats() {
+    return { bake: { ...textStatsCount.bake }, layout: { ...textStatsCount.layout } };
+  }
+
+  function addTextLayer(preset) {
+    if (state.textLayers.length >= TEXT_MAX) {
+      NS.ui.toast('文本图层最多 ' + TEXT_MAX + ' 层（着色器槽位上限）', 'warn');
+      return null;
+    }
+    const id = nextTextId();
+    const layer = preset
+      ? Object.assign(NS.textLayers.deserialize([preset])[0], { id })
+      : NS.textLayers.defaultLayer(id);
+    layer.z = 10 + state.textLayers.length;
+    state.textLayers.push(layer);
+    state.textSelection = layer.id;
+    refreshTextLayer(layer.id, true);
+    syncTextPass();
+    sync();
+    NS.ui.updateTextPanel();
+    return layer;
+  }
+
+  function removeTextLayer(id) {
+    const i = state.textLayers.findIndex(x => x.id === id);
+    if (i < 0) return;
+    state.textLayers.splice(i, 1);
+    delete state.textBaked[id];
+    delete state.textPrevLayer[id];
+    delete state.textTexCache[id];
+    if (state.textSelection === id) {
+      state.textSelection = state.textLayers.length
+        ? state.textLayers[Math.min(i, state.textLayers.length - 1)].id : null;
+    }
+    syncTextPass();
+    sync();
+    NS.ui.updateTextPanel();
+  }
+
+  function moveTextLayer(id, delta) {
+    const i = state.textLayers.findIndex(x => x.id === id);
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= state.textLayers.length) return;
+    const arr = state.textLayers;
+    const tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
+    arr.forEach((l, k) => { l.z = 10 + k; });   // z 随顺序重排，JSON 语义清晰
+    syncTextPass();
+    sync();
+    NS.ui.updateTextPanel();
+  }
+
+  function selectTextLayer(id) {
+    state.textSelection = id || null;
+    NS.ui.updateTextPanel();
+  }
+
+  /* 设置某层参数：写字段 → 按变更层级走两级缓存 → 同步文本 Pass */
+  function setTextParam(id, key, val) {
+    const l = findTextLayer(id);
+    if (!l) return null;
+    if (key === 'visible') l.visible = !!val;
+    else if (key === 'name') l.name = String(val);
+    else if (key === 'material') l.material = Number(val) || 0;
+    else if (key === 'z') l.z = Number(val) || 0;
+    else if (key === 'anchor') l.anchor = Object.assign({}, l.anchor, val || {});
+    else if (key === 'autoShrink') l.autoShrink = Object.assign({}, l.autoShrink, val || {});
+    else if (key === 'fill' || key === 'stroke' || key === 'shadow' || key === 'path') {
+      l[key] = Object.assign({}, l[key] || {}, val || {});
+    } else if (key in l) l[key] = val;
+    else return l;
+
+    if (key === 'visible' || key === 'z' || key === 'material') {
+      /* 纯 uniform / 排序：不碰像素与布局 */
+    } else {
+      refreshTextLayer(id, false);
+    }
+    syncTextPass();
+    sync();
+    NS.ui.updateTextPanel();
+    return l;
+  }
+
+  /* 拖拽移动选中文本层：polar / center → 转 percent 后累加（自动跟随指针） */
+  function dragTextLayer(dx, dy) {
+    const l = findTextLayer(state.textSelection);
+    if (!l) return false;
+    const d = NS.renderer.pixelSize || 1;
+    const dux = dx / d, duy = dy / d;
+    if (!l.anchor || l.anchor.mode !== 'percent') {
+      const c = NS.textLayers.resolveAnchor(l.anchor);
+      l.anchor = { mode: 'percent', x: c.cx, y: c.cy };
+    }
+    l.anchor.x = Math.max(-0.5, Math.min(1.5, l.anchor.x + dux));
+    l.anchor.y = Math.max(-0.5, Math.min(1.5, l.anchor.y + duy));
+    refreshTextLayer(l.id, false);
+    syncTextPass();
+    sync();
+    NS.ui.updateTextPanel();
+    return true;
+  }
+
+  /* 文本层整体缩放（滚轮 / Z 键）：缩放字号（px@2048），形状级 → 只重烘该层 */
+  function zoomTextLayer(f) {
+    const l = findTextLayer(state.textSelection);
+    if (!l) return false;
+    const next = Math.round(Math.max(8, Math.min(400, (l.fontSize || 64) * f)));
+    if (next === l.fontSize) return true;
+    setTextParam(l.id, 'fontSize', next);
+    return true;
   }
 
   /* 徽章 UV → 指定图层内容 UV（与片元 layerUv 同式：平移 → 缩放 → 反向旋转） */
@@ -292,8 +498,10 @@
     return [state.patternTransform];
   }
 
-  /* 滚轮缩放当前图层：以鼠标所在徽章 UV 为锚点，只改图层 scale（零 SDF 重算） */
+  /* 滚轮缩放当前图层：以鼠标所在徽章 UV 为锚点，只改图层 scale（零 SDF 重算）。
+   * 文本模式（layerMode = 'text'）：缩放选中文本层的字号。 */
   function zoomLayersAt(f, clientX, clientY) {
+    if (state.layerMode === 'text' && zoomTextLayer(f)) return;
     const uv = NS.renderer.screenToSdfUv(clientX, clientY);
     if (!uv) return;
     const ax = (uv[0] - 0.5) * 2048;
@@ -318,8 +526,10 @@
     zoomLayersAt(step, c.clientX, c.clientY);
   }
 
-  /* 拖拽移动当前图层（dx/dy 为 CSS 像素 → 徽章 UV） */
+  /* 拖拽移动当前图层（dx/dy 为 CSS 像素 → 徽章 UV）。
+   * 文本模式：移动选中文本层；否则移动图案/底板图层。 */
   function dragLayers(dx, dy) {
+    if (state.layerMode === 'text' && dragTextLayer(dx, dy)) return;
     const d = NS.renderer.pixelSize || 1;
     const dux = dx / d;
     const duy = dy / d;
@@ -355,6 +565,8 @@
         applyParam('layerMode', 'base');
       } else if (k === '3') {
         applyParam('layerMode', 'group');
+      } else if (k === '4') {
+        applyParam('layerMode', 'text');
       } else if (k === 'z' && !e.shiftKey) {
         zoomCurrent(1.15);          // 放大当前层
       } else if (k === 'z' && e.shiftKey) {
@@ -564,6 +776,12 @@
         break;
       case 'patternVisible':
         state.patternVisible = !!value;
+        NS.ui.updateLayerBar();
+        break;
+      case 'textVisible':
+        /* 文本图层总显隐（纯 uniform，不重建、不重烘） */
+        state.textVisible = !!value;
+        sync();
         NS.ui.updateLayerBar();
         break;
       case 'baseVisible':
@@ -899,6 +1117,10 @@
       const layerMode = state.layerMode, patternVisible = state.patternVisible, baseVisible = state.baseVisible;
       const region = state.region, fill = state.fill, sig = state.svgSig;
       const regionGraph = state.regionGraph, selection = state.selection, regionHistory = state.regionHistory;
+      /* 文本图层是用户设计选择（与图案/底板位置同属），重置时保留并重新绑定 Pass */
+      const textLayers = state.textLayers, textSelection = state.textSelection;
+      const textBaked = state.textBaked, textPrevLayer = state.textPrevLayer, textTexCache = state.textTexCache;
+      const textVisible = state.textVisible;
       state = defaultState();
       NS.ui.setState(state);
       state.parsed = parsed;
@@ -920,6 +1142,13 @@
       state.regionGraph = regionGraph;
       state.selection = selection;
       state.regionHistory = regionHistory;
+      state.textLayers = textLayers;
+      state.textSelection = textSelection;
+      state.textBaked = textBaked;
+      state.textPrevLayer = textPrevLayer;
+      state.textTexCache = textTexCache;
+      state.textVisible = textVisible;
+      syncTextPass();
       NS.renderer.setFillMode(state.fill.tool !== 'off');
       NS.ui.resetAll();
       if (state.previewRes !== prevRes || !state.sdf) rebuildSdf();
@@ -1065,6 +1294,14 @@
       state.regionHistory.push(e);
       regionApply(e, e.next);
     },
+
+    /* ---- 文本图层（独立第三类图层） ---- */
+    onAddTextLayer(preset) { return addTextLayer(preset || null); },
+    onRemoveTextLayer(id) { removeTextLayer(id); },
+    onMoveTextLayer(id, delta) { moveTextLayer(id, delta); },
+    onSelectTextLayer(id) { selectTextLayer(id); },
+    onSetTextParam(id, key, val) { return setTextParam(id, key, val); },
+    onTextStats() { return textStats(); },
 
     /* ---- 快照 ---- */
     onSaveSnapshot() {

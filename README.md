@@ -12,6 +12,42 @@
 - 其余模块均为项目内自包含 JS，无 ES 模块、无构建步骤，`file://` 直接可用。
 - 双击 `test.html` 可运行纯模块自测（覆盖矩阵/SVG 路径/轮廓/镂空分类/EDT/SDF 打包/描边中心线/底座距离场，不依赖 PixiJS/WebGL）。
 
+## 图层能力（三个 Pass）
+
+| 图层 | 着色器 | 说明 |
+| --- | --- | --- |
+| 底板层 | `uPass = 0` | 圆 / 正多边形底板 + 边框环；独立大小、位置、旋转 |
+| 图案层 | `uPass = 1` | SVG 图案 SDF；**裁切基准可切换**：按底座外侧（默认）/ 按边框里侧 / 不裁切（底座卡「裁切基准」） |
+| 文本层 | `uPass = 2` | 独立第三类图层，最多 6 层按 z 合成；直排 / 弧排 / 贝塞尔；参与材质光照（`matRegion` + `shade`） |
+
+### 图案裁切基准
+
+- `base-sdf.js` 在固体场 / 边框场之外**新增内接形场** `inner`（半径 = R − 边框宽度 的内接多边形，独立 RGBA 纹理）；固体场与旧 `pixels` 逐字节不变；
+- 片元按 `uClipMode` 三档选择裁切基准，默认 `0`（外侧）与改动前逐像素一致；
+- 「按边框里侧」时图案在边框环带内不再出现，边框本身不受影响。
+
+### 文本图层
+
+模块：`js/text-layout.js`（路径采样 + `layoutOnPath` 布字）→ `js/text-layers.js`（图层模型 / 预设 / JSON 往返 / 锚点解析）→ `js/text-bake.js`（Canvas2D 烘焙）→ 片元 `uPass = 2`。
+
+- **锚点三模式**：极坐标（`polar`，0° 正上、顺时针为正）、画布百分比（`percent`）、居中（`center`）；
+- **字分布**：按极角等分 / 按弧长等距 / 首尾撑满；**朝向**：朝圆心 / 背离圆心 / 沿切线（均可自动翻转）；
+- **溢出**：缩字号（受最小字号保护）/ 换行（单行路径退化为缩字号）/ 允许溢出 / 截断越界字；
+- **两级缓存**：布局级参数（角度 / 分布 / 字距 / 旋转 / 锚点 / 溢出）只重算几何；形状级参数（内容 / 字号 / 填充 / 描边 / 阴影 / 路径 / 排版方式 / 行高）才重烘该层；改 A 层不影响 B / C（`handlers.onTextStats()` 可看计数）；
+- **JSON 1:1**：`NS.textLayers.serialize / deserialize` 深拷贝 + 默认值补齐，未知字段原样保留，随快照一起存取；
+- 文本层自带 `anchor`，**不参与「整体」缩放**（整体只缩放图案 + 底板）；切到「文本」模式（快捷键 `4`）后拖拽移动、滚轮 / `Z` 缩放字号。
+
+### 自测
+
+```bash
+node test-clip.cjs           # 底座内接形场（图案里侧裁切基准）
+node test-text-layout.cjs    # 路径采样 + 布字引擎（分布 / 朝向 / 溢出）
+node test-text-serialize.cjs # 图层模型 / JSON 往返 / 锚点
+node test-text-bake.cjs      # 烘焙管线 + 两级缓存（Canvas2D 桩）
+node test-shader-syntax.cjs  # 片元静态检查（配对 / uniform 预算 / WebGL1 红线）
+node test-base-sdf.cjs && node test-stroke-sdf.cjs && node test-adjust.cjs   # 内核回归
+```
+
 ## 技术约束实现
 
 | 约束 | 实现 |

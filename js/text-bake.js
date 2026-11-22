@@ -1,0 +1,202 @@
+/*!
+ * text-bake.js — 文本图层烘焙：把一层文字画成透明位图（fill / stroke / shadow）
+ * 依赖：NS.textLayout（布字）、NS.textLayers（锚点解析 + 形状级脏标记）。仅浏览器（Canvas2D）可用。
+ *
+ * 两级缓存（计划约束 4）：
+ *   - 布局级参数（startAngle/endAngle/distribution/letterSpacing/rotation/anchor/overflow/autoShrink…）
+ *     只重算布局 layoutOf()（纯几何 + measure，不碰像素）；
+ *   - 形状级参数（content/fontSize/font/weight/fill/stroke/shadow/path/layoutMode/lineHeight）
+ *     才重光栅化 renderGlyphs()，且只针对该层；
+ *   - 若新布局与上一版的字形序列**逐字相同**（量化后），即使参数变了也直接复用旧像素（零光栅化）。
+ */
+(function () {
+  'use strict';
+  const NS = window.Badge = window.Badge || {};
+
+  const BASE = 2048;   // 所有长度参数的基准（px@2048）
+
+  /* 按图层参数构建路径采样点（画布 UV 0..1，含弧长 s）
+   *  straight：以锚点为中点、宽度 0.8 的直线
+   *  arc     ：以锚点为圆心、radius 为半径，startAngle→endAngle（0° = 正上、顺时针）
+   *  bezier  ：四点路径，锚点作为中心偏移叠加 */
+  function buildPath(layer) {
+    const c = NS.textLayers.resolveAnchor(layer.anchor);
+    if (layer.layoutMode === 'bezier' && layer.path && layer.path.points && layer.path.points.length >= 2) {
+      const pts = layer.path.points.map(p => [c.cx + (p[0] - 0.5), c.cy + (p[1] - 0.5)]);
+      return rotatePath(NS.textLayout.bezierPath(pts, 256), c, layer.rotation || 0);
+    }
+    if (layer.layoutMode === 'straight') {
+      return rotatePath(NS.textLayout.linePath(c.cx - 0.4, c.cy, c.cx + 0.4, c.cy, 128), c, layer.rotation || 0);
+    }
+    const R = (layer.anchor && layer.anchor.radius != null) ? layer.anchor.radius : 0.42;
+    const arc = NS.textLayout.arcPath(R, layer.startAngle, layer.endAngle, 256, [c.cx, c.cy]);
+    return rotatePath(arc, c, layer.rotation || 0);
+  }
+
+  /* 绕锚点旋转整条路径（rotation 为度）；旋转后弧长不变，故 s 保留 */
+  function rotatePath(pathPts, c, deg) {
+    if (!deg) return pathPts;
+    const a = deg * Math.PI / 180;
+    const cs = Math.cos(a), sn = Math.sin(a);
+    return pathPts.map(p => {
+      const dx = p.x - c.cx, dy = p.y - c.cy;
+      return { x: c.cx + dx * cs - dy * sn, y: c.cy + dx * sn + dy * cs, s: p.s };
+    });
+  }
+
+  /* 填充样式：渐变 / 单色（最终材质由着色器 shade 决定，这里只决定「字面遮罩的明暗权重」） */
+  function fillStyleFor(ctx, layer, sizePx) {
+    const f = layer.fill || {};
+    if (f.type === 'gradient' && f.from && f.to) {
+      const g = ctx.createLinearGradient(-sizePx * 0.5, 0, sizePx * 0.5, 0);
+      g.addColorStop(0, f.from);
+      g.addColorStop(1, f.to);
+      return g;
+    }
+    return f.color || '#ffffff';
+  }
+
+  /**
+   * 布局级计算（不产生像素）：路径采样 → layoutOnPath。
+   * measure 需要一个 canvas 量字宽，这里用 1×1 离屏 canvas（创建开销很小）。
+   * @returns { layer, res, pathPts, glyphs, shrunkFontSize, overflowed }
+   */
+  function layoutOf(layer, res) {
+    res = res || 1024;
+    const scale = px => (px || 0) * res / BASE;   // px@2048 → 位图像素
+    const probe = document.createElement('canvas');
+    probe.width = probe.height = 1;
+    const pctx = probe.getContext('2d');
+    const pathPts = buildPath(layer);
+    const layout = NS.textLayout.layoutOnPath(pathPts, layer.content, {
+      font: layer.font || 'sans-serif',
+      weight: layer.weight || 'normal',
+      fontSize: scale(layer.fontSize),
+      letterSpacing: scale(layer.letterSpacing),
+      distribution: layer.distribution,
+      orientation: layer.orientation,
+      autoFlip: layer.autoFlip,
+      overflow: layer.overflow,
+      autoShrink: {
+        on: !!(layer.autoShrink && layer.autoShrink.on),
+        minFontSize: scale(layer.autoShrink ? layer.autoShrink.minFontSize : 0),
+      },
+      lineHeight: layer.lineHeight,
+      measure: (ch, fontStr) => { pctx.font = fontStr; return pctx.measureText(ch).width; },
+    });
+    return {
+      layer, res, pathPts,
+      glyphs: layout.glyphs,
+      shrunkFontSize: layout.shrunkFontSize,
+      overflowed: layout.overflowed,
+    };
+  }
+
+  function maxAlpha(data) {
+    let m = 0;
+    for (let i = 3; i < data.length; i += 4) if (data[i] > m) m = data[i];
+    return m;
+  }
+
+  /**
+   * 把布局结果光栅化成 res×res 透明位图（fill / stroke / shadow）。
+   * @returns { pixels, res, coverage, glyphs, shrunkFontSize, overflowed, alphaMax }
+   *   pixels 为直通 alpha 的 RGBA（renderer 以 NPM 上传；alphaMax 供着色器把遮罩归一化到 0..1）
+   */
+  function renderGlyphs(lay, res) {
+    res = res || lay.res || 1024;
+    const layer = lay.layer;
+    const scale = px => (px || 0) * res / BASE;
+    const c = document.createElement('canvas');
+    c.width = c.height = res;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.clearRect(0, 0, res, res);
+
+    /* 阴影：一次设置，作用于下面每个字（stroke / fill 都带） */
+    const sh = layer.shadow;
+    if (sh && sh.blur > 0) {
+      ctx.shadowBlur = scale(sh.blur);
+      ctx.shadowColor = sh.color || '#000000';
+      ctx.shadowOffsetX = scale(sh.dx);
+      ctx.shadowOffsetY = scale(sh.dy);
+    }
+
+    for (const g of lay.glyphs) {
+      ctx.save();
+      /* T.rg = 字心编码：供着色器做「字面微浮雕」法线（不依赖 dFdx） */
+      ctx.translate(g.x * res, g.y * res);
+      ctx.rotate(g.angle);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `${layer.weight || 'normal'} ${g.fontSize}px ${layer.font || 'sans-serif'}`;
+      if (layer.stroke && layer.stroke.width > 0) {
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = scale(layer.stroke.width);
+        ctx.strokeStyle = layer.stroke.color || '#000000';
+        ctx.strokeText(g.ch, 0, 0);
+      }
+      ctx.fillStyle = fillStyleFor(ctx, layer, g.fontSize);
+      ctx.fillText(g.ch, 0, 0);
+      ctx.restore();
+    }
+
+    const img = ctx.getImageData(0, 0, res, res);
+    const d = img.data;
+    let coverage = 0;
+    for (let i = 3; i < d.length; i += 4) if (d[i] > 8) coverage++;
+    return {
+      pixels: d,
+      res,
+      coverage,
+      glyphs: lay.glyphs,
+      shrunkFontSize: lay.shrunkFontSize,
+      overflowed: lay.overflowed,
+      alphaMax: maxAlpha(d),
+    };
+  }
+
+  /**
+   * 一次性烘焙（形状级变更）：layoutOf + renderGlyphs。
+   */
+  function bake(layer, res) {
+    res = res || 1024;
+    return renderGlyphs(layoutOf(layer, res), res);
+  }
+
+  /* 布局签名：字形序列（字符 + 量化位置/角度/字号）——决定「像素是否需要重画」 */
+  function glyphSig(glyphs) {
+    const q = v => Math.round(v * 2048);
+    return (glyphs || []).map(g => `${g.ch}:${q(g.x)},${q(g.y)},${q(g.angle)},${q(g.fontSize)}`).join('|');
+  }
+
+  /**
+   * 两级缓存入口：在「上一版」基础上算出新版布局，并决定是否需要重光栅化。
+   * @param prevLayer 上一次烘焙/布局时的图层（形状级参数比较基准；null 表示强制重画）
+   * @param nextLayer 当前图层
+   * @param prevOut   上一次输出（含 pixels / glyphs）；null 表示强制重画
+   * @param res       位图边长
+   * @returns { out, rasterized }  out.pixels 可被直接复用
+   */
+  function apply(prevLayer, nextLayer, prevOut, res) {
+    res = res || 1024;
+    const lay = layoutOf(nextLayer, res);
+    const sameShape = prevLayer && prevOut && !NS.textLayers.isDirtyShape(prevLayer, nextLayer);
+    const sameGlyphs = prevOut && prevOut.pixels && glyphSig(prevOut.glyphs) === glyphSig(lay.glyphs);
+    if (sameShape && sameGlyphs) {
+      return {
+        out: {
+          pixels: prevOut.pixels, res: prevOut.res, coverage: prevOut.coverage, alphaMax: prevOut.alphaMax,
+          glyphs: lay.glyphs, shrunkFontSize: lay.shrunkFontSize, overflowed: lay.overflowed,
+        },
+        rasterized: false,
+      };
+    }
+    /* 形状级变化：必然重画；布局级变化但字形位置变了 → 也必须重画（位置写进了像素） */
+    return { out: renderGlyphs(lay, res), rasterized: true };
+  }
+
+  NS.textBake = {
+    bake, layoutOf, renderGlyphs, apply, buildPath, glyphSig,
+    _test: { buildPath, rotatePath, glyphSig, BASE },
+  };
+})();

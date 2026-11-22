@@ -339,6 +339,220 @@
     }
   }
 
+  /* ---------- 文本图层面板 ---------- */
+
+  let textSliders = {};        // 通用参数滑块（旋转 / 字号 / 字距 / 行高 / 角度 / 半径 / x / y …）
+  let textAnchorSliders = {};  // 锚点滑块（按 mode 显隐）
+
+  const TEXT_SLIDERS = {
+    fontSize: { label: '字号', min: 8, max: 400, step: 1 },
+    letterSpacing: { label: '字距', min: -20, max: 60, step: 1 },
+    rotation: { label: '整体旋转 °', min: -180, max: 180, step: 1 },
+    lineHeight: { label: '行高', min: 0.8, max: 2.4, step: 0.05 },
+    startAngle: { label: '起始角 °', min: -360, max: 360, step: 1 },
+    endAngle: { label: '结束角 °', min: -360, max: 360, step: 1 },
+    heightOffset: { label: '字面高度', min: 0, max: 0.3, step: 0.005 },
+    minFontSize: { label: '最小字号', min: 6, max: 120, step: 1 },
+  };
+  const TEXT_ANCHOR_SLIDERS = {
+    radius: { label: '半径', min: 0.1, max: 0.55, step: 0.005 },
+    angleDeg: { label: '角度 °', min: -180, max: 180, step: 1 },
+    x: { label: '锚点 X', min: 0, max: 1, step: 0.005 },
+    y: { label: '锚点 Y', min: 0, max: 1, step: 0.005 },
+  };
+
+  function currentTextLayer() {
+    if (!state || !state.textLayers) return null;
+    return state.textLayers.find(l => l.id === state.textSelection) || null;
+  }
+
+  /* 文本面板全量刷新：层列表 / 控件值 / 按 mode 与 layoutMode 显隐 */
+  function updateTextPanel() {
+    const sel = $('sel-text-layer');
+    if (!sel || !state || !state.textLayers) return;
+    const layers = state.textLayers;
+    /* 层列表（含 z 与可见性标记） */
+    sel.innerHTML = '';
+    if (!layers.length) {
+      const o = el('option');
+      o.value = '';
+      o.textContent = '（无文本图层）';
+      sel.appendChild(o);
+    }
+    for (const l of layers) {
+      const o = el('option');
+      o.value = l.id;
+      o.textContent = `${l.visible === false ? '○' : '●'} ${l.name || l.id} · z${l.z}`;
+      sel.appendChild(o);
+    }
+    if (state.textSelection) sel.value = state.textSelection;
+
+    const l = currentTextLayer();
+    const disabled = !l;
+    const ids = ['text-content', 'text-name', 'text-visible', 'sel-text-anchor', 'sel-text-layout',
+      'sel-text-dist', 'sel-text-orient', 'text-autoflip', 'sel-text-overflow', 'sel-text-material',
+      'sel-text-font', 'sel-text-weight', 'sel-text-filltype', 'text-fill-color', 'text-fill-val',
+      'text-grad-to', 'text-grad-val', 'text-stroke-w', 'text-stroke-color', 'text-autoshrink',
+      'btn-text-del', 'btn-text-up', 'btn-text-down'];
+    ids.forEach(id => { const e = $(id); if (e) e.disabled = disabled; });
+    Object.values(textSliders).forEach(s => { s.slider.disabled = disabled; s.num.disabled = disabled; });
+    Object.values(textAnchorSliders).forEach(s => { s.slider.disabled = disabled; s.num.disabled = disabled; });
+
+    if (!l) {
+      $('text-status').textContent = '尚无文本图层：点上方模板或「新建空层」';
+      $('text-anchor-sliders').style.display = 'none';
+      return;
+    }
+
+    if (document.activeElement !== $('text-content')) $('text-content').value = l.content || '';
+    if (document.activeElement !== $('text-name')) $('text-name').value = l.name || '';
+    $('text-visible').checked = l.visible !== false;
+    const mode = (l.anchor && l.anchor.mode) || 'polar';
+    $('sel-text-anchor').value = mode;
+    $('sel-text-layout').value = l.layoutMode || 'arc';
+    $('sel-text-dist').value = l.distribution || 'evenArc';
+    $('sel-text-orient').value = l.orientation || 'faceCenter';
+    $('text-autoflip').checked = l.autoFlip !== false;
+    $('sel-text-overflow').value = l.overflow || 'shrink';
+    $('sel-text-material').value = String(l.material || 0);
+    $('sel-text-font').value = l.font || 'sans-serif';
+    $('sel-text-weight').value = l.weight || 'bold';
+    const fill = l.fill || { type: 'solid', color: '#ffcc66' };
+    $('sel-text-filltype').value = fill.type || 'solid';
+    $('text-grad-row').style.display = fill.type === 'gradient' ? '' : 'none';
+    if (document.activeElement !== $('text-fill-val')) $('text-fill-val').value = (fill.color || fill.from || '#ffcc66').toUpperCase();
+    $('text-fill-color').value = (fill.color || fill.from || '#ffcc66').toLowerCase();
+    const to = fill.to || '#b8860b';
+    if (document.activeElement !== $('text-grad-val')) $('text-grad-val').value = to.toUpperCase();
+    $('text-grad-to').value = to.toLowerCase();
+    $('text-stroke-w').value = (l.stroke && l.stroke.width) || 0;
+    $('text-stroke-color').value = ((l.stroke && l.stroke.color) || '#000000').toLowerCase();
+    $('text-autoshrink').checked = !!(l.autoShrink && l.autoShrink.on);
+
+    /* 滑块回填 */
+    if (textSliders.fontSize) textSliders.fontSize.set(l.fontSize);
+    if (textSliders.letterSpacing) textSliders.letterSpacing.set(l.letterSpacing || 0);
+    if (textSliders.rotation) textSliders.rotation.set(l.rotation || 0);
+    if (textSliders.lineHeight) textSliders.lineHeight.set(l.lineHeight || 1.2);
+    if (textSliders.startAngle) textSliders.startAngle.set(l.startAngle);
+    if (textSliders.endAngle) textSliders.endAngle.set(l.endAngle);
+    if (textSliders.heightOffset) textSliders.heightOffset.set(l.heightOffset || 0.06);
+    if (textSliders.minFontSize) textSliders.minFontSize.set((l.autoShrink && l.autoShrink.minFontSize) || 20);
+
+    /* 锚点滑块：按 mode 显示对应两项；center 模式无参数 */
+    const anchorShow = mode === 'percent' ? ['x', 'y'] : mode === 'polar' ? ['radius', 'angleDeg'] : [];
+    $('text-anchor-sliders').style.display = anchorShow.length ? '' : 'none';
+    for (const k of Object.keys(textAnchorSliders)) {
+      const row = textAnchorSliders[k].row;
+      row.style.display = anchorShow.includes(k) ? '' : 'none';
+      if (!anchorShow.includes(k)) continue;
+      const v = k === 'radius' ? (l.anchor.radius != null ? l.anchor.radius : 0.42)
+        : k === 'angleDeg' ? (l.anchor.angleDeg || 0)
+          : k === 'x' ? (l.anchor.x != null ? l.anchor.x : 0.5) : (l.anchor.y != null ? l.anchor.y : 0.5);
+      textAnchorSliders[k].set(v);
+    }
+    /* 弧排参数只在 arc 模式显示 */
+    const isArc = (l.layoutMode || 'arc') === 'arc';
+    if (textSliders.startAngle) textSliders.startAngle.row.style.display = isArc ? '' : 'none';
+    if (textSliders.endAngle) textSliders.endAngle.row.style.display = isArc ? '' : 'none';
+    if (textSliders.lineHeight) textSliders.lineHeight.row.style.display = isArc ? 'none' : '';
+
+    const baked = state.textBaked && state.textBaked[l.id];
+    const stats = handlers.onTextStats ? handlers.onTextStats() : null;
+    const overflow = baked && baked.overflowed ? ' · ⚠ 文本溢出' : '';
+    const counts = stats && stats.bake[l.id] != null ? ` · 重烘 ${stats.bake[l.id]} 次` : '';
+    $('text-status').textContent = `${l.name || l.id} · ${l.layoutMode === 'arc' ? '弧排' : l.layoutMode === 'straight' ? '直排' : '贝塞尔'}`
+      + ` · 字号 ${(baked && baked.shrunkFontSize) ? Math.round(baked.shrunkFontSize * 2048 / (baked.res || 1024)) : l.fontSize}px@2048`
+      + overflow + counts + (layers.length >= 6 ? ' · 已达 6 层上限' : '');
+  }
+
+  function initTextPanel() {
+    /* 模板按钮 */
+    const presetWrap = $('text-presets');
+    presetWrap.innerHTML = '';
+    for (const p of NS.textLayers.createPresets()) {
+      const b = el('button', 'btn');
+      b.textContent = p.name;
+      b.title = '新建：' + p.name;
+      b.addEventListener('click', () => handlers.onAddTextLayer(p));
+      presetWrap.appendChild(b);
+    }
+    $('sel-text-layer').addEventListener('change', e => handlers.onSelectTextLayer(e.target.value || null));
+    $('btn-text-new').addEventListener('click', () => handlers.onAddTextLayer(null));
+    $('btn-text-del').addEventListener('click', () => { if (state.textSelection) handlers.onRemoveTextLayer(state.textSelection); });
+    $('btn-text-up').addEventListener('click', () => { if (state.textSelection) handlers.onMoveTextLayer(state.textSelection, +1); });
+    $('btn-text-down').addEventListener('click', () => { if (state.textSelection) handlers.onMoveTextLayer(state.textSelection, -1); });
+
+    const setP = (key, val) => { if (state.textSelection) handlers.onSetTextParam(state.textSelection, key, val); };
+    $('text-content').addEventListener('input', e => setP('content', e.target.value));
+    $('text-name').addEventListener('change', e => setP('name', e.target.value));
+    $('text-visible').addEventListener('change', e => setP('visible', e.target.checked));
+    $('sel-text-anchor').addEventListener('change', e => {
+      const mode = e.target.value;
+      const cur = currentTextLayer();
+      const base = { mode };
+      if (mode === 'percent') {
+        const c = NS.textLayers.resolveAnchor(cur ? cur.anchor : null);
+        base.x = c.cx; base.y = c.cy;
+      } else if (mode === 'polar') {
+        base.radius = 0.42; base.angleDeg = 0;
+      }
+      setP('anchor', base);
+    });
+    $('sel-text-layout').addEventListener('change', e => setP('layoutMode', e.target.value));
+    $('sel-text-dist').addEventListener('change', e => setP('distribution', e.target.value));
+    $('sel-text-orient').addEventListener('change', e => setP('orientation', e.target.value));
+    $('text-autoflip').addEventListener('change', e => setP('autoFlip', e.target.checked));
+    $('sel-text-overflow').addEventListener('change', e => setP('overflow', e.target.value));
+    $('sel-text-material').addEventListener('change', e => setP('material', +e.target.value));
+    $('sel-text-font').addEventListener('change', e => setP('font', e.target.value));
+    $('sel-text-weight').addEventListener('change', e => setP('weight', e.target.value));
+    $('sel-text-filltype').addEventListener('change', e => {
+      const type = e.target.value;
+      const cur = currentTextLayer();
+      if (type === 'gradient') setP('fill', { type, from: (cur.fill && cur.fill.color) || '#ffcc66', to: '#b8860b' });
+      else setP('fill', { type: 'solid', color: (cur.fill && cur.fill.from) || '#ffcc66' });
+    });
+    $('text-fill-color').addEventListener('input', e => {
+      $('text-fill-val').value = e.target.value.toUpperCase();
+      setP('fill', { color: e.target.value, from: e.target.value });
+    });
+    $('text-grad-to').addEventListener('input', e => {
+      $('text-grad-val').value = e.target.value.toUpperCase();
+      setP('fill', { type: 'gradient', to: e.target.value });
+    });
+    $('text-stroke-w').addEventListener('change', e => setP('stroke', { width: Math.max(0, +e.target.value || 0) }));
+    $('text-stroke-color').addEventListener('input', e => setP('stroke', { color: e.target.value }));
+    $('text-autoshrink').addEventListener('change', e => setP('autoShrink', { on: e.target.checked }));
+
+    /* 模板按钮未初始化前，层列表为空 */
+    const matSel = $('sel-text-material');
+    const inherit = el('option');
+    inherit.value = '0';
+    inherit.textContent = '跟随全局（inherit）';
+    matSel.appendChild(inherit);
+    NS.materials.KEYS.forEach((k, i) => {
+      const o = el('option');
+      o.value = String(i + 1);
+      o.textContent = NS.materials.PRESETS[k].name;
+      matSel.appendChild(o);
+    });
+
+    /* 参数滑块 */
+    const pWrap = $('text-param-sliders');
+    for (const k of ['fontSize', 'letterSpacing', 'rotation', 'startAngle', 'endAngle', 'lineHeight', 'heightOffset']) {
+      const v = 0;
+      textSliders[k] = makeSlider(pWrap, { ...TEXT_SLIDERS[k], value: v }, null, val => setP(k, val));
+    }
+    const aWrap = $('text-anchor-sliders');
+    for (const k of ['radius', 'angleDeg', 'x', 'y']) {
+      textAnchorSliders[k] = makeSlider(aWrap, { ...TEXT_ANCHOR_SLIDERS[k], value: k === 'radius' ? 0.42 : 0 }, null, val => setP('anchor', { [k]: val }));
+    }
+    /* 最小字号（autoShrink）单独挂在参数区 */
+    textSliders.minFontSize = makeSlider(pWrap, { ...TEXT_SLIDERS.minFontSize, value: 20 }, null,
+      val => setP('autoShrink', { on: true, minFontSize: val }));
+  }
+
   /* 图层快捷工具栏：模式单选 + 显隐 + 提示文案 */
   function updateLayerBar() {
     const seg = $('layer-mode-seg');
@@ -348,11 +562,13 @@
     }
     $('chk-pattern-visible').checked = state.patternVisible !== false;
     $('chk-base-visible').checked = state.baseVisible !== false;
+    if ($('chk-text-visible')) $('chk-text-visible').checked = state.textVisible !== false;
     $('chk-unlit').checked = !!state.unlit;
     const hints = {
       pattern: '图案层①：滚轮 / Z·Shift+Z 缩放，拖拽移动；区域填色可用（先选层再缩放）',
       base: '底板层②：滚轮 / Z·Shift+Z 缩放，拖拽移动；图案锁定',
       group: '整体③：滚轮 / Z·Shift+Z 同步缩放图案 + 底板（先选层再缩放）',
+      text: '文本④：滚轮 / Z·Shift+Z 缩放选中文本层字号，拖拽移动该层锚点（先选层）',
     };
     $('layer-hint').textContent = hints[state.layerMode] || hints.pattern;
   }
@@ -1051,8 +1267,13 @@
     });
     $('chk-pattern-visible').addEventListener('change', e => handlers.onParam('patternVisible', e.target.checked));
     $('chk-base-visible').addEventListener('change', e => handlers.onParam('baseVisible', e.target.checked));
+    if ($('chk-text-visible')) $('chk-text-visible').addEventListener('change', e => handlers.onParam('textVisible', e.target.checked));
     $('chk-unlit').addEventListener('change', e => handlers.onParam('unlit', e.target.checked));
     updateLayerBar();
+
+    // 文本图层面板（模板 / 层列表 / 全参数）
+    initTextPanel();
+    updateTextPanel();
 
     // 底座
     $('chk-base').addEventListener('change', e => handlers.onParam('baseEnabled', e.target.checked));
@@ -1335,13 +1556,14 @@
     updateLineArt();
     updateLayerBar();
     updateRegionInspector();
+    updateTextPanel();
   }
 
   NS.ui = {
     init, setState, resetAll, toast, setStatus, setProgress, setExporting, setZoomLabel,
     setFileInfo, setFileInfoCleared, setThumb, updateMat, updateTexVisibility,
     updateBase, updateBaseMat, updateBaseFill, updateFill, updateRegionInspector, updateLineArt,
-    updateTransforms, updateLayerBar,
+    updateTransforms, updateLayerBar, updateTextPanel,
     renderSnapshots, renderSnapshotDetail, openSnapshotNameModal, appendLog,
   };
 })();

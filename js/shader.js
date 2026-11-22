@@ -65,6 +65,10 @@ void main(void) {
       uBaseClip: 0, uUnlit: 0,
       /* 裁切基准（A 块）：0 = 底座外侧（默认，与改动前逐像素一致）/ 1 = 边框里侧 / 2 = 不裁切 */
       uClipMode: 0, uBaseInnerRange: 1,
+      /* 文本图层（uPass=2）：最多 6 层，每层 vec4 状态 + 一张烘焙位图（纹理由 renderer/exporter 注入）。
+       * uTextA[k] = [可见, 材质槽, 高度偏移 px@2048, alpha 归一化除数]；uTextB 保留 */
+      uTextA: [[0, 0, 0, 1], [0, 0, 0, 1], [0, 0, 0, 1], [0, 0, 0, 1], [0, 0, 0, 1], [0, 0, 0, 1]],
+      uTextB: [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]],
       uBaseColor: [1, 1, 1], uAmbient: 0.2, uDiffuse: 0.5, uSpecular: 0.65,
       uShininess: 42, uMetallic: 0.9, uRoughness: 0.2, uIor: 1.0,
       uHoloOn: 0, uHueSpeed: 0, uHoloStrength: 0, uTime: 0,
@@ -256,6 +260,30 @@ void main(void) {
     u.uLineMetalFill = 0.28 * mode;
   }
 
+  /**
+   * 把文本图层栈同步到 uniform 数组 uTextA[6]（按 z 升序、最多 6 层）。
+   * @param u      目标 uniform 对象
+   * @param layers 文本图层数组（每个含 visible / material / heightOffset）
+   * @param baked  { id → { alphaMax } } 已烘焙位图元数据（缺失则 alpha 除数取 1）
+   * @returns 参与显示的层（按 z 升序，最多 6 层），供 renderer/exporter 按序绑定纹理
+   */
+  function syncTextLayers(u, layers, baked) {
+    const out = [];
+    const list = (layers || [])
+      .filter(l => l && l.visible !== false)
+      .slice()
+      .sort((a, b) => (a.z || 0) - (b.z || 0));
+    for (let k = 0; k < 6; k++) {
+      const l = list[k];
+      if (!l) { u.uTextA[k] = [0, 0, 0, 1]; continue; }
+      const meta = (baked && baked[l.id]) || null;
+      if (!meta || !(meta.alphaMax > 0)) { u.uTextA[k] = [0, 0, 0, 1]; continue; }
+      u.uTextA[k] = [1, l.material || 0, l.heightOffset || 0, meta.alphaMax / 255];
+      out.push(l);
+    }
+    return out;
+  }
+
   /* GLSL smoothstep 的 JS 等价（用于 uniform 侧一次性计算） */
   function smooth(a, b, x) {
     const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
@@ -317,5 +345,5 @@ void main(void) {
     }
   }
 
-  NS.shader = { VERTEX_SRC, readFragmentSrc, stripPrecisionLine, configurePixi, createUniforms, syncUniforms, selfCheck };
+  NS.shader = { VERTEX_SRC, readFragmentSrc, stripPrecisionLine, configurePixi, createUniforms, syncUniforms, syncTextLayers, selfCheck };
 })();
