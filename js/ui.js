@@ -953,6 +953,23 @@
     $('btn-clear-svg').addEventListener('click', () => handlers.onClearSvg());
     $('btn-load-sample').addEventListener('click', () => handlers.onLoadSample());
 
+    // 图案层子页签：构图 / 区域填色 切换
+    const shapeTabs = $('shape-tabs');
+    if (shapeTabs) {
+      const composeBody = $('shape-compose-body');
+      const fillBody = $('fill');
+      shapeTabs.addEventListener('click', e => {
+        const b = e.target.closest('button[data-shape-tab]');
+        if (!b) return;
+        const which = b.dataset.shapeTab;
+        for (const tb of shapeTabs.querySelectorAll('button')) {
+          tb.classList.toggle('active', tb.dataset.shapeTab === which);
+        }
+        if (composeBody) composeBody.style.display = which === 'compose' ? '' : 'none';
+        if (fillBody) fillBody.style.display = which === 'fill' ? '' : 'none';
+      });
+    }
+
     // 区域填色
     fillColorInput = $('fill-color');
     fillColorHexInput = $('fill-color-val');
