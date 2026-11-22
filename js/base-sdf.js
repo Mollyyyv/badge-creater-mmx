@@ -4,6 +4,8 @@
  *  1. 底座固体场（R+G 打包）：驱动全局裁切（边界外 discard）与底色填充
  *  2. 底座边框场（B+A 打包）：环带 strokeField = min(s_outer, −s_inner)，
  *     内接多边形半径 R−bw，环完全落在固体区内（边框不溢出裁切边界）
+ *  3. 内接形场（独立 RGBA 纹理，R+G 打包）：正值 = 在边框里侧之内（图案净空区），
+ *     供「按边框里侧裁切」（uClipMode=1）作为裁切基准；与固体场同钳制带、同语义
  *  3. 与图案共用坐标空间：圆心 = 图案 centerUv × N、半径 = badgeRadiusPx × radiusScale
  *     （两者均已含 fit 缩放，无需反变换），闭式正多边形距离（≤5 条边 min 线段距离
  *      + 凸包符号），无栅格化 / EDT
@@ -78,7 +80,7 @@
    * @param cfg      { shape, radiusScale, borderWidth(px@2048) }
    * @param onProgress 进度回调 0..1
    * @returns { res, pixels, maskRange, outerRange, centerUv, badgeRadiusPx,
-   *            maskFill, outerFill, radiusPx, borderWpx }
+   *            maskFill, outerFill, radiusPx, borderWpx, inner: { pixels, range, fill } }
    */
   async function generate(shapeOut, N, cfg, onProgress) {
     const shape = SHAPES[cfg.shape] || SHAPES.circle;
@@ -114,7 +116,9 @@
 
     const solid = new Float32Array(N * N);
     const stroke = new Float32Array(N * N);
-    let solidInside = 0, strokeInside = 0;
+    /* 内接形场（「按边框里侧裁切」基准）：只新增，不影响 solid/stroke 的任何像素 */
+    const inner = new Float32Array(N * N);
+    let solidInside = 0, strokeInside = 0, innerInside = 0;
     const yieldFrame = () => new Promise(r => setTimeout(r, 0));
     const far2 = (Rpx + maxH_stroke) * (Rpx + maxH_stroke);
     /* 深内部带（形状感知）：只有内切圆半径之内才能保证必在形内/必在环外——
@@ -128,13 +132,18 @@
     const deep2s = deepS * deepS;
     const deepT = Math.max(0, Rin * cosIn - maxH_stroke);
     const deep2t = deepT * deepT;
+    /* 内接形场深带：与固体场同式（内接形内切圆之内必有 s ≥ maxH_solid，钳制精确），
+     * 独立重算，不与边框深带（maxH_stroke）耦合 */
+    const deepI = Math.max(0, Rin * cosIn - maxH_solid);
+    const deep2i = deepI * deepI;
     for (let y = 0; y < N; y++) {
       for (let x = 0; x < N; x++) {
         const dx = x + 0.5 - cx, dy = y + 0.5 - cy;
         const d2 = dx * dx + dy * dy;
-        let sv, st;
+        let sv, st, iv;
         if (d2 >= far2) {
           sv = -maxH_solid; st = -maxH_stroke;          /* 远外部常量 */
+          iv = -maxH_solid;
         } else {
           if (deep2s > 0 && d2 <= deep2s) {
             sv = maxH_solid;                             /* 深内部（内切圆内） */
@@ -150,12 +159,22 @@
           } else {
             st = -maxH_stroke;                            /* 无边框 / 深内部常量 */
           }
+          /* 内接形（正值 = 在边框里侧之内，即图案净空区） */
+          if (deep2i > 0 && d2 <= deep2i) {
+            iv = maxH_solid;
+          } else {
+            iv = polySdf(dx, dy, Rin, n, rot);
+            if (iv > maxH_solid) iv = maxH_solid;
+            else if (iv < -maxH_solid) iv = -maxH_solid;
+          }
         }
         const i = y * N + x;
         solid[i] = sv;
         stroke[i] = st;
+        inner[i] = iv;
         if (sv > 0) solidInside++;
         if (st > 0) strokeInside++;
+        if (iv > 0) innerInside++;
       }
       if ((y & 63) === 63) {
         await yieldFrame();
@@ -175,6 +194,15 @@
     }
     if (onProgress) onProgress(1);
 
+    /* 内接形场独立打包（R+G 16bit，B/A 保留 0）。与 solid/stroke 的 px 完全分离 */
+    const innerRange = maxH_solid;
+    const innerPx = new Uint8Array(N * N * 4);
+    for (let i = 0; i < N * N; i++) {
+      const o = i * 4;
+      const rg = NS.sdf.pack(inner[i] / innerRange * 0.5 + 0.5);
+      innerPx[o] = rg[0]; innerPx[o + 1] = rg[1];
+    }
+
     return {
       res: N,
       pixels: px,   // 原始 RGBA 字节，由 PixiJS Texture.fromBuffer 直传 GPU
@@ -186,6 +214,8 @@
       outerFill: strokeInside / (N * N),
       radiusPx: Rpx,
       borderWpx: bwpx,
+      /* 新增：内接形场（r.g 16bit）+ 量程 + 填充率，供「按边框里侧裁切」使用 */
+      inner: { pixels: innerPx, range: innerRange, fill: innerInside / (N * N) },
     };
   }
 
