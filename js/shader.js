@@ -84,6 +84,18 @@ void main(void) {
       /* 区域填色（uPaintTex 纹理在 renderer/exporter 构造时注入占位）：
        * 开关 + 图案层 UV → 填色贴图 UV 的仿射（区域图固定内容取景） */
       uPaintOn: 0, uPaintUvScale: [1, 1], uPaintUvOffset: [0, 0],
+      /* 逐区域材质 LUT / 高度 / 选中描边（P1 区域级编辑）：
+       * PixiJS 7 的数组 uniform（uniform vec4 x[N] / uniform float y[N]）走
+       * gl.uniform4fv/uniform1fv，只接受扁平序列——嵌套 JS 数组会被 ToNumber 转 NaN，
+       * 故这里一律用扁平 Float32Array。uMatLut* = 8×vec4（槽 0 inherit 占位 +
+       * 1..6 六种材质预设 + 7 备用）；uRegionHeight = 128×float（按区域 id 索引）。 */
+      uRegionUvScale: [1, 1], uRegionUvOffset: [0, 0],
+      uSelectedId: 0, uHoverId: 0,
+      uMatLutBase: new Float32Array(8 * 4),
+      uMatLutP0: new Float32Array(8 * 4),
+      uMatLutP1: new Float32Array(8 * 4),
+      uMatLutP2: new Float32Array(8 * 4),
+      uRegionHeight: new Float32Array(128),
       /* 线稿材质增强：按墨线典型半宽自动判定（实心 → uLineMode = 0，走原路径） */
       uLineMode: 0, uSlopeCap: 8, uLineMetalFill: 0,
       /* 图层调试视图：0 = 正常，1 = 只底色，2 = 只底座边框，3 = 只图案 */
@@ -208,6 +220,50 @@ void main(void) {
       u.uPaintUvScale = tr.scale;
       u.uPaintUvOffset = tr.offset;
     }
+
+    /* 逐区域材质 / 颜色 / 高度 / 选中描边（P1 区域级编辑）：
+     * id 图与颜色覆盖图固定 1024² 内容取景，仿射把图案层内容 UV 映射到区域图 UV。
+     * 材质 LUT 值全部来自 NS.materials.PRESETS（不硬编码新数值）；
+     * 槽 0 = inherit（片元 slot<0.5 走 matShape 全局路径，不读 LUT），1..6 = 六种预设。 */
+    if (st.regionGraph && sdf.fit && NS.regionFill) {
+      const tr = NS.regionFill.uvTransform(sdf, st.regionGraph);
+      u.uRegionUvScale = tr.scale;
+      u.uRegionUvOffset = tr.offset;
+    }
+    const KEYS = NS.materials.KEYS;
+    /* 原地 mutate 扁平数组元素（避免整体重赋值导致 PixiJS 同步签名不一致） */
+    for (let i = 0; i < 8; i++) {
+      u.uMatLutBase[i * 4] = 0; u.uMatLutBase[i * 4 + 1] = 0;
+      u.uMatLutBase[i * 4 + 2] = 0; u.uMatLutBase[i * 4 + 3] = 0;
+      u.uMatLutP0[i * 4] = 0; u.uMatLutP0[i * 4 + 1] = 0;
+      u.uMatLutP0[i * 4 + 2] = 0; u.uMatLutP0[i * 4 + 3] = 0;
+      u.uMatLutP1[i * 4] = 0; u.uMatLutP1[i * 4 + 1] = 0;
+      u.uMatLutP1[i * 4 + 2] = 0; u.uMatLutP1[i * 4 + 3] = 0;
+      u.uMatLutP2[i * 4] = 0; u.uMatLutP2[i * 4 + 1] = 0;
+      u.uMatLutP2[i * 4 + 2] = 0; u.uMatLutP2[i * 4 + 3] = 0;
+    }
+    for (let i = 0; i < KEYS.length; i++) {
+      const m = NS.materials.PRESETS[KEYS[i]];
+      const b = m.baseColor;
+      const k = (i + 1) * 4;
+      u.uMatLutBase[k] = b[0] / 255; u.uMatLutBase[k + 1] = b[1] / 255;
+      u.uMatLutBase[k + 2] = b[2] / 255; u.uMatLutBase[k + 3] = 0;
+      u.uMatLutP0[k] = m.metallic; u.uMatLutP0[k + 1] = m.roughness;
+      u.uMatLutP0[k + 2] = m.shininess; u.uMatLutP0[k + 3] = m.ior;
+      u.uMatLutP1[k] = m.ambient; u.uMatLutP1[k + 1] = m.diffuse;
+      u.uMatLutP1[k + 2] = m.specular; u.uMatLutP1[k + 3] = m.hologram ? 1 : 0;
+      u.uMatLutP2[k] = m.hueShiftSpeed; u.uMatLutP2[k + 1] = m.hologramStrength;
+      u.uMatLutP2[k + 2] = 0; u.uMatLutP2[k + 3] = 0;
+    }
+    u.uRegionHeight.fill(0);
+    if (st.regionGraph) {
+      for (const r of st.regionGraph.regions) {
+        if (r.id < 128) u.uRegionHeight[r.id] = r.heightOffset * s;
+      }
+    }
+    const sel = st.selection || { ids: new Set(), hover: 0 };
+    u.uSelectedId = (sel.ids && sel.ids.size === 1) ? Array.from(sel.ids)[0] : 0;
+    u.uHoverId = sel.hover || 0;
 
     /* 线稿材质增强：墨线典型半宽（归一化到 2048 基准）越小 → 越接近线稿。
      * 细线无法在「3D 浮雕高度」与「金属高光」之间两全：高度一旦接近线宽，

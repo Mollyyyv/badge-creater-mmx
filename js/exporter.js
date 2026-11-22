@@ -221,9 +221,9 @@
       if (exportRegionColorTexture) { exportRegionColorTexture.destroy(true); exportRegionColorTexture = null; }
       if (state.regionGraph) {
         const idOut = NS.regionize.idPixels(state.regionGraph);
-        exportRegionIdTexture = PIXI.Texture.fromBuffer(idOut.pixels, idOut.res, idOut.res, { scaleMode: PIXI.SCALE_MODES.LINEAR, mipmap: PIXI.MIPMAP_MODES.ON, alphaMode: PIXI.ALPHA_MODES.NPM });
+        exportRegionIdTexture = PIXI.Texture.fromBuffer(idOut.pixels, idOut.res, idOut.res, { scaleMode: PIXI.SCALE_MODES.NEAREST, mipmap: PIXI.MIPMAP_MODES.OFF, alphaMode: PIXI.ALPHA_MODES.NPM });
         const cOut = NS.regionize.colorOverridePixels(state.regionGraph);
-        exportRegionColorTexture = PIXI.Texture.fromBuffer(cOut.pixels, cOut.res, cOut.res, { scaleMode: PIXI.SCALE_MODES.LINEAR, mipmap: PIXI.MIPMAP_MODES.ON, alphaMode: PIXI.ALPHA_MODES.NPM });
+        exportRegionColorTexture = PIXI.Texture.fromBuffer(cOut.pixels, cOut.res, cOut.res, { scaleMode: PIXI.SCALE_MODES.NEAREST, mipmap: PIXI.MIPMAP_MODES.OFF, alphaMode: PIXI.ALPHA_MODES.NPM });
       }
       exportFilter.uniforms.uIdTex = exportRegionIdTexture || PIXI.Texture.WHITE;
       exportFilter.uniforms.uRegionColorTex = exportRegionColorTexture || PIXI.Texture.WHITE;

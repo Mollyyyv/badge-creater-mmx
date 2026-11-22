@@ -325,16 +325,16 @@
     if (regionIdTexture) { regionIdTexture.destroy(true); regionIdTexture = null; }
     if (idOut && idOut.pixels) {
       regionIdTexture = PIXI.Texture.fromBuffer(idOut.pixels, idOut.res, idOut.res, {
-        scaleMode: PIXI.SCALE_MODES.LINEAR,
-        mipmap: PIXI.MIPMAP_MODES.ON,
+        scaleMode: PIXI.SCALE_MODES.NEAREST,
+        mipmap: PIXI.MIPMAP_MODES.OFF,
         alphaMode: PIXI.ALPHA_MODES.NPM,
       });
     }
     if (regionColorTexture) { regionColorTexture.destroy(true); regionColorTexture = null; }
     if (colorOut && colorOut.pixels) {
       regionColorTexture = PIXI.Texture.fromBuffer(colorOut.pixels, colorOut.res, colorOut.res, {
-        scaleMode: PIXI.SCALE_MODES.LINEAR,
-        mipmap: PIXI.MIPMAP_MODES.ON,
+        scaleMode: PIXI.SCALE_MODES.NEAREST,
+        mipmap: PIXI.MIPMAP_MODES.OFF,
         alphaMode: PIXI.ALPHA_MODES.NPM,
       });
     }
