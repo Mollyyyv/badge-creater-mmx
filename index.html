@@ -37,16 +37,14 @@ uniform vec2 uPaintUvScale;
 uniform vec2 uPaintUvOffset;
 
 /* 逐区域材质 LUT / 高度 / 选中描边（P1 区域级编辑）：
- * uMatLutBase[8] = 每槽材质基色 RGB（槽 0 inherit 占位、1..6 六种预设、7 备用）
- * uMatLutP0 = [metallic, roughness, shininess, ior]
- * uMatLutP1 = [ambient, diffuse, specular, holoOn]
- * uMatLutP2 = [hueSpeed, holoStrength, 0, 0]
- * uRegionHeight[256] = 区域 id → 高度偏移（id 图 NEAREST 采样保证字节精确） */
-uniform vec4 uMatLutBase[8];
-uniform vec4 uMatLutP0[8];
-uniform vec4 uMatLutP1[8];
-uniform vec4 uMatLutP2[8];
-uniform float uRegionHeight[256];
+ * WebGL1 / GLSL ES 1.00 禁止用动态表达式索引 uniform 数组
+ * （真机报错 "Index expression can only contain const or loop symbols"），
+ * 故材质预设与区域高度统一打包进一张 256×2 的 LUT 纹理 uRegionLut（texture2D 动态 UV 合法）：
+ * 第 0 行（v=0.25）= 区域 id → 高度偏移（R，byte 0..255 → px@2048，乘 uRegionHeightScale）；
+ * 第 1 行（v=0.75）= 材质预设，槽 s=1..6 占 texel [s*3 .. s*3+2]（打包见 regionize.regionLutPixels） */
+uniform sampler2D uRegionLut;
+/* 高度缩放：res/2048（与原 uniform 数组同步时的 s 一致） */
+uniform float uRegionHeightScale;
 uniform vec2 uRegionUvScale;
 uniform vec2 uRegionUvOffset;
 uniform float uSelectedId;
@@ -191,6 +189,10 @@ float regionIdUv(vec2 ruv) {
 float regionIdAt(vec2 puv) { return regionIdUv(puv * uRegionUvScale + uRegionUvOffset); }
 
 float texHeight(vec2 uv, float m);
+/* 前向声明：GLSL ES 1.00 要求「先声明后使用」，regionHeight 被上方 heightAt 调用、
+ * matLutFetch 被下方 matRegion 调用，实际定义在 LUT 采样区（texHeight 定义之后） */
+float regionHeight(float rid);
+vec4 matLutFetch(float s, float row);
 
 /* 底座高度贡献：边界倒角（底座外缘齐平）+ 边框浮雕（环带凸起）；
  * 底色为 0 高度平面（浮雕只作用于边框场正值区，fill 区不抬起） */
@@ -228,7 +230,7 @@ float heightAt(vec2 puv) {
   hAbove = min(hAbove, uSlopeCap * m);
   if (uRegionOn > 0.5) {
     float rid = regionIdAt(puv);
-    hAbove += uRegionHeight[int(clamp(rid, 0.0, 255.0))];
+    hAbove += regionHeight(rid);
   }
   return h + hAbove;
 }
@@ -321,15 +323,28 @@ Mat matShapeShade(vec4 albedo) {
   return mt;
 }
 
+/* LUT 纹理采样（WebGL1 无动态数组索引，改用 texture2D 动态 UV）：
+ * uRegionLut 为 256×2 RGBA8 + NEAREST，texel 中心 = (index + 0.5) / 256（不取整，线性插值无害）。
+ *  - regionHeight：第 0 行 R = 高度偏移 byte，还原为 px@2048 后乘分辨率缩放 uRegionHeightScale
+ *  - matLutFetch：第 1 行，槽 s 的 3 个 texel（行 0/1/2）分别取各组材质参数 */
+float regionHeight(float rid) {
+  return texture2D(uRegionLut, vec2((clamp(rid, 0.0, 255.0) + 0.5) / 256.0, 0.25)).r * 255.0 * uRegionHeightScale;
+}
+vec4 matLutFetch(float s, float row) {
+  return texture2D(uRegionLut, vec2((s * 3.0 + row + 0.5) / 256.0, 0.75));
+}
+
 /* 逐区域材质（P1 区域级编辑）：槽 0 = inherit 走全局标量 uniform 现有路径，
- * 保证零区域编辑时观感与改动前完全一致；槽 1..6 = 从 uMatLut* 索引六种预设参数
- * （值来自 NS.materials.PRESETS，LUT 打包见 shader.js syncUniforms）。 */
+ * 保证零区域编辑时观感与改动前完全一致；槽 1..6 = 从 uRegionLut 第 1 行索引六种预设参数
+ * （值来自 NS.materials.PRESETS，LUT 打包见 regionize.regionLutPixels）。 */
 Mat matRegion(float slot) {
   if (slot < 0.5) return matShape();
-  int s = int(slot);
-  return Mat(uMatLutBase[s].rgb, uMatLutP1[s].x, uMatLutP1[s].y, uMatLutP1[s].z,
-             uMatLutP0[s].z, uMatLutP0[s].x, uMatLutP0[s].y, uMatLutP0[s].w,
-             uMatLutP1[s].w, uMatLutP2[s].x, uMatLutP2[s].y, uLineMetalFill);
+  float s = floor(slot + 0.5);
+  vec4 a = matLutFetch(s, 0.0);
+  vec4 b = matLutFetch(s, 1.0);
+  vec4 c = matLutFetch(s, 2.0);
+  return Mat(a.rgb, a.a, b.x, b.y, c.x * 255.0, b.z, b.w, c.y * 2.55,
+             step(0.001, c.w), c.z * 2.0, c.w, uLineMetalFill);
 }
 
 /* 简化 Blinn-Phong + 菲涅尔 + 全息色散（光照 uniform 全局共享，材质经 mt 传入） */
