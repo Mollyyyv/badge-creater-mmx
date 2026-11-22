@@ -44,6 +44,7 @@ node test-clip.cjs           # 底座内接形场（图案里侧裁切基准）
 node test-text-layout.cjs    # 路径采样 + 布字引擎（分布 / 朝向 / 溢出）
 node test-text-serialize.cjs # 图层模型 / JSON 往返 / 锚点
 node test-text-bake.cjs      # 烘焙管线 + 两级缓存（Canvas2D 桩）
+node test-text-cache.cjs     # 两级缓存 + 叠放顺序 + JSON 1:1（端到端）
 node test-shader-syntax.cjs  # 片元静态检查（配对 / uniform 预算 / WebGL1 红线）
 node test-base-sdf.cjs && node test-stroke-sdf.cjs && node test-adjust.cjs   # 内核回归
 ```
