@@ -69,6 +69,7 @@
       regionGraph: null,
       selection: { ids: new Set(), hover: 0 },
       regionHistory: [],
+      regionRedo: [],
     };
   }
 
@@ -318,6 +319,11 @@
     window.addEventListener('keydown', e => {
       const t = e.target;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const k = String(e.key || '').toLowerCase();
+        if (k === 'z') { e.preventDefault(); e.shiftKey ? handlers.onRegionRedo() : handlers.onRegionUndo(); return; }
+        if (k === 'y') { e.preventDefault(); handlers.onRegionRedo(); return; }
+      }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const k = String(e.key || '').toLowerCase();
       if (k === 'v') {
@@ -387,10 +393,23 @@
     const r = rg.regions[regionId - 1]; if (!r) return;
     const prev = r[field];
     if (prev === value) return;
-    if (!r.locked) state.regionHistory.push({ regionId, field, prev, next: value });
+    if (!r.locked) {
+      state.regionHistory.push({ regionId, field, prev, next: value });
+      state.regionRedo = []; // 新编辑清空重做栈
+    }
     r[field] = value;
     if (field === 'colorOverride' || field === 'material' || field === 'visible') applyRegionTextures();
     sync();
+  }
+
+  /* 区域编辑撤销/重做：把一条历史记录写回区域字段并重烘焙/同步 */
+  function regionApply(entry, value) {
+    const rg = state.regionGraph; if (!rg) return;
+    const r = rg.regions[entry.regionId - 1]; if (!r) return;
+    r[entry.field] = value;
+    if (entry.field === 'colorOverride' || entry.field === 'material' || entry.field === 'visible') applyRegionTextures();
+    sync();
+    if (NS.ui.updateRegionInspector) NS.ui.updateRegionInspector();
   }
 
   /* 画布取点 → 区域 id（与 onFillPick 同构：screenToSdfUv → sdfToShapeUv → uvTransform → regionAt） */
@@ -1005,6 +1024,18 @@
     onRegionName(regionId, name) { applyRegionOp(regionId, 'name', name); },
     onRegionLocked(regionId, v) { applyRegionOp(regionId, 'locked', !!v); },
     onRegionZ(regionId, delta) { const r = state.regionGraph && state.regionGraph.regions[regionId - 1]; if (r) applyRegionOp(regionId, 'z', r.z + delta); },
+
+    /* 区域编辑撤销/重做（只作用于区域编辑，不影响全局参数撤销） */
+    onRegionUndo() {
+      const e = state.regionHistory.pop(); if (!e) { NS.ui.toast('没有可撤销的区域编辑', 'warn'); return; }
+      state.regionRedo.push(e);
+      regionApply(e, e.prev);
+    },
+    onRegionRedo() {
+      const e = state.regionRedo.pop(); if (!e) { NS.ui.toast('没有可重做的区域编辑', 'warn'); return; }
+      state.regionHistory.push(e);
+      regionApply(e, e.next);
+    },
 
     /* ---- 快照 ---- */
     onSaveSnapshot() {

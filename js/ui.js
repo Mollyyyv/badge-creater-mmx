@@ -1150,6 +1150,8 @@
       handlers.onRegionVisible(id, true);
       updateRegionInspector();
     });
+    $('btn-region-undo').addEventListener('click', () => handlers.onRegionUndo());
+    $('btn-region-redo').addEventListener('click', () => handlers.onRegionRedo());
     // 多选批量：颜色 + 材质
     regionBatchColorInput = $('region-batch-color');
     regionBatchColorHexInput = $('region-batch-color-val');
