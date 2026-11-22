@@ -27,6 +27,8 @@
   let paintTexture = null;
   let regionIdTexture = null;
   let regionColorTexture = null;
+  /* 区域 LUT 纹理（256×2：高度行 + 材质预设行），替代 WebGL1 禁止的动态索引 uniform 数组 */
+  let regionLutTexture = null;
   let baseFit = 1;
   let zoom = 1;
   let aaPx = 1.3;
@@ -82,6 +84,7 @@
       u.uPaintTex = PIXI.Texture.WHITE;
       u.uIdTex = PIXI.Texture.WHITE;
       u.uRegionColorTex = PIXI.Texture.WHITE;
+      u.uRegionLut = PIXI.Texture.WHITE;
     });
 
     const frag = NS.shader.stripPrecisionLine(NS.shader.readFragmentSrc());
@@ -323,9 +326,11 @@
     if (filter) filter.uniforms.uPaintTex = paintTexture || PIXI.Texture.WHITE;
   }
 
-  /* 区域 id 贴图 + 颜色覆盖贴图（P1 区域级编辑）：idOut/colorOut = { pixels, res } 或 null。
-   * 与 setPaint 同构：独立 sampler + NPM 直通，避免预乘破坏 id（R+G 16bit）/ 覆盖色数据通道。 */
-  function setRegionTextures(idOut, colorOut) {
+  /* 区域 id 贴图 + 颜色覆盖贴图 + LUT 纹理（P1 区域级编辑）：
+   * idOut/colorOut = { pixels, res }、lutOut = { pixels, res, height }，缺省 null。
+   * 与 setPaint 同构：独立 sampler + NPM 直通，避免预乘破坏 id（R+G 16bit）/ 覆盖色数据通道；
+   * LUT 为 256×2（R=区域高度、材质预设行），必须 NEAREST + 关 mipmap 保证 texel 字节精确。 */
+  function setRegionTextures(idOut, colorOut, lutOut) {
     if (regionIdTexture) { regionIdTexture.destroy(true); regionIdTexture = null; }
     if (idOut && idOut.pixels) {
       regionIdTexture = PIXI.Texture.fromBuffer(idOut.pixels, idOut.res, idOut.res, {
@@ -342,9 +347,18 @@
         alphaMode: PIXI.ALPHA_MODES.NPM,
       });
     }
+    if (regionLutTexture) { regionLutTexture.destroy(true); regionLutTexture = null; }
+    if (lutOut && lutOut.pixels) {
+      regionLutTexture = PIXI.Texture.fromBuffer(lutOut.pixels, lutOut.res, lutOut.height, {
+        scaleMode: PIXI.SCALE_MODES.NEAREST,
+        mipmap: PIXI.MIPMAP_MODES.OFF,
+        alphaMode: PIXI.ALPHA_MODES.NPM,
+      });
+    }
     if (filter) {
       filter.uniforms.uIdTex = regionIdTexture || PIXI.Texture.WHITE;
       filter.uniforms.uRegionColorTex = regionColorTexture || PIXI.Texture.WHITE;
+      filter.uniforms.uRegionLut = regionLutTexture || PIXI.Texture.WHITE;
     }
   }
 

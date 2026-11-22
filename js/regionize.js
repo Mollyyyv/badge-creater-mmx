@@ -383,9 +383,36 @@
     return { pixels: px, res: rg.res };
   }
 
+  /* 合并 LUT 纹理（WebGL1 禁止动态索引 uniform 数组，改用 texture2D 动态 UV）：
+   * 256×2 RGBA8，第 0 行 = 区域 id → 高度偏移（px@2048，0..40 直接存字节）；
+   * 第 1 行 = 材质预设，槽 s=1..6 占 texel [s*3 .. s*3+2]：
+   *   +0 = (baseR, baseG, baseB, ambient*255)
+   *   +1 = (diffuse*255, specular*255, metallic*255, roughness*255)
+   *   +2 = (shininess, ior/2.55*255, hueShiftSpeed/2*255, hologramStrength*255) */
+  function regionLutPixels(rg) {
+    const W = 256, H = 2, px = new Uint8Array(W * H * 4);
+    for (let i = 3; i < px.length; i += 4) px[i] = 255;
+    if (rg) for (const r of rg.regions) if (r.id >= 0 && r.id < W) {
+      px[r.id * 4] = Math.max(0, Math.min(255, Math.round(r.heightOffset)));
+    }
+    const KEYS = NS.materials.KEYS;
+    for (let i = 0; i < KEYS.length; i++) {
+      const m = NS.materials.PRESETS[KEYS[i]]; const s = i + 1;
+      const b = W * 4 + (s * 3) * 4;
+      px[b] = m.baseColor[0]; px[b+1] = m.baseColor[1]; px[b+2] = m.baseColor[2]; px[b+3] = Math.round(m.ambient * 255);
+      px[b+4] = Math.round(m.diffuse * 255); px[b+5] = Math.round(m.specular * 255);
+      px[b+6] = Math.round(m.metallic * 255); px[b+7] = Math.round(m.roughness * 255);
+      px[b+8] = Math.max(0, Math.min(255, Math.round(m.shininess)));
+      px[b+9] = Math.round(m.ior / 2.55 * 255);
+      px[b+10] = Math.round(m.hueShiftSpeed / 2 * 255);
+      px[b+11] = Math.round(m.hologramStrength * 255);
+    }
+    return { pixels: px, res: W, height: H };
+  }
+
   NS.regionize = {
-    build, regionAt, idPixels, colorOverridePixels,
+    build, regionAt, idPixels, colorOverridePixels, regionLutPixels,
     RES, MIN_AREA, MAX_COLORS,
-    _test: { quantize, components, kindOf, parentOf, regionAt, idPixels, colorOverridePixels },
+    _test: { quantize, components, kindOf, parentOf, regionAt, idPixels, colorOverridePixels, regionLutPixels },
   };
 })();

@@ -20,6 +20,8 @@
   let exportPaintTexture = null;
   let exportRegionIdTexture = null;
   let exportRegionColorTexture = null;
+  /* 区域 LUT 纹理（256×2：高度行 + 材质预设行），替代 WebGL1 禁止的动态索引 uniform 数组 */
+  let exportRegionLutTexture = null;
 
   function downloadBlob(blob, name) {
     const a = document.createElement('a');
@@ -56,6 +58,7 @@
       u.uPaintTex = PIXI.Texture.WHITE;
       u.uIdTex = PIXI.Texture.WHITE;
       u.uRegionColorTex = PIXI.Texture.WHITE;
+      u.uRegionLut = PIXI.Texture.WHITE;
     });
     const frag = NS.shader.stripPrecisionLine(NS.shader.readFragmentSrc());
     exportBaseFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, baseUniforms);
@@ -227,6 +230,13 @@
       }
       exportFilter.uniforms.uIdTex = exportRegionIdTexture || PIXI.Texture.WHITE;
       exportFilter.uniforms.uRegionColorTex = exportRegionColorTexture || PIXI.Texture.WHITE;
+      /* 区域 LUT 纹理（256×2：高度行 + 材质预设行），与预览同一份像素数据（NEAREST 关 mipmap 保字节精确） */
+      if (exportRegionLutTexture) { exportRegionLutTexture.destroy(true); exportRegionLutTexture = null; }
+      if (state.regionGraph) {
+        const lutOut = NS.regionize.regionLutPixels(state.regionGraph);
+        exportRegionLutTexture = PIXI.Texture.fromBuffer(lutOut.pixels, lutOut.res, lutOut.height, { scaleMode: PIXI.SCALE_MODES.NEAREST, mipmap: PIXI.MIPMAP_MODES.OFF, alphaMode: PIXI.ALPHA_MODES.NPM });
+      }
+      exportFilter.uniforms.uRegionLut = exportRegionLutTexture || PIXI.Texture.WHITE;
       const baseTex = exportBaseTexture || PIXI.Texture.WHITE;
       exportBaseFilter.uniforms.uBaseSdfTex = baseTex;
       exportFilter.uniforms.uBaseSdfTex = baseTex;

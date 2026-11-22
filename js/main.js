@@ -385,14 +385,15 @@
     const rg = state.regionGraph;
     NS.renderer.setRegionTextures(
       rg ? NS.regionize.idPixels(rg) : null,
-      rg ? NS.regionize.colorOverridePixels(rg) : null
+      rg ? NS.regionize.colorOverridePixels(rg) : null,
+      rg ? NS.regionize.regionLutPixels(rg) : null
     );
   }
 
   /* 区域编辑派发器：统一写字段 + 记撤销 + 触发热点重烘焙（P1 区域级编辑）。
    * material 槽约定 0=inherit、1..6=PRESETS；colorOverride 接受 '#rrggbb' 或 null。
    * 锁定区域禁止编辑（先解锁，锁定开关本身也记撤销）；colorOverride/material/visible 需要重烘焙贴图，
-   * heightOffset 经 uRegionHeight uniform 同步（sync()），name/locked/z 不触渲染。 */
+   * heightOffset 存 uRegionLut 纹理 R 行（随 regionLutPixels 重上传），name/locked/z 不触渲染。 */
   function applyRegionOp(regionId, field, value) {
     const rg = state.regionGraph; if (!rg) return;
     const r = rg.regions[regionId - 1]; if (!r) return;
