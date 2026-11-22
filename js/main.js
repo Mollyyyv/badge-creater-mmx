@@ -498,22 +498,41 @@
     return [state.patternTransform];
   }
 
-  /* 滚轮缩放当前图层：以鼠标所在徽章 UV 为锚点，只改图层 scale（零 SDF 重算）。
-   * 文本模式（layerMode = 'text'）：缩放选中文本层的字号。 */
+  /* 整体缩放的真组锚点：图案 + 底板联合包围盒中心（徽章 UV） */
+  function groupAnchor() {
+    const e = layerExtent();
+    return { x: (e[0] + e[2]) / 2, y: (e[1] + e[3]) / 2 };
+  }
+
+  /* 滚轮缩放当前图层：
+   *  图案 / 底板：以鼠标所在徽章 UV 为锚点，只改该层 scale；
+   *  整体：以「联合包围盒中心」为真组锚点缩放两层（各自先出现偏移时不会漂移）；
+   *  文本：缩放选中文本层的字号。零 SDF 重算。 */
   function zoomLayersAt(f, clientX, clientY) {
     if (state.layerMode === 'text' && zoomTextLayer(f)) return;
     const uv = NS.renderer.screenToSdfUv(clientX, clientY);
     if (!uv) return;
-    const ax = (uv[0] - 0.5) * 2048;
-    const ay = (uv[1] - 0.5) * 2048;
-    for (const t of layerTargets()) {
-      const s1 = Math.min(4, Math.max(0.2, t.scale * f));
-      if (s1 === t.scale) continue;
-      const k = s1 / t.scale;
-      /* 锚点保持不动：off' = a − k·(a − off) */
-      t.x = Math.max(-2048, Math.min(2048, ax - k * (ax - t.x)));
-      t.y = Math.max(-2048, Math.min(2048, ay - k * (ay - t.y)));
-      t.scale = s1;
+    if (state.layerMode === 'group') {
+      const a = groupAnchor();
+      const ax = (a.x - 0.5) * 2048, ay = (a.y - 0.5) * 2048;
+      for (const t of [state.patternTransform, state.baseTransform]) {
+        const s1 = Math.min(4, Math.max(0.2, t.scale * f));
+        const k = s1 / t.scale;
+        /* 锚点保持不动：off' = a − k·(a − off) */
+        t.x = Math.max(-2048, Math.min(2048, ax - k * (ax - t.x)));
+        t.y = Math.max(-2048, Math.min(2048, ay - k * (ay - t.y)));
+        t.scale = s1;
+      }
+    } else {
+      const ax = (uv[0] - 0.5) * 2048, ay = (uv[1] - 0.5) * 2048;
+      for (const t of layerTargets()) {
+        const s1 = Math.min(4, Math.max(0.2, t.scale * f));
+        if (s1 === t.scale) continue;
+        const k = s1 / t.scale;
+        t.x = Math.max(-2048, Math.min(2048, ax - k * (ax - t.x)));
+        t.y = Math.max(-2048, Math.min(2048, ay - k * (ay - t.y)));
+        t.scale = s1;
+      }
     }
     sync();
     NS.ui.updateTransforms();

@@ -567,7 +567,7 @@
     const hints = {
       pattern: '图案层①：滚轮 / Z·Shift+Z 缩放，拖拽移动；区域填色可用（先选层再缩放）',
       base: '底板层②：滚轮 / Z·Shift+Z 缩放，拖拽移动；图案锁定',
-      group: '整体③：滚轮 / Z·Shift+Z 同步缩放图案 + 底板（先选层再缩放）',
+      group: '整体③：滚轮 / Z·Shift+Z 围绕「图案 + 底板」联合中心同步缩放（真组锚点，各自偏移后也不漂移）',
       text: '文本④：滚轮 / Z·Shift+Z 缩放选中文本层字号，拖拽移动该层锚点（先选层）',
     };
     $('layer-hint').textContent = hints[state.layerMode] || hints.pattern;
