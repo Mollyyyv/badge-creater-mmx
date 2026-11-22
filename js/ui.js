@@ -993,17 +993,45 @@
       fillColorHexInput.value = v.toUpperCase();
       handlers.onFillColor(v);
     });
+    // —— 区域填色配色方案：5 套方案 × 7 色 ——
+    const schemeTabs = $('fill-schemes');
     const fillSwatchWrap = $('fill-swatches');
-    for (const c of FILL_SWATCH_COLORS) {
-      const b = el('button', 'swatch');
-      b.style.background = c;
-      b.title = c.toUpperCase();
-      b.addEventListener('click', () => {
-        fillColorInput.value = c;
-        fillColorHexInput.value = c.toUpperCase();
-        handlers.onFillColor(c);
-      });
-      fillSwatchWrap.appendChild(b);
+    let currentSchemeId = 'china'; // 默认「中国风」
+
+    function renderSchemeSwatches(schemeId) {
+      const s = NS.palettes.byId(schemeId);
+      if (!s || !fillSwatchWrap) return;
+      fillSwatchWrap.innerHTML = '';
+      for (const c of s.colors) {
+        const b = el('button', 'swatch');
+        b.style.background = c;
+        b.title = c.toUpperCase();
+        b.addEventListener('click', () => {
+          fillColorInput.value = c;
+          fillColorHexInput.value = c.toUpperCase();
+          handlers.onFillColor(c);
+        });
+        fillSwatchWrap.appendChild(b);
+      }
+    }
+
+    if (schemeTabs) {
+      schemeTabs.innerHTML = '';
+      for (const s of NS.palettes.SCHEMES) {
+        const b = el('button', 'scheme-tab');
+        b.textContent = s.name;
+        b.dataset.scheme = s.id;
+        b.classList.toggle('active', s.id === currentSchemeId);
+        b.addEventListener('click', () => {
+          currentSchemeId = s.id;
+          for (const tb of schemeTabs.querySelectorAll('button')) {
+            tb.classList.toggle('active', tb.dataset.scheme === s.id);
+          }
+          renderSchemeSwatches(s.id);
+        });
+        schemeTabs.appendChild(b);
+      }
+      renderSchemeSwatches(currentSchemeId);
     }
     $('btn-fill-tool').addEventListener('click', () => handlers.onFillTool('fill'));
     $('btn-fill-none').addEventListener('click', () => handlers.onFillColor('none'));
