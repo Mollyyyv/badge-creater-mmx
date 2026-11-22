@@ -96,12 +96,15 @@ uniform float uLineMode;
 uniform float uSlopeCap;
 uniform float uLineMetalFill;
 
-/* 底座图层参数（默认关闭；开启后底座固体场驱动 alpha 与全局裁切） */
+/* 双 Pass：0 = 底板层，1 = 图案层。两个 Pass 共用同一份着色器源码，
+ * 由 uPass 在 main 入口分流；底板与图案各自一张 sprite/filter，图层变换互不影响 */
+uniform float uPass;
+
+/* 底板图层参数 */
 uniform float uBaseEnabled;
 uniform float uBaseMaskRange;
 uniform float uBaseOuterRange;
 uniform vec3 uBaseFillColor;
-uniform vec2 uBaseOffsetPx;
 /* 底座边框材质（独立于图案材质的一组 uniform） */
 uniform vec3 uBmBaseColor;
 uniform float uBmAmbient;
@@ -114,10 +117,21 @@ uniform float uBmIor;
 uniform float uBmHoloOn;
 uniform float uBmHueSpeed;
 uniform float uBmHoloStrength;
-/* 图案层独立位置 / 缩放（UV 变换，不重算 SDF） */
-uniform vec2 uShapeOffsetPx;
-uniform float uShapeScale;
-/* 图层调试视图：0 = 正常合成，1 = 只底色，2 = 只底座边框，3 = 只图案（底座裁切保持） */
+
+/* 图层变换（内容 → 徽章 UV 的正向变换：b = R(rot)·((l−0.5)·scale) + 0.5 + off）
+ * off 为 UV 位移（正 = 内容向右/下移动），rot = (cos, sin)，scale 为图层缩放 */
+uniform vec2 uPatternUvOff;
+uniform float uPatternUvScale;
+uniform vec2 uPatternRot;
+uniform vec2 uBaseUvOff;
+uniform float uBaseUvScale;
+uniform vec2 uBaseRot;
+/* 图案 Pass 是否按底板裁切（底板启用且可见时才裁切） */
+uniform float uBaseClip;
+/* 线稿预览：1 = 关闭光照，只输出原始/填充平涂色 */
+uniform float uUnlit;
+
+/* 图层调试视图：0 = 正常，1 = 只底色，2 = 只底座边框（图案 Pass 由 JS 控制显隐） */
 uniform float uBaseDebug;
 
 /* 16bit 双通道距离解码（正值 = 徽章内部）。
@@ -136,9 +150,11 @@ float baseStrokeDist(vec4 t) {
   return ((t.b * 65280.0 + t.a * 255.0) / 65535.0 - 0.5) * 2.0 * uBaseOuterRange;
 }
 
-/* 图案层采样坐标：绕纹理中心缩放 + 独立平移（纯 UV 变换，SDF 零重算） */
-vec2 shapeUv(vec2 uv) {
-  return (uv - 0.5) / max(uShapeScale, 0.05) + 0.5 + uShapeOffsetPx / uSdfSize;
+/* 徽章 UV → 图层内容 UV（正向变换的逆：平移 → 缩放 → 反向旋转）。
+ * 两个图层各自调用，天然支持独立位移 / 缩放 / 旋转，且零 SDF 重算 */
+vec2 layerUv(vec2 b, vec2 off, float scale, vec2 rot) {
+  vec2 p = (b - 0.5 - off) / max(scale, 0.02);
+  return vec2(p.x * rot.x + p.y * rot.y, -p.x * rot.y + p.y * rot.x) + 0.5;
 }
 
 float texHeight(vec2 uv, float m);
@@ -158,35 +174,30 @@ float baseHeightAt(vec2 buv) {
   return h;
 }
 
-/* 分层高度场：镂空 = 0.0 → 底板 → 浮雕（软边）→ 外轮廓倒角隆起 → 纹路扰动。
- * 底座开启：底色为 0 高度平面 + 底座外缘倒角 + 边框浮雕；图案在其上叠加。
- * 底座关闭：与原公式逐位一致（向下兼容）。
- * 线稿增强：图案高度收敛到 uSlopeCap × 到墨线边界的距离 —— 边界处高度必为 0（消除断崖），
+/* 图案层高度场（只含图案自身，底板由独立 Pass 渲染）：
+ * 镂空 = 0.0 → 底板高度 → 浮雕（软边）→ 外轮廓倒角隆起 → 纹路扰动。
+ * puv 为图案层内容 UV（已完成图层位移/缩放/旋转）。
+ * 线稿增强：高度收敛到 uSlopeCap × 到墨线边界的距离 —— 边界处高度必为 0（消除断崖），
  * 细线的整个可用深度很小 → 自动变成极浅的凸面，金属高光才能覆盖整条线；
  * 粗实心区域 m 很大，min 不生效 → 保持原有立体观感。 */
-float heightAt(vec2 uv) {
-  float h = 0.0;
-  if (uBaseEnabled > 0.5) {
-    h = baseHeightAt(uv + uBaseOffsetPx / uSdfSize);
-  }
-  vec2 suv = shapeUv(uv);
-  vec4 t = texture2D(uSdfTex, suv);
+float heightAt(vec2 puv) {
+  vec4 t = texture2D(uSdfTex, puv);
   float m = maskDist(t);
+  float h = uBaseHeight;
   if (m <= 0.0) return h;
   float o = max(outerDist(t), 0.0);
-  float hAbove = uReliefHeight * (1.0 - smoothstep(uChamferWidth * 0.6, uChamferWidth * 0.6 + uReliefSoft, m));
+  float rStart = uChamferWidth * 0.6;
+  float hAbove = uReliefHeight * (1.0 - smoothstep(rStart, rStart + uReliefSoft, m));
   float uu = o / max(uChamferWidth, 0.5);
   float pk = clamp(uChamferFalloff, 0.05, 0.95);
   hAbove += uChamferHeight * smoothstep(0.0, pk, uu) * (1.0 - smoothstep(pk, 1.0, uu));
-  hAbove += texHeight(suv, m);
-  /* 线稿：图案凸起高度不超过「可用深度 × 斜率上限」（粗区域 min 不生效） */
+  hAbove += texHeight(puv, m);
   hAbove = min(hAbove, uSlopeCap * m);
-  if (uBaseEnabled <= 0.5) h += uBaseHeight;
   return h + hAbove;
 }
 
 /* 程序化纹路（高度扰动）：0.0 无 / 1.0 同心圆 / 2.0 竖向拉丝 / 3.0 斜向拉丝。
- * uv 为图案层采样坐标（suv）：纹路跟随图案位置/缩放；圆纹半径随 uShapeScale 缩放。
+ * uv 为图案层采样坐标（puv）：纹路跟随图案位置/缩放/旋转；圆纹半径随图层缩放。
  * P0-6：竖向拉丝固定竖向（不受角度影响），斜向拉丝才用 uTexAngle。 */
 float texHeight(vec2 uv, float m) {
   if (uTexType < 0.5) return 0.0;
@@ -200,8 +211,8 @@ float texHeight(vec2 uv, float m) {
   if (uTexType < 1.5) {
     /* 同心圆螺纹：绕中心径向（保留原旋转） */
     vec2 q = mat2(uCosA, -uSinA, uSinA, uCosA) * p;
-    float rr = max(uBadgeRadius * uShapeScale, 1.0);
-    float r = length(q - uTexCenterPx - uShapeOffsetPx);
+    float rr = max(uBadgeRadius * uPatternUvScale, 1.0);
+    float r = length(q - uTexCenterPx - uPatternUvOff * uSdfSize);
     float fade = exp(-uTexFalloff * r / rr);
     n = 0.5 + 0.5 * sin(r * uTexDensity * 6.28318 / rr);
     n = 0.5 + (n - 0.5) * fade;
@@ -210,9 +221,9 @@ float texHeight(vec2 uv, float m) {
     float v = uTexType < 2.5
       ? p.x
       : (mat2(uCosA, -uSinA, uSinA, uCosA) * p).x;
-    float fx = fract(v * uTexDensity / max(uBadgeRadius * uShapeScale, 1.0));
+    float fx = fract(v * uTexDensity / max(uBadgeRadius * uPatternUvScale, 1.0));
     float sharp = abs(fx - 0.5) * 2.0;
-    float soft = 0.5 + 0.5 * sin(v * uTexDensity * 6.28318 / max(uBadgeRadius * uShapeScale, 1.0));
+    float soft = 0.5 + 0.5 * sin(v * uTexDensity * 6.28318 / max(uBadgeRadius * uPatternUvScale, 1.0));
     n = mix(sharp, soft, uTexBlur);
   }
   return (n - 0.5) * uTexDepth * scope;
@@ -322,18 +333,66 @@ vec3 shade(vec3 N, Mat mt) {
 }
 
 void main() {
-  /* 视图变换：屏幕坐标 → SDF 纹理坐标（正视图，仅缩放平移） */
-  vec2 sdfUv = (vTextureCoord - uViewOffset) / max(uViewScale, vec2(0.0001));
-  vec2 suv = shapeUv(sdfUv);
+  /* 相机：屏幕坐标 → 徽章 UV（正视图，仅缩放/平移） */
+  vec2 badgeUv = (vTextureCoord - uViewOffset) / max(uViewScale, vec2(0.0001));
 
-  vec4 t = texture2D(uSdfTex, suv);
+  /* ================= 底板 Pass（uPass = 0） ================= */
+  if (uPass < 0.5) {
+    if (uBaseEnabled < 0.5) { gl_FragColor = vec4(0.0); return; }
+    vec2 buv = layerUv(badgeUv, uBaseUvOff, uBaseUvScale, uBaseRot);
+    if (buv.x < 0.0 || buv.x > 1.0 || buv.y < 0.0 || buv.y > 1.0) {
+      gl_FragColor = vec4(0.0);
+      return;
+    }
+    vec4 tb = texture2D(uBaseSdfTex, buv);
+    float bs0 = baseSolidDist(tb);
+    if (bs0 <= -uAaPx) { gl_FragColor = vec4(0.0); return; }
+    float alpha = smoothstep(-uAaPx, uAaPx, bs0);
+    if (alpha <= 0.0) { gl_FragColor = vec4(0.0); return; }
+
+    /* 法线：底板自身高度场邻域差分（在底板内容 UV 空间） */
+    vec2 ex = vec2(uEps / uSdfSize, 0.0);
+    vec2 ey = vec2(0.0, uEps / uSdfSize);
+    vec3 N = normalize(vec3(
+      -(baseHeightAt(buv + ex) - baseHeightAt(buv - ex)),
+      -(baseHeightAt(buv + ey) - baseHeightAt(buv - ey)),
+      uEps * 2.0 / uDepthScale));
+
+    vec3 col = uBaseFillColor;
+    float borderA = smoothstep(-uAaPx, uAaPx, baseStrokeDist(tb));
+    if (uUnlit < 0.5 && borderA > 0.0) col = mix(col, shade(N, matBase()), borderA);
+
+    /* 图层调试：1 = 只底色，2 = 只底座边框 */
+    if (uBaseDebug > 0.5) {
+      if (uBaseDebug < 1.5) { gl_FragColor = vec4(uBaseFillColor * alpha, alpha); return; }
+      vec3 bc = shade(N, matBase());
+      gl_FragColor = vec4(bc * alpha * borderA, alpha * borderA);
+      return;
+    }
+    gl_FragColor = vec4(col * alpha, alpha);
+    return;
+  }
+
+  /* ================= 图案 Pass（uPass = 1） ================= */
+  vec2 puv = layerUv(badgeUv, uPatternUvOff, uPatternUvScale, uPatternRot);
+  if (puv.x < 0.0 || puv.x > 1.0 || puv.y < 0.0 || puv.y > 1.0) {
+    gl_FragColor = vec4(0.0);
+    return;
+  }
+  /* 底板裁切：图案超出底板固体区的部分丢弃（底板独立位移/缩放/旋转后依然正确） */
+  if (uBaseClip > 0.5) {
+    vec2 buv = layerUv(badgeUv, uBaseUvOff, uBaseUvScale, uBaseRot);
+    if (baseSolidDist(texture2D(uBaseSdfTex, buv)) <= -uAaPx) {
+      gl_FragColor = vec4(0.0);
+      return;
+    }
+  }
+
+  vec4 t = texture2D(uSdfTex, puv);
   float m0 = maskDist(t);
-  vec4 albedo = texture2D(uAlbedoTex, suv);
-
-  /* 区域填色：平涂色贴图（跟随图案层 suv，故随图案一起平移/缩放）。
-   * uPaintOn = 0 时整段贡献为 0，渲染与原实现逐位一致。
-   * 墨线 alpha(aInk) 用于把填色限制在「非墨线」区域，墨线本身永不被染色 */
-  vec4 paint = texture2D(uPaintTex, suv * uPaintUvScale + uPaintUvOffset);
+  vec4 albedo = texture2D(uAlbedoTex, puv);
+  /* 区域填色：平涂色贴图跟随图案层，随图案一起平移/缩放/旋转 */
+  vec4 paint = texture2D(uPaintTex, puv * uPaintUvScale + uPaintUvOffset);
   float aInk = smoothstep(-uAaPx, uAaPx, m0);
   float paintA = paint.a * uPaintOn;
   float paintCov = paintA * (1.0 - aInk);
@@ -345,86 +404,25 @@ void main() {
     return;
   }
 
-  /* 底座开启：底座固体场驱动 alpha 与全局裁切（边界外 discard，硬裁切下沉到片元）；
-   * 颜色三层叠加：底色 → 底座边框 → 图案（上层覆盖下层，层边界 ±aaPx 抗锯齿过渡） */
-  if (uBaseEnabled > 0.5) {
-    /* 底座只存在于图案 SDF 取景域内，且位移后采样坐标不得越界。
-     * 两者缺一，GL 的 CLAMP_TO_EDGE 都会把纹理边缘纹素向域外拖平：
-     * 域外拖平 = 预览空白边被底色铺满；位移越界拖平 = 底座层拖影。
-     * 底座半径触到画布边时（如 1.2×）超出纹理域的部分按域边界裁切。 */
-    if (sdfUv.x < 0.0 || sdfUv.x > 1.0 || sdfUv.y < 0.0 || sdfUv.y > 1.0) {
-      gl_FragColor = vec4(0.0);
-      return;
-    }
-    vec2 buv = sdfUv + uBaseOffsetPx / uSdfSize;
-    if (buv.x < 0.0 || buv.x > 1.0 || buv.y < 0.0 || buv.y > 1.0) {
-      gl_FragColor = vec4(0.0);
-      return;
-    }
-    vec4 tb = texture2D(uBaseSdfTex, buv);
-    float bs0 = baseSolidDist(tb);
-    if (bs0 <= -uAaPx) {
-      gl_FragColor = vec4(0.0);
-      return;
-    }
-    float alpha = smoothstep(-uAaPx, uAaPx, bs0);
-    if (alpha <= 0.0) {
-      gl_FragColor = vec4(0.0);
-      return;
-    }
-    /* 法线：高度场邻域中心差分（heightAt 内部已含底座分支） */
-    vec2 ex = vec2(uEps / uSdfSize, 0.0);
-    vec2 ey = vec2(0.0, uEps / uSdfSize);
-    float hxp = heightAt(sdfUv + ex);
-    float hxm = heightAt(sdfUv - ex);
-    float hyp = heightAt(sdfUv + ey);
-    float hym = heightAt(sdfUv - ey);
-    vec3 N = normalize(vec3(-(hxp - hxm), -(hyp - hym), uEps * 2.0 / uDepthScale));
-
-    vec3 col = uBaseFillColor;
-    float borderA = smoothstep(-uAaPx, uAaPx, baseStrokeDist(tb));
-    if (borderA > 0.0) col = mix(col, shade(N, matBase()), borderA);
-    float shapeA = aInk;
-    if (shapeA > 0.0) col = mix(col, shade(N, matShapeShade(albedo)), shapeA);
-    /* 填色平涂在图案层最上（仍受底座 alpha 裁切）：与底色同样是「不参与材质光照」的平涂 */
-    col = mix(col, paint.rgb, paintCov);
-
-    /* 图层调试视图：单独渲染某一层（材质 PBR 照常），底座裁切与 alpha 保持——
-     * 用于定位问题在 SDF 生成还是图层合成/材质渲染 */
-    if (uBaseDebug > 0.5) {
-      if (uBaseDebug < 1.5) { gl_FragColor = vec4(uBaseFillColor * alpha, alpha); return; }
-      if (uBaseDebug < 2.5) { vec3 bc = shade(N, matBase()); gl_FragColor = vec4(bc * alpha * borderA, alpha * borderA); return; }
-      /* 只图案：墨线材质 + 填色平涂（填色属于图案层） */
-      vec3 sc = mix(shade(N, matShapeShade(albedo)), paint.rgb, paintCov);
-      float pa = max(shapeA, paintA);
-      gl_FragColor = vec4(sc * alpha * pa, alpha * pa);
-      return;
-    }
-
-    gl_FragColor = vec4(col * alpha, alpha);
-    return;
-  }
-
-  /* 底座关闭：原管线（无填色时逐位一致，向下兼容）。
-   * 填色区原本在 SDF 之外（alpha = 0），这里用 paintA 补充图案层覆盖 */
+  /* 填色区原本在 SDF 之外（alpha = 0），用 paintA 补充图案层覆盖 */
   float alpha = max(aInk, paintA);
-  if (alpha <= 0.0) {
-    gl_FragColor = vec4(0.0);
-    return;
-  }
+  if (alpha <= 0.0) { gl_FragColor = vec4(0.0); return; }
 
-  /* 法线：高度场邻域中心差分 */
   vec2 ex = vec2(uEps / uSdfSize, 0.0);
   vec2 ey = vec2(0.0, uEps / uSdfSize);
-  float hxp = heightAt(sdfUv + ex);
-  float hxm = heightAt(sdfUv - ex);
-  float hyp = heightAt(sdfUv + ey);
-  float hym = heightAt(sdfUv - ey);
-  vec3 N = normalize(vec3(-(hxp - hxm), -(hyp - hym), uEps * 2.0 / uDepthScale));
+  vec3 N = normalize(vec3(
+    -(heightAt(puv + ex) - heightAt(puv - ex)),
+    -(heightAt(puv + ey) - heightAt(puv - ey)),
+    uEps * 2.0 / uDepthScale));
 
-  vec3 col = shade(N, matShapeShade(albedo));
-  /* 填色：平涂色直接覆盖（不参与材质光照），仅作用于非墨线像素 */
-  col = mix(col, paint.rgb, paintCov);
+  vec3 col;
+  if (uUnlit > 0.5) {
+    /* 线稿预览：关闭光照，直接输出导入原色 / 填色平涂（无 albedo 时用中性深灰） */
+    col = mix(uAlbedoOn > 0.5 ? albedo.rgb : vec3(0.12), paint.rgb, paintCov);
+  } else {
+    col = shade(N, matShapeShade(albedo));
+    col = mix(col, paint.rgb, paintCov);
+  }
   /* 滤镜按预乘 alpha 合成：输出必须预乘，否则 alpha≈0 的边缘会把原色直接叠加成亮斑 */
   gl_FragColor = vec4(col * alpha, alpha);
 }
@@ -445,8 +443,22 @@ void main() {
       <option value="2048" selected>2048×2048</option>
       <option value="4096">4096×4096</option>
     </select>
-    <button class="btn primary" id="btn-export">导出透明 PNG</button>
+    <button class="btn primary" id="btn-export" title="按当前图层显隐导出（所见即所得），请先检查图层状态">导出透明 PNG</button>
   </header>
+
+  <!-- 图层快捷工具栏：模式切换 + 显隐 + 线稿预览（全局常驻） -->
+  <div class="layerbar">
+    <span class="lb-title">图层</span>
+    <div class="seg" id="layer-mode-seg">
+      <button type="button" data-mode="pattern" class="active">图案层</button>
+      <button type="button" data-mode="base">底板层</button>
+      <button type="button" data-mode="group">整体</button>
+    </div>
+    <label class="lb-chk"><input type="checkbox" id="chk-pattern-visible" checked> 图案</label>
+    <label class="lb-chk"><input type="checkbox" id="chk-base-visible" checked> 底板</label>
+    <label class="lb-chk"><input type="checkbox" id="chk-unlit" title="快捷键 L"> 线稿预览</label>
+    <span class="lb-hint" id="layer-hint"></span>
+  </div>
 
   <main class="main">
     <!-- 左侧：可折叠参数面板（按操作流排序） -->
@@ -526,15 +538,15 @@ void main() {
         <div class="sec-body">
           <div class="btn-row">
             <button class="btn" id="btn-fill-tool" style="flex:1">填色</button>
-            <button class="btn" id="btn-erase-tool" style="flex:1">清除颜色</button>
           </div>
-          <div class="fill-hint" id="fill-hint">开启后在画布上点击线条围合的内部即可填色；拖拽仍可平移画布。</div>
+          <div class="fill-hint" id="fill-hint">开启后在画布上点击线条围合的内部即可填色；拖拽可移动图案层。</div>
           <div class="ctrl-row">
             <span class="lbl">填色颜色</span>
             <input type="color" id="fill-color">
             <input type="text" class="hex-input" id="fill-color-val" maxlength="7" spellcheck="false">
           </div>
           <div class="swatches" id="fill-swatches" title="快捷取色"></div>
+          <button class="btn" id="btn-fill-none" style="width:100%;margin-top:6px">无颜色（透明）</button>
           <div class="btn-row">
             <button class="btn" id="btn-fill-undo" style="flex:1">撤销</button>
             <button class="btn" id="btn-fill-clear" style="flex:1">清空全部填色</button>

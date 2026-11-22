@@ -9,8 +9,11 @@
   const NS = window.Badge = window.Badge || {};
 
   let exportRenderer = null;
-  let exportSprite = null;
+  let exportRoot = null;
+  let exportSprite = null;       // 图案层
+  let exportBaseSprite = null;   // 底板层
   let exportFilter = null;
+  let exportBaseFilter = null;
   let exportTexture = null;
   let exportBaseTexture = null;
   let exportAlbedoTexture = null;
@@ -39,20 +42,34 @@
       antialias: true,
       resolution: 1,
     });
-    const exportUniforms = NS.shader.createUniforms();
-    exportUniforms.uSdfTex = PIXI.Texture.WHITE;
-    exportUniforms.uBaseSdfTex = PIXI.Texture.WHITE;
-    exportUniforms.uAlbedoTex = PIXI.Texture.WHITE;
-    exportUniforms.uPaintTex = PIXI.Texture.WHITE;
-    exportFilter = new PIXI.Filter(
-      NS.shader.VERTEX_SRC,
-      NS.shader.stripPrecisionLine(NS.shader.readFragmentSrc()),
-      exportUniforms
-    );
+    /* 双 Pass：底板 + 图案，与预览同一份着色器（uPass 分流） */
+    const patternUniforms = NS.shader.createUniforms();
+    const baseUniforms = NS.shader.createUniforms();
+    patternUniforms.uPass = 1;
+    baseUniforms.uPass = 0;
+    [patternUniforms, baseUniforms].forEach(u => {
+      u.uSdfTex = PIXI.Texture.WHITE;
+      u.uBaseSdfTex = PIXI.Texture.WHITE;
+      u.uAlbedoTex = PIXI.Texture.WHITE;
+      u.uPaintTex = PIXI.Texture.WHITE;
+    });
+    const frag = NS.shader.stripPrecisionLine(NS.shader.readFragmentSrc());
+    exportBaseFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, baseUniforms);
+    exportBaseFilter.resolution = 0;
+    exportFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, patternUniforms);
     exportFilter.resolution = 0;
+
+    exportBaseSprite = new PIXI.Sprite(PIXI.Texture.WHITE);
+    exportBaseSprite.position.set(0, 0);
+    exportBaseSprite.filters = [exportBaseFilter];
+
     exportSprite = new PIXI.Sprite(PIXI.Texture.WHITE);
     exportSprite.position.set(0, 0);
     exportSprite.filters = [exportFilter];
+
+    exportRoot = new PIXI.Container();
+    exportRoot.addChild(exportBaseSprite);
+    exportRoot.addChild(exportSprite);
   }
 
   /* P0-7 导出归一：按 alpha 包围盒裁切 → 6% 对称留白重排；alpha<8 像素清理。
@@ -122,13 +139,17 @@
         return;
       }
 
+      /* 导出跟随图层显隐：明确提示用户（所见即所得） */
+      NS.ui.setStatus('导出：按当前图层显隐输出（所见即所得），请检查图层状态…');
+
       /* 1. 高分辨率 SDF（描边模式走中心线距离场，输出契约与 solid 完全同构） */
       NS.ui.setStatus(`导出：生成 ${res}² 距离场…`);
       NS.ui.setProgress(0.02, 'SDF');
       let out = null;
       if (state.parsed) {
-        /* 底座开启：与预览同取景（底座圆盘并入取景盒），导出与预览外观一致 */
-        const fitOpts = state.base.enabled ? { baseRadiusScale: state.base.radiusScale } : null;
+        /* 底座开启：图案取景并入底座圆盘（与预览同一 opts，半径按规范 1 预留），
+         * 保证导出纹理内的底座圆完整，不出现八边形裁切 */
+        const fitOpts = state.base.enabled ? { baseRadiusScale: 1 } : null;
         out = state.effectiveMode === 'stroke'
           ? await NS.strokeSdf.generate(state.parsed, res,
             p => NS.ui.setProgress(0.05 + p * 0.70, 'SDF'), fitOpts)
@@ -138,11 +159,11 @@
         out = NS.baseSdf.blankShape(res); // 仅底座导出：空白图案场（图案层不出现）
       }
 
-      /* 1.5 底座 SDF（闭式生成，与预览同算法同契约） */
+      /* 1.5 底座 SDF（固定规范半径，图层大小由 baseTransform.scale 的 UV 变换实现） */
       let baseOut = null;
       if (state.base.enabled) {
         NS.ui.setStatus('导出：生成底座距离场…');
-        baseOut = await NS.baseSdf.generate(out, res, state.base,
+        baseOut = await NS.baseSdf.generate(out, res, { ...state.base, radiusScale: 1, clampToTexture: true },
           p => NS.ui.setProgress(0.75 + p * 0.10, '底座'));
       }
 
@@ -191,20 +212,46 @@
         }
       }
       exportFilter.uniforms.uPaintTex = exportPaintTexture || PIXI.Texture.WHITE;
-      exportSprite.width = res;
-      exportSprite.height = res;
+      const baseTex = exportBaseTexture || PIXI.Texture.WHITE;
+      exportBaseFilter.uniforms.uBaseSdfTex = baseTex;
+      exportFilter.uniforms.uBaseSdfTex = baseTex;
+
+      [exportSprite, exportBaseSprite].forEach(s => {
+        s.width = res;
+        s.height = res;
+      });
+      /* 图层显隐跟随（所见即所得） */
+      exportSprite.visible = state.patternVisible !== false;
+      exportBaseSprite.visible = !!state.base.enabled && state.baseVisible !== false;
       exportRenderer.resize(res, res);
 
-      const u = exportFilter.uniforms;
-      NS.shader.syncUniforms(u, state, out, { aaPx: 1.3, time: 1.0, base: baseOut });
+      NS.shader.syncUniforms(exportFilter.uniforms, state, out, { aaPx: 1.3, time: 1.0, base: baseOut });
+      NS.shader.syncUniforms(exportBaseFilter.uniforms, state, out, { aaPx: 1.3, time: 1.0, base: baseOut });
+
+      /* 导出相机：覆盖两图层的联合包围盒（图层缩放后不被裁切；normalize 再裁边留白） */
+      const e1 = NS.renderer.extentOf(state.patternTransform, 0.5);
+      let ext = e1;
+      if (baseOut) {
+        const r = Math.max(0.05, baseOut.badgeRadiusPx / baseOut.res);
+        const e2 = NS.renderer.extentOf(state.baseTransform, r);
+        ext = [
+          Math.min(ext[0], e2[0]), Math.min(ext[1], e2[1]),
+          Math.max(ext[2], e2[2]), Math.max(ext[3], e2[3]),
+        ];
+      }
+      const span = Math.max(ext[2] - ext[0], ext[3] - ext[1]) * 1.04;
+      const ccx = (ext[0] + ext[2]) / 2, ccy = (ext[1] + ext[3]) / 2;
+      [exportFilter.uniforms, exportBaseFilter.uniforms].forEach(u => {
+        u.uViewScale = [1 / span, 1 / span];
+        u.uViewOffset = [0.5 - ccx / span, 0.5 - ccy / span];
+        u.uTime = 1.0;
+      });
       /* 填色开关以「本次是否真的上传了纹理」为准，避免占位白纹理被当成填色 */
-      u.uPaintOn = exportPaintTexture ? 1 : 0;
-      u.uViewScale = [1, 1];   /* 导出正视图：SDF 铺满画布，无缩放平移 */
-      u.uViewOffset = [0, 0];
+      exportFilter.uniforms.uPaintOn = exportPaintTexture ? 1 : 0;
 
       /* 3. 渲染到离屏纹理并提取像素（渲染目标按 NPM 直通，输出直通 alpha） */
       const rt = PIXI.RenderTexture.create({ width: res, height: res, resolution: 1 });
-      exportRenderer.render(exportSprite, { renderTexture: rt, clear: true });
+      exportRenderer.render(exportRoot, { renderTexture: rt, clear: true });
       rt.baseTexture.alphaMode = PIXI.ALPHA_MODES.NPM;
       const pixels = exportRenderer.extract.pixels(rt);
       rt.destroy(true);

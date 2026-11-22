@@ -63,18 +63,20 @@
       ambient: { label: '环境光', min: 0, max: 1.5, step: 0.05 },
       fill: { label: '补光强度', min: 0, max: 1.5, step: 0.05 },
     },
-    /* 图案层独立位置 / 缩放（px@2048 基准，纯 UV 变换零 SDF 重算） */
+    /* 图案层独立变换（px@2048 基准，纯 UV 变换零 SDF 重算） */
     shape: {
-      offsetX: { label: '图案位置 X', min: -400, max: 400, step: 1 },
-      offsetY: { label: '图案位置 Y', min: -400, max: 400, step: 1 },
-      scale: { label: '图案缩放', min: 0.5, max: 2, step: 0.05 },
+      offsetX: { label: '图案位置 X', min: -1024, max: 1024, step: 1 },
+      offsetY: { label: '图案位置 Y', min: -1024, max: 1024, step: 1 },
+      scale: { label: '图案缩放', min: 0.2, max: 4, step: 0.05 },
+      rotation: { label: '图案旋转 °', min: -180, max: 180, step: 1 },
     },
-    /* 底座：大小倍率 / 边框宽度（触发底座重建）与独立位置（纯 uniform） */
+    /* 底板层：大小/位置/旋转为图层变换（零重建）；边框宽度为几何参数（重建底座 SDF） */
     base: {
-      radiusScale: { label: '底座大小', min: 0.6, max: 2, step: 0.02 },
+      scale: { label: '底板大小', min: 0.2, max: 4, step: 0.02 },
+      rotation: { label: '底板旋转 °', min: -180, max: 180, step: 1 },
+      offsetX: { label: '底板位置 X', min: -1024, max: 1024, step: 1 },
+      offsetY: { label: '底板位置 Y', min: -1024, max: 1024, step: 1 },
       borderWidth: { label: '边框宽度', min: 0, max: 120, step: 1 },
-      offsetX: { label: '底座位置 X', min: -400, max: 400, step: 1 },
-      offsetY: { label: '底座位置 Y', min: -400, max: 400, step: 1 },
     },
     /* 材质精细参数（覆盖当前预设的四个可调通道） */
     mat: {
@@ -92,8 +94,8 @@
 
   const TEX_KEYMAP = { density: 'texDensity', depth: 'texDepth', blur: 'texBlur', angle: 'texAngle', falloff: 'texFalloff' };
   const LIGHT_KEYMAP = { intensity: 'lightIntensity', ambient: 'ambientLight', fill: 'fillIntensity' };
-  const SHAPE_KEYMAP = { offsetX: 'shapeOffsetX', offsetY: 'shapeOffsetY', scale: 'shapeScale' };
-  const BASE_KEYMAP = { radiusScale: 'baseRadiusScale', borderWidth: 'baseBorderWidth', offsetX: 'baseOffsetX', offsetY: 'baseOffsetY' };
+  const SHAPE_KEYMAP = { offsetX: 'patternOffsetX', offsetY: 'patternOffsetY', scale: 'patternScale', rotation: 'patternRotation' };
+  const BASE_KEYMAP = { scale: 'baseScale', rotation: 'baseRotation', offsetX: 'baseOffsetX', offsetY: 'baseOffsetY', borderWidth: 'baseBorderWidth' };
   const MAT_KEYMAP = { specular: 'matSpecular', metallic: 'matMetallic', roughness: 'matRoughness', shininess: 'matShininess' };
   const LINE_KEYMAP = { boost: 'lineBoost', relief: 'lineRelief' };
 
@@ -296,16 +298,51 @@
   }
 
   function updateBase() {
-    if (!baseSliderEls.radiusScale) return; // 尚未初始化
+    if (!baseSliderEls.scale) return; // 尚未初始化
     $('chk-base').checked = state.base.enabled;
     $('sel-base-shape').value = state.base.shape;
     $('sel-base-material').value = state.base.borderMaterial;
     $('sel-base-debug').value = String(state.baseDebug || 0);
+    setSlider(baseSliderEls.scale, state.baseTransform.scale);
+    setSlider(baseSliderEls.rotation, state.baseTransform.rotation);
+    setSlider(baseSliderEls.offsetX, state.baseTransform.x);
+    setSlider(baseSliderEls.offsetY, state.baseTransform.y);
     setSlider(baseSliderEls.borderWidth, state.base.borderWidth);
-    setSlider(baseSliderEls.offsetX, state.base.offset[0]);
-    setSlider(baseSliderEls.offsetY, state.base.offset[1]);
     updateBaseMat();
     updateBaseFill();
+  }
+
+  /* 图层变换滑块刷新（滚轮缩放 / 拖拽移动后同步 UI） */
+  function updateTransforms() {
+    if (!shapeSliderEls.offsetX) return;
+    setSlider(shapeSliderEls.offsetX, state.patternTransform.x);
+    setSlider(shapeSliderEls.offsetY, state.patternTransform.y);
+    setSlider(shapeSliderEls.scale, state.patternTransform.scale);
+    setSlider(shapeSliderEls.rotation, state.patternTransform.rotation);
+    if (baseSliderEls.scale) {
+      setSlider(baseSliderEls.scale, state.baseTransform.scale);
+      setSlider(baseSliderEls.rotation, state.baseTransform.rotation);
+      setSlider(baseSliderEls.offsetX, state.baseTransform.x);
+      setSlider(baseSliderEls.offsetY, state.baseTransform.y);
+    }
+  }
+
+  /* 图层快捷工具栏：模式单选 + 显隐 + 提示文案 */
+  function updateLayerBar() {
+    const seg = $('layer-mode-seg');
+    if (!seg) return;
+    for (const b of seg.querySelectorAll('button')) {
+      b.classList.toggle('active', b.dataset.mode === state.layerMode);
+    }
+    $('chk-pattern-visible').checked = state.patternVisible !== false;
+    $('chk-base-visible').checked = state.baseVisible !== false;
+    $('chk-unlit').checked = !!state.unlit;
+    const hints = {
+      pattern: '当前编辑图案层：可拾取面域填色，滚轮缩放图案；底板锁定',
+      base: '当前编辑底板层：滚轮缩放底板；图案锁定，填色不可用',
+      group: '整体变换：滚轮同步缩放图案 + 底板；填色仅作用图案面域',
+    };
+    $('layer-hint').textContent = hints[state.layerMode] || hints.pattern;
   }
 
   function setSlider(sl, v) {
@@ -317,26 +354,41 @@
     if (!fillColorInput || !state) return;
     const total = state.region ? state.region.count : 0;
     const noRegion = total <= 0;
-    if (noRegion && state.fill.tool !== 'off') state.fill.tool = 'off';
+    const patternMode = state.layerMode === 'pattern';
+    const disabled = noRegion || !patternMode;
+    if (disabled && state.fill.tool !== 'off') {
+      state.fill.tool = 'off';
+      if (NS.renderer && NS.renderer.setFillMode) NS.renderer.setFillMode(false);
+    }
     $('btn-fill-tool').classList.toggle('primary', state.fill.tool === 'fill');
-    $('btn-erase-tool').classList.toggle('primary', state.fill.tool === 'erase');
-    ['btn-fill-tool', 'btn-erase-tool', 'btn-fill-undo', 'btn-fill-clear'].forEach(id => {
-      $(id).disabled = noRegion;
+    ['btn-fill-tool', 'btn-fill-undo', 'btn-fill-clear'].forEach(id => {
+      $(id).disabled = disabled;
     });
-    const hex = state.fill.color;
-    if (fillColorInput.value.toLowerCase() !== hex.toLowerCase()) fillColorInput.value = hex;
-    if (document.activeElement !== fillColorHexInput) fillColorHexInput.value = hex.toUpperCase();
+
+    /* 「无颜色」= 面域填充透明（替代原「清除颜色」工具） */
+    const noColor = state.fill.color === 'none';
+    $('btn-fill-none').classList.toggle('primary', noColor);
+    fillColorInput.disabled = noColor;
+    fillColorHexInput.disabled = noColor;
+    if (!noColor) {
+      const hex = state.fill.color;
+      if (fillColorInput.value.toLowerCase() !== hex.toLowerCase()) fillColorInput.value = hex;
+      if (document.activeElement !== fillColorHexInput) fillColorHexInput.value = hex.toUpperCase();
+    }
+
     const used = NS.regionFill.fillCount(state.fill.fills);
     $('fill-status').textContent = noRegion
       ? '当前图案没有可填的封闭区域'
-      : `可填区域 ${total} 个 · 已填 ${used} 个`;
-    $('fill-hint').textContent = noRegion
-      ? '图案中没有被线条完全围合的空白区域（或区域过小被忽略）。'
-      : state.fill.tool === 'fill'
-        ? '填色模式：点击封闭区域填入当前颜色；拖拽可平移画布，滚轮缩放。'
-        : state.fill.tool === 'erase'
-          ? '清除模式：点击已填色的区域即可擦除；再次点击按钮退出。'
-          : '点击「填色」进入取色模式；「清除颜色」用于擦掉某一区域的颜色。';
+      : `可填区域 ${total} 个 · 已填 ${used} 个${noColor ? ' · 当前：无颜色' : ''}`;
+    $('fill-hint').textContent = !patternMode
+      ? '填色仅在「图案层」模式下可用（顶部工具栏或快捷键 1 切换）。'
+      : noRegion
+        ? '图案中没有被线条完全围合的空白区域（或区域过小被忽略）。'
+        : state.fill.tool === 'fill'
+          ? (noColor
+            ? '无颜色模式：点击已填面域可清除填充（透出底层），线条材质不受影响。'
+            : '填色模式：点击封闭区域填入当前颜色；拖拽可移动图案层。')
+          : '点击「填色」进入取色模式；选中「无颜色」后点击面域可清除填充。';
   }
 
   /* ---------- 光源圆盘 + 仰角/方位角 ---------- */
@@ -537,6 +589,26 @@
     return s === 'ai-generate' ? 'AI 文生图' : '本地/内置';
   }
 
+  /* 旧快照（shapeOffset/shapeScale、base.radiusScale/offset）→ 新图层变换字段 */
+  function snapPattern(p) {
+    if (p.patternTransform) return p.patternTransform;
+    return {
+      x: p.shapeOffset ? -p.shapeOffset[0] : 0,
+      y: p.shapeOffset ? -p.shapeOffset[1] : 0,
+      scale: p.shapeScale != null ? p.shapeScale : 1,
+      rotation: 0,
+    };
+  }
+  function snapBase(p) {
+    if (p.baseTransform) return p.baseTransform;
+    return {
+      x: p.base && p.base.offset ? -p.base.offset[0] : 0,
+      y: p.base && p.base.offset ? -p.base.offset[1] : 0,
+      scale: p.base && p.base.radiusScale != null ? p.base.radiusScale : 1.2,
+      rotation: 0,
+    };
+  }
+
   function buildSnapshotRows(p, st) {
     const add = (label, snapVal, curVal) => ({ label, snapVal, curVal });
     return [
@@ -546,12 +618,14 @@
       add('金属度', fmtNum(p.mat.metallic), fmtNum(st.mat.metallic)),
       add('粗糙', fmtNum(p.mat.roughness), fmtNum(st.mat.roughness)),
       add('光泽', fmtNum(p.mat.shininess), fmtNum(st.mat.shininess)),
-      add('图案 X', fmtNum(p.shapeOffset[0]), fmtNum(st.shapeOffset[0])),
-      add('图案 Y', fmtNum(p.shapeOffset[1]), fmtNum(st.shapeOffset[1])),
-      add('图案缩放', fmtNum(p.shapeScale), fmtNum(st.shapeScale)),
+      add('图案 X', fmtNum(snapPattern(p).x), fmtNum(st.patternTransform.x)),
+      add('图案 Y', fmtNum(snapPattern(p).y), fmtNum(st.patternTransform.y)),
+      add('图案缩放', fmtNum(snapPattern(p).scale), fmtNum(st.patternTransform.scale)),
+      add('图案旋转', fmtNum(snapPattern(p).rotation), fmtNum(st.patternTransform.rotation)),
       add('启用底座', p.base.enabled ? '开' : '关', st.base.enabled ? '开' : '关'),
       add('底座形状', shapeName(p.base.shape), shapeName(st.base.shape)),
-      add('底座大小', fmtNum(p.base.radiusScale), fmtNum(st.base.radiusScale)),
+      add('底板大小', fmtNum(snapBase(p).scale), fmtNum(st.baseTransform.scale)),
+      add('底板旋转', fmtNum(snapBase(p).rotation), fmtNum(st.baseTransform.rotation)),
       add('边框宽度', fmtNum(p.base.borderWidth), fmtNum(st.base.borderWidth)),
       add('边框材质', matName(p.base.borderMaterial), matName(st.base.borderMaterial)),
       add('倒角宽度', fmtNum(p.layers.chamferWidth), fmtNum(st.layers.chamferWidth)),
@@ -794,20 +868,20 @@
     lightElevInput.addEventListener('change', applyLightAngleFromInputs);
     lightAzimInput.addEventListener('change', applyLightAngleFromInputs);
 
-    // 图案层独立位置 / 缩放
+    // 图案层独立变换（位置 / 缩放 / 旋转）
     const shapeWrap = $('shape-layer-sliders');
     for (const k of Object.keys(SLIDERS.shape)) {
-      const v = k === 'offsetX' ? state.shapeOffset[0]
-        : k === 'offsetY' ? state.shapeOffset[1] : state.shapeScale;
+      const pt = state.patternTransform;
+      const v = k === 'offsetX' ? pt.x : k === 'offsetY' ? pt.y
+        : k === 'rotation' ? pt.rotation : pt.scale;
       shapeSliderEls[k] = makeSlider(shapeWrap, { ...SLIDERS.shape[k], value: v }, SHAPE_KEYMAP[k]);
     }
     $('btn-reset-shape-layer').addEventListener('click', () => {
-      handlers.onParam('shapeOffsetX', 0);
-      handlers.onParam('shapeOffsetY', 0);
-      handlers.onParam('shapeScale', 1);
-      setSlider(shapeSliderEls.offsetX, 0);
-      setSlider(shapeSliderEls.offsetY, 0);
-      setSlider(shapeSliderEls.scale, 1);
+      handlers.onParam('patternOffsetX', 0);
+      handlers.onParam('patternOffsetY', 0);
+      handlers.onParam('patternScale', 1);
+      handlers.onParam('patternRotation', 0);
+      updateTransforms();
     });
     $('btn-clear-svg').addEventListener('click', () => handlers.onClearSvg());
     $('btn-load-sample').addEventListener('click', () => handlers.onLoadSample());
@@ -815,8 +889,9 @@
     // 区域填色
     fillColorInput = $('fill-color');
     fillColorHexInput = $('fill-color-val');
-    fillColorInput.value = state.fill.color.toLowerCase();
-    fillColorHexInput.value = state.fill.color.toUpperCase();
+    const initHex = state.fill.color === 'none' ? '#c0392b' : state.fill.color;
+    fillColorInput.value = initHex.toLowerCase();
+    fillColorHexInput.value = initHex.toUpperCase();
     fillColorInput.addEventListener('input', () => {
       fillColorHexInput.value = fillColorInput.value.toUpperCase();
       handlers.onFillColor(fillColorInput.value);
@@ -847,10 +922,20 @@
       fillSwatchWrap.appendChild(b);
     }
     $('btn-fill-tool').addEventListener('click', () => handlers.onFillTool('fill'));
-    $('btn-erase-tool').addEventListener('click', () => handlers.onFillTool('erase'));
+    $('btn-fill-none').addEventListener('click', () => handlers.onFillColor('none'));
     $('btn-fill-undo').addEventListener('click', () => handlers.onFillUndo());
     $('btn-fill-clear').addEventListener('click', () => handlers.onFillClear());
     updateFill();
+
+    // 图层快捷工具栏：模式单选 + 显隐 + 线稿预览
+    $('layer-mode-seg').addEventListener('click', e => {
+      const b = e.target.closest('button[data-mode]');
+      if (b) handlers.onParam('layerMode', b.dataset.mode);
+    });
+    $('chk-pattern-visible').addEventListener('change', e => handlers.onParam('patternVisible', e.target.checked));
+    $('chk-base-visible').addEventListener('change', e => handlers.onParam('baseVisible', e.target.checked));
+    $('chk-unlit').addEventListener('change', e => handlers.onParam('unlit', e.target.checked));
+    updateLayerBar();
 
     // 底座
     $('chk-base').addEventListener('change', e => handlers.onParam('baseEnabled', e.target.checked));
@@ -877,9 +962,11 @@
 
     const baseWrap = $('base-sliders');
     for (const k of Object.keys(SLIDERS.base)) {
-      const v = k === 'radiusScale' ? state.base.radiusScale
-        : k === 'borderWidth' ? state.base.borderWidth
-        : k === 'offsetX' ? state.base.offset[0] : state.base.offset[1];
+      const bt = state.baseTransform;
+      const v = k === 'scale' ? bt.scale
+        : k === 'rotation' ? bt.rotation
+          : k === 'borderWidth' ? state.base.borderWidth
+            : k === 'offsetX' ? bt.x : bt.y;
       baseSliderEls[k] = makeSlider(baseWrap, { ...SLIDERS.base[k], value: v }, BASE_KEYMAP[k]);
     }
 
@@ -917,8 +1004,8 @@
     $('btn-reset-base-layer').addEventListener('click', () => {
       handlers.onParam('baseOffsetX', 0);
       handlers.onParam('baseOffsetY', 0);
-      setSlider(baseSliderEls.offsetX, 0);
-      setSlider(baseSliderEls.offsetY, 0);
+      handlers.onParam('baseRotation', 0);
+      updateTransforms();
     });
     updateBase();
 
@@ -1003,11 +1090,7 @@
     for (const k of Object.keys(lightSliderEls)) setSlider(lightSliderEls[k], state.light[k]);
     lightColorInput.value = rgbToHex(state.light.color);
     lightColorHexInput.value = rgbToHex(state.light.color).toUpperCase();
-    for (const k of Object.keys(shapeSliderEls)) {
-      const v = k === 'offsetX' ? state.shapeOffset[0]
-        : k === 'offsetY' ? state.shapeOffset[1] : state.shapeScale;
-      setSlider(shapeSliderEls[k], v);
-    }
+    updateTransforms();
     updateBase();
     $('chk-debug').checked = state.debug;
     $('sel-render-mode').value = state.renderMode;
@@ -1016,12 +1099,14 @@
     updateTexVisibility();
     updateFill();
     updateLineArt();
+    updateLayerBar();
   }
 
   NS.ui = {
     init, setState, resetAll, toast, setStatus, setProgress, setExporting, setZoomLabel,
     setFileInfo, setFileInfoCleared, setThumb, updateMat, updateTexVisibility,
     updateBase, updateBaseMat, updateBaseFill, updateFill, updateLineArt,
+    updateTransforms, updateLayerBar,
     renderSnapshots, renderSnapshotDetail, openSnapshotNameModal, appendLog,
   };
 })();

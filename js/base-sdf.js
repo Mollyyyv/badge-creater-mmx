@@ -86,13 +86,17 @@
     const cx = shapeOut.centerUv[0] * N;
     const cy = shapeOut.centerUv[1] * N;
     let Rpx = shapeOut.badgeRadiusPx * cfg.radiusScale;
-    /* 安全网（仅无图案、底座独立渲染的空白图案场）：blankShape 的 badgeRadiusPx
-     * = res×0.4 是固定值，≥~1.17× 时 R 会超出纹理可用半宽被裁成平边——钳制到
-     * 可用半宽（pad 与取景同式），倍率滑杆先有效、到画布边饱和。
-     * 有图案时取景扩框（sdf/stroke-sdf 的 baseAwareViewBox）已保证 R 不越界，
-     * 不在此钳制（保持本模块对任意 shapeOut 的尺寸契约与分辨率无关）。 */
-    if (shapeOut.blank) {
-      const maxRpx = (N - 2 * Math.max(8, Math.round(N * 0.03))) / 2;
+    /* 安全网：底座圆盘必须完整落在纹理域内——渲染端 buv ∉ [0,1] 会硬裁切，
+     * 圆会被切成「圆∩方」八边形：
+     *  - blankShape：badgeRadiusPx = res×0.4 是固定值，倍率 ≥~1.17× 时必然越界；
+     *  - 有图案：取景扩框（sdf/stroke-sdf 的 baseAwareViewBox）已把圆盘并入，
+     *    正常情况下本钳制不生效；调用方传 clampToTexture: true 时再兜一层，
+     *    防止取景漏传 / 未来回归。
+     * 默认不对任意 shapeOut 钳制（保持本模块尺寸契约与分辨率无关，见自测用例）。
+     * 上限按实际圆心到纹理边界的距离（pad 与取景同式）。 */
+    if (shapeOut.blank || cfg.clampToTexture === true) {
+      const pad = Math.max(8, Math.round(N * 0.03));
+      const maxRpx = Math.max(1, Math.min(cx - pad, N - cx - pad, cy - pad, N - cy - pad));
       if (Rpx > maxRpx) Rpx = maxRpx;
     }
     let bwpx = Math.max(0, cfg.borderWidth * N / 2048);

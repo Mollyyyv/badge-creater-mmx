@@ -245,6 +245,21 @@ function decoder(out) {
     assertNear(plain.badgeRadiusPx, 22 * 48 / 44, 0.05, '无底座 opts 时取景不变');
   });
 
+  await test('底座感知取景（radiusScale=1，预览/导出实际值）：斜线内容圆盘不越界', async () => {
+    /* 斜线内容半径 = 24√2 + hw ≈ 34.94 > 可用半宽；baseRadiusScale=1 扩框后
+     * 半径应恰好收到 (N−2pad)/2，底座 SDF 的圆完整落在纹理内 */
+    const p = parse('<svg viewBox="0 0 64 64"><line x1="8" y1="8" x2="56" y2="56" fill="none" stroke="#000" stroke-width="2"/></svg>');
+    const N = 64, pad = Math.max(8, Math.round(N * 0.03)); // 8
+    const plain = await B.strokeSdf.generate(p, N, null);
+    const fit = await B.strokeSdf.generate(p, N, null, { baseRadiusScale: 1 });
+    assert(fit.badgeRadiusPx <= (N - 2 * pad) / 2 + 1e-6,
+      `badgeRadiusPx ${fit.badgeRadiusPx.toFixed(3)} ≤ 可用半宽 24`);
+    assert(fit.badgeRadiusPx < plain.badgeRadiusPx, '斜线内容：取景扩框后半径收缩');
+    const cx = fit.centerUv[0] * N, cy = fit.centerUv[1] * N, R = fit.badgeRadiusPx;
+    assert(cx - R >= pad - 1e-6 && N - cx - R >= pad - 1e-6, 'x 方向距纹理边 ≥ pad');
+    assert(cy - R >= pad - 1e-6 && N - cy - R >= pad - 1e-6, 'y 方向距纹理边 ≥ pad');
+  });
+
   await test('generate 16bit 打包还原（R+G 与 B+A 同场）', async () => {
     const p = parse('<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="20" fill="none" stroke="#000" stroke-width="4"/></svg>');
     const out = await B.strokeSdf.generate(p, 64, null);

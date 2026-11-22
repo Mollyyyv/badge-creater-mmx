@@ -5,7 +5,7 @@
  *       环中心线 = bw/2、深内部/远外部常量钳制、16bit 双通道打包还原、
  *       centerUv 透传、radiusScale 生效、borderWidth=0 无边框、
  *       borderWidth ≥ R 钳制 R×0.9、未知形状回退圆、与 stroke-sdf 输出契约联用、
- *       blankShape 全负场、进度单调终止 1）、形状感知深内部带回归
+ *       blankShape 全负场、clampToTexture 兜底钳制、进度单调终止 1）、形状感知深内部带回归
  *       （三角形/菱形/正方形/五边形边中点月牙区 + 边框环边中点段保留 +
  *        边框 ⊆ 固体约束，旧圆形深带在生产比例下全部失守）。
  * 运行：node test-base-sdf.cjs   （退出码 0 = 全绿）
@@ -349,6 +349,23 @@ function fakeShape(res, cu, cv, r) {
     /* 有图案的 shapeOut 不受钳制（尺寸契约与分辨率无关） */
     const o3 = await B.baseSdf.generate(fakeShape(N, 0.5, 0.5, 102.4), N, { shape: 'circle', radiusScale: 2, borderWidth: 0 }, null);
     assertNear(o3.radiusPx, 204.8, 1e-9, '非 blank 的 shapeOut 不做钳制');
+  });
+
+  await test('clampToTexture：调用方申请时按实际圆心钳制（默认契约不变）', async () => {
+    const N = 256, pad = Math.max(8, Math.round(N * 0.03)); // = 8
+    const maxR = (N - 2 * pad) / 2; // = 120
+    /* 图案底座路径（main/exporter）：显式申请兜底钳制，防止取景漏传 */
+    const o1 = await B.baseSdf.generate(fakeShape(N, 0.5, 0.5, 102.4), N,
+      { shape: 'circle', radiusScale: 2, borderWidth: 0, clampToTexture: true }, null);
+    assertNear(o1.radiusPx, maxR, 1e-9, '居中圆心：2× 钳制到可用半宽 120');
+    /* 偏心圆心：上限按最近边计算（cx = 0.6N → 右侧只剩 0.4N−pad） */
+    const o2 = await B.baseSdf.generate(fakeShape(N, 0.6, 0.5, 102.4), N,
+      { shape: 'circle', radiusScale: 2, borderWidth: 0, clampToTexture: true }, null);
+    assertNear(o2.radiusPx, 0.4 * N - pad, 1e-9, '偏心圆心按最近边钳制');
+    /* 未申请钳制：保持既有尺寸契约 */
+    const o3 = await B.baseSdf.generate(fakeShape(N, 0.5, 0.5, 102.4), N,
+      { shape: 'circle', radiusScale: 2, borderWidth: 0 }, null);
+    assertNear(o3.radiusPx, 204.8, 1e-9, '默认仍不钳制');
   });
 
   /* ---------- 汇总 ---------- */

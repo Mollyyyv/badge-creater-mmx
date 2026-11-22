@@ -59,6 +59,10 @@ void main(void) {
       uMaskRange: 1, uOuterRange: 1, uSdfSize: 1, uEps: 1.25, uAaPx: 1.3,
       uChamferWidth: 0, uChamferHeight: 0, uChamferFalloff: 0.35,
       uReliefHeight: 0, uReliefSoft: 0, uBaseHeight: 0, uDepthScale: 1.2,
+      uPass: 0,
+      uPatternUvOff: [0, 0], uPatternUvScale: 1, uPatternRot: [1, 0],
+      uBaseUvOff: [0, 0], uBaseUvScale: 1, uBaseRot: [1, 0],
+      uBaseClip: 0, uUnlit: 0,
       uBaseColor: [1, 1, 1], uAmbient: 0.2, uDiffuse: 0.5, uSpecular: 0.65,
       uShininess: 42, uMetallic: 0.9, uRoughness: 0.2, uIor: 1.0,
       uHoloOn: 0, uHueSpeed: 0, uHoloStrength: 0, uTime: 0,
@@ -74,12 +78,9 @@ void main(void) {
       uBaseEnabled: 0,
       uBaseMaskRange: 1, uBaseOuterRange: 1,
       uBaseFillColor: [0.5, 0.38, 0.84],
-      uBaseOffsetPx: [0, 0],
       uBmBaseColor: [1, 1, 1], uBmAmbient: 0.2, uBmDiffuse: 0.5, uBmSpecular: 0.65,
       uBmShininess: 42, uBmMetallic: 0.9, uBmRoughness: 0.2, uBmIor: 1.0,
       uBmHoloOn: 0, uBmHueSpeed: 0, uBmHoloStrength: 0,
-      /* 图案层独立位置 / 缩放 */
-      uShapeOffsetPx: [0, 0], uShapeScale: 1,
       /* 区域填色（uPaintTex 纹理在 renderer/exporter 构造时注入占位）：
        * 开关 + 图案层 UV → 填色贴图 UV 的仿射（区域图固定内容取景） */
       uPaintOn: 0, uPaintUvScale: [1, 1], uPaintUvOffset: [0, 0],
@@ -162,13 +163,14 @@ void main(void) {
      * 边框材质与图案材质完全独立，从 PRESETS 注入 uBm* 组 */
     const baseOut = opts.base || null;
     u.uBaseEnabled = (st.base && st.base.enabled && baseOut) ? 1 : 0;
+    /* 图案 Pass 的底板裁切：底板启用且可见时才裁 */
+    u.uBaseClip = (st.base && st.base.enabled && st.baseVisible !== false && baseOut) ? 1 : 0;
     if (baseOut) {
       u.uBaseMaskRange = baseOut.maskRange;
       u.uBaseOuterRange = baseOut.outerRange;
     }
     if (st.base) {
       u.uBaseFillColor = st.base.fillColor;
-      u.uBaseOffsetPx = [st.base.offset[0] * s, st.base.offset[1] * s];
       const BM = NS.materials.PRESETS[st.base.borderMaterial] || NS.materials.PRESETS.gold;
       u.uBmBaseColor = BM.baseColor.map(v => v / 255);
       u.uBmAmbient = BM.ambient;
@@ -182,8 +184,20 @@ void main(void) {
       u.uBmHueSpeed = BM.hueShiftSpeed;
       u.uBmHoloStrength = BM.hologramStrength;
     }
-    u.uShapeOffsetPx = [st.shapeOffset[0] * s, st.shapeOffset[1] * s];
-    u.uShapeScale = st.shapeScale;
+    /* 图层独立变换（位置 px@2048 → 徽章 UV；旋转以 cos/sin 传入，避免每像素三角函数） */
+    const pt = st.patternTransform || { x: 0, y: 0, scale: 1, rotation: 0 };
+    u.uPatternUvOff = [pt.x / 2048, pt.y / 2048];
+    u.uPatternUvScale = pt.scale;
+    const pr = (pt.rotation || 0) * Math.PI / 180;
+    u.uPatternRot = [Math.cos(pr), Math.sin(pr)];
+
+    const bt = st.baseTransform || { x: 0, y: 0, scale: 1.2, rotation: 0 };
+    u.uBaseUvOff = [bt.x / 2048, bt.y / 2048];
+    u.uBaseUvScale = bt.scale;
+    const br = (bt.rotation || 0) * Math.PI / 180;
+    u.uBaseRot = [Math.cos(br), Math.sin(br)];
+
+    u.uUnlit = st.unlit ? 1 : 0;
     u.uBaseDebug = st.baseDebug || 0;
 
     /* 区域填色：填充色贴图已上传（fill.on）才启用；仿射把当前 SDF 取景映射到

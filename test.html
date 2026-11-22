@@ -36,6 +36,7 @@
 (function () {
   'use strict';
   const B = window.Badge;
+  const T = B.baseSdf._test;
   const rows = [];
   const tbl = document.getElementById('tbl');
 
@@ -184,6 +185,30 @@
       const ft = B.sdf._test.fitTransform({ x: 0, y: 0, w: 100, h: 50 }, 200, 100, 0);
       assertNear(ft.scale, 2, 1e-9);
       assertNear(ft.tx, 0, 1e-9); assertNear(ft.ty, 0, 1e-9);
+    });
+    await run('sdf', 'baseAwareViewBox 并入底座圆盘 / R≤0 原样返回', () => {
+      const vb = { x: 10, y: 10, w: 20, h: 20 };
+      const out = B.sdf._test.baseAwareViewBox(vb, 20, 20, 30);
+      assert(out.x <= -10 && out.y <= -10, '左上角扩展');
+      assert(out.x + out.w >= 50 && out.y + out.h >= 50, '右下角扩展');
+      const same = B.sdf._test.baseAwareViewBox(vb, 20, 20, 0);
+      assert(same.x === 10 && same.w === 20, '无半径不改变取景');
+    });
+    await run('sdf', 'baseRadiusScale=1：方形内容底座圆盘完整落在纹理内', async () => {
+      /* 方形内容半径 = 对角半长，无底座取景时必然 > 纹理半宽（回归探针） */
+      const p = B.svgParser.parse('<svg viewBox="0 0 100 100"><rect x="0" y="0" width="100" height="100" fill="#000"/></svg>');
+      const g = B.contours.extract(p.entries, 0.05);
+      const N = 64, pad = Math.max(8, Math.round(N * 0.03)); // 8
+      const limit = (N - 2 * pad) / 2; // 24
+      const plain = await B.sdf.generate(p, g, N, null, null);
+      assert(plain.badgeRadiusPx > limit,
+        `无底座 opts 时半径 ${plain.badgeRadiusPx.toFixed(2)} 应越界（> ${limit}）`);
+      const out = await B.sdf.generate(p, g, N, null, { baseRadiusScale: 1 });
+      assert(out.badgeRadiusPx <= limit + 1e-6,
+        `底座感知取景半径 ${out.badgeRadiusPx.toFixed(3)} ≤ 可用半宽 ${limit}`);
+      const cx = out.centerUv[0] * N, cy = out.centerUv[1] * N, R = out.badgeRadiusPx;
+      assert(cx - R >= pad - 1e-6 && N - cx - R >= pad - 1e-6, 'x 方向距纹理边 ≥ pad');
+      assert(cy - R >= pad - 1e-6 && N - cy - R >= pad - 1e-6, 'y 方向距纹理边 ≥ pad');
     });
 
     // ---------- stroke-sdf ----------

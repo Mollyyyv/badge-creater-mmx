@@ -1,11 +1,12 @@
 /*!
- * renderer.js — 实时预览画布（PixiJS v7 + Pixi Filter）
- * - 透明背景 + CSS 棋盘格观察透明区域
- * - 滚轮缩放（光标锚定）、拖拽平移、双击适配
- * - 抗锯齿宽度按屏幕像素换算（uAaPx），保证各缩放下轮廓清晰
- * - uTime 由 ticker 驱动（全息色相滚动）
- * - Filter 只初始化一次，所有参数通过 uniform 动态更新（uViewScale/uViewOffset 实现缩放平移）
+ * renderer.js — 实时预览画布（PixiJS v7 + Pixi Filter · 双图层 Pass）
+ * - 底板层 / 图案层各自一张 sprite + filter，共用同一份片元着色器（uPass 分流）
+ * - 图层独立位移/缩放/旋转：全部经 UV 变换，零 SDF 重算
+ * - 相机（画布视图）缩放/平移：Space+拖拽、中键拖拽；Ctrl+滚轮缩放相机
+ * - 左键拖拽移动当前图层；填色模式下点击取点
+ * - 透明背景 + CSS 棋盘格观察透明区域；uTime 驱动全息色相滚动
  * - 仅正视图：不做侧向几何、不做 3D 旋转预览
+ * 约束：Filter 只初始化一次，所有参数通过 uniform 动态更新
  */
 (function () {
   'use strict';
@@ -13,9 +14,13 @@
 
   let wrapEl = null;
   let app = null;
-  let sprite = null;
-  let filter = null;
+  let layerRoot = null;
+  let patternSprite = null;
+  let baseSprite = null;
+  let filter = null;       // 图案层
+  let baseFilter = null;   // 底板层
   let sdfInfo = null;
+  let baseSdfInfo = null;
   let sdfTexture = null;
   let baseTexture = null;
   let albedoTexture = null;
@@ -25,16 +30,24 @@
   let aaPx = 1.3;
   let viewPos = { x: 0, y: 0 };
   let onViewChange = null;
-  let onPick = null;       /* 填色取点回调（仅填色模式且判定为点击时触发） */
+  let onPick = null;          /* 填色取点回调（仅填色模式且判定为点击时触发） */
+  let onLayerZoom = null;     /* 滚轮缩放当前图层（f, clientX, clientY） */
+  let onLayerDrag = null;     /* 拖拽移动当前图层（dx, dy CSS 像素） */
+  let extentProvider = null;  /* 返回徽章 UV 的取景包围盒 [x0,y0,x1,y1] */
   let fillMode = false;
-  let press = null;        /* 当前按键起点（用于点击/拖拽判别） */
+  let showPattern = true;
+  let showBase = true;
+  let spaceDown = false;
+  let press = null;
+  let drag = null;            /* { mode: 'camera'|'layer', x, y } */
 
-  const CLICK_SLOP = 4;    /* 像素位移阈值：≤ 视为点击，> 视为拖拽平移 */
+  const CLICK_SLOP = 4;       /* 像素位移阈值：≤ 视为点击，> 视为拖拽 */
   let t0 = 0;
   let initialized = false;
 
-  /* 全部自定义 uniform 预声明，保证 UniformGroup 同步签名稳定 */
+  /* 两套 uniform 预声明，保证 UniformGroup 同步签名稳定 */
   const uniforms = NS.shader.createUniforms();
+  const baseUniforms = NS.shader.createUniforms();
 
   function init(wrap) {
     wrapEl = wrap;
@@ -57,47 +70,78 @@
     wrap.appendChild(app.view);
 
     /* Filter 仅初始化一次（约束：禁止频繁新建 Filter 实例） */
-    uniforms.uSdfTex = PIXI.Texture.WHITE;
-    uniforms.uBaseSdfTex = PIXI.Texture.WHITE;
-    uniforms.uAlbedoTex = PIXI.Texture.WHITE;
-    uniforms.uPaintTex = PIXI.Texture.WHITE;
-    filter = new PIXI.Filter(
-      NS.shader.VERTEX_SRC,
-      NS.shader.stripPrecisionLine(NS.shader.readFragmentSrc()),
-      uniforms
-    );
-    filter.resolution = 0; /* 使用当前渲染目标分辨率（预览 dpr / 导出 1） */
+    uniforms.uPass = 1;      /* 图案层 Pass */
+    baseUniforms.uPass = 0;  /* 底板层 Pass */
+    [uniforms, baseUniforms].forEach(u => {
+      u.uSdfTex = PIXI.Texture.WHITE;
+      u.uBaseSdfTex = PIXI.Texture.WHITE;
+      u.uAlbedoTex = PIXI.Texture.WHITE;
+      u.uPaintTex = PIXI.Texture.WHITE;
+    });
 
-    sprite = new PIXI.Sprite(PIXI.Texture.WHITE);
-    sprite.position.set(0, 0);
-    sprite.filters = [filter];
-    sprite.visible = false; /* 首帧 SDF 就绪前不显示，避免白屏闪烁 */
-    app.stage.addChild(sprite);
+    const frag = NS.shader.stripPrecisionLine(NS.shader.readFragmentSrc());
+    baseFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, baseUniforms);
+    baseFilter.resolution = 0;
+    filter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, uniforms);
+    filter.resolution = 0;
 
-    sizeSprite();
+    baseSprite = new PIXI.Sprite(PIXI.Texture.WHITE);
+    baseSprite.position.set(0, 0);
+    baseSprite.filters = [baseFilter];
+    baseSprite.visible = false;
+
+    patternSprite = new PIXI.Sprite(PIXI.Texture.WHITE);
+    patternSprite.position.set(0, 0);
+    patternSprite.filters = [filter];
+    patternSprite.visible = false;
+
+    layerRoot = new PIXI.Container();
+    layerRoot.addChild(baseSprite);
+    layerRoot.addChild(patternSprite);
+    app.stage.addChild(layerRoot);
+
+    sizeSprites();
     centre();
 
     const view = app.view;
     view.style.cursor = 'grab';
-    let drag = null;
-    const idleCursor = () => (fillMode ? 'crosshair' : 'grab');
+    const idleCursor = () => {
+      if (spaceDown) return 'grab';
+      return fillMode ? 'crosshair' : 'grab';
+    };
+
+    window.addEventListener('keydown', e => {
+      if (e.code === 'Space') { spaceDown = true; if (app) app.view.style.cursor = idleCursor(); }
+    });
+    window.addEventListener('keyup', e => {
+      if (e.code === 'Space') { spaceDown = false; if (app) app.view.style.cursor = idleCursor(); }
+    });
+
     view.addEventListener('wheel', onWheel, { passive: false });
     view.addEventListener('pointerdown', e => {
-      if (e.button !== 0) return; /* 仅左键：填色与平移共用，右键不绑定任何动作 */
-      drag = { x: e.clientX, y: e.clientY };
-      /* 点击 / 拖拽判别：位移未超过阈值才算「点击」，否则按平移处理 ——
-       * 填色模式下既能在画布上取点填色，也能直接拖拽平移 */
-      press = { x: e.clientX, y: e.clientY, moved: false };
+      const camera = e.button === 1 || (e.button === 0 && spaceDown);
+      if (!camera && e.button !== 0) return; /* 右键不绑定任何动作 */
+      drag = { mode: camera ? 'camera' : 'layer', x: e.clientX, y: e.clientY };
+      press = { x0: e.clientX, y0: e.clientY, moved: false };
       try { view.setPointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
       view.style.cursor = 'grabbing';
+      if (e.button === 1) e.preventDefault();
     });
     view.addEventListener('pointermove', e => {
       if (!drag) return;
-      if (press && !press.moved &&
-        Math.hypot(e.clientX - press.x, e.clientY - press.y) > CLICK_SLOP) press.moved = true;
-      viewPos.x += e.clientX - drag.x;
-      viewPos.y += e.clientY - drag.y;
+      const dx = e.clientX - drag.x;
+      const dy = e.clientY - drag.y;
       drag.x = e.clientX; drag.y = e.clientY;
+      if (press && !press.moved &&
+        Math.hypot(e.clientX - press.x0, e.clientY - press.y0) > CLICK_SLOP) {
+        press.moved = true;
+      }
+      if (drag.mode === 'camera' || !onLayerDrag) {
+        viewPos.x += dx;
+        viewPos.y += dy;
+      } else {
+        onLayerDrag(dx, dy);
+      }
     });
     const endDrag = () => {
       drag = null;
@@ -124,27 +168,32 @@
   function onResize() {
     if (!app || !wrapEl) return;
     app.renderer.resize(Math.max(1, wrapEl.clientWidth), Math.max(1, wrapEl.clientHeight));
-    sizeSprite();
+    sizeSprites();
     centre();
     updateAa();
   }
 
-  function sizeSprite() {
-    if (!sprite || !wrapEl) return;
-    sprite.width = Math.max(1, wrapEl.clientWidth);
-    sprite.height = Math.max(1, wrapEl.clientHeight);
+  function sizeSprites() {
+    if (!wrapEl) return;
+    const w = Math.max(1, wrapEl.clientWidth);
+    const h = Math.max(1, wrapEl.clientHeight);
+    if (baseSprite) { baseSprite.width = w; baseSprite.height = h; }
+    if (patternSprite) { patternSprite.width = w; patternSprite.height = h; }
   }
 
   function tick() {
     if (!app || !filter) return;
     const view = computeView();
-    uniforms.uTime = (performance.now() - t0) / 1000;
-    uniforms.uAaPx = aaPx;
-    uniforms.uViewScale = view.scale;
-    uniforms.uViewOffset = view.offset;
+    const t = (performance.now() - t0) / 1000;
+    [uniforms, baseUniforms].forEach(u => {
+      u.uTime = t;
+      u.uAaPx = aaPx;
+      u.uViewScale = view.scale;
+      u.uViewOffset = view.offset;
+    });
   }
 
-  /* 视图变换：SDF 纹理（边长 displaySize）在屏幕上的缩放与居中偏移（CSS 像素 / 屏幕归一化） */
+  /* 相机：徽章 UV（0..1）在屏幕上的缩放与偏移（CSS 像素 / 屏幕归一化） */
   function computeView() {
     const w = wrapEl ? wrapEl.clientWidth : 1;
     const h = wrapEl ? wrapEl.clientHeight : 1;
@@ -155,13 +204,23 @@
     };
   }
 
+  function displaySize() {
+    return sdfInfo ? sdfInfo.res * baseFit * zoom : 1;
+  }
+
+  /* 滚轮：默认缩放当前图层（由 main 按图层模式处理）；Ctrl/⌘ + 滚轮缩放相机 */
   function onWheel(e) {
     e.preventDefault();
-    zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0015));
+    const f = Math.exp(-e.deltaY * 0.0015);
+    if (e.ctrlKey || e.metaKey || !onLayerZoom) {
+      zoomAt(e.clientX, e.clientY, f);
+      return;
+    }
+    onLayerZoom(f, e.clientX, e.clientY);
   }
 
   function viewToLocal(x, y) {
-    const scale = (sdfInfo ? sdfInfo.res * baseFit * zoom : 1);
+    const scale = displaySize();
     return { x: (x - viewPos.x) / scale, y: (y - viewPos.y) / scale };
   }
 
@@ -174,7 +233,7 @@
     zoom = Math.min(24, Math.max(0.15, zoom * f));
     updateAa();
     const after = viewToLocal(cx, cy);
-    const scale = sdfInfo.res * baseFit * zoom;
+    const scale = displaySize();
     viewPos.x += (after.x - before.x) * scale;
     viewPos.y += (after.y - before.y) * scale;
     if (NS.ui) NS.ui.setZoomLabel(zoom);
@@ -182,6 +241,18 @@
 
   function centre() {
     if (wrapEl) viewPos = { x: wrapEl.clientWidth / 2, y: wrapEl.clientHeight / 2 };
+  }
+
+  function applyVisibility() {
+    if (patternSprite) patternSprite.visible = showPattern && !!sdfInfo;
+    if (baseSprite) baseSprite.visible = showBase && !!baseSdfInfo;
+  }
+
+  /* 图层显隐（预览用；导出由 main 决定是否跟随） */
+  function setLayerVisibility(pattern, base) {
+    if (pattern != null) showPattern = !!pattern;
+    if (base != null) showBase = !!base;
+    applyVisibility();
   }
 
   function setSdf(out, baseOut) {
@@ -205,7 +276,7 @@
     }
     filter.uniforms.uAlbedoTex = albedoTexture || PIXI.Texture.WHITE;
     setBaseTexture(baseOut);
-    sprite.visible = true;
+    applyVisibility();
     zoom = 1;
     fit();
   }
@@ -213,9 +284,11 @@
   /* 仅更换底座纹理（底座参数变更 / 仅底座重建）：不重置缩放与取景 */
   function setBaseSdf(baseOut) {
     setBaseTexture(baseOut);
+    applyVisibility();
   }
 
   function setBaseTexture(baseOut) {
+    baseSdfInfo = baseOut || null;
     if (baseTexture) { baseTexture.destroy(true); baseTexture = null; }
     if (baseOut) {
       baseTexture = PIXI.Texture.fromBuffer(baseOut.pixels, baseOut.res, baseOut.res, {
@@ -224,11 +297,12 @@
         alphaMode: PIXI.ALPHA_MODES.NPM,
       });
     }
-    filter.uniforms.uBaseSdfTex = baseTexture || PIXI.Texture.WHITE;
+    const tex = baseTexture || PIXI.Texture.WHITE;
+    if (filter) filter.uniforms.uBaseSdfTex = tex;
+    if (baseFilter) baseFilter.uniforms.uBaseSdfTex = tex;
   }
 
-  /* 区域填色贴图：out = { pixels, res } 或 null（无填色 → 占位白纹理 + uPaintOn=0）。
-   * 每次填色/擦除重建一次（区域填色量级为 1024²，上传成本可忽略） */
+  /* 区域填色贴图：out = { pixels, res } 或 null（无填色 → 占位白纹理 + uPaintOn=0） */
   function setPaint(out) {
     if (paintTexture) { paintTexture.destroy(true); paintTexture = null; }
     if (out && out.pixels) {
@@ -241,9 +315,7 @@
     if (filter) filter.uniforms.uPaintTex = paintTexture || PIXI.Texture.WHITE;
   }
 
-  /* 屏幕坐标 → SDF 纹理 UV（供区域填色取点；与精灵缩放/平移一致）。
-   * viewToLocal 已按 displaySize(res×baseFit×zoom) 归一化，返回的是相对画布中心的
-   * 偏移（−0.5..0.5），加 0.5 即为纹理 UV —— 不可再除以 res。 */
+  /* 屏幕坐标 → 徽章 UV（相机变换后的 0..1 空间；图层变换由 main 继续做逆变换） */
   function screenToSdfUv(clientX, clientY) {
     if (!app || !sdfInfo) return null;
     const rect = app.view.getBoundingClientRect();
@@ -251,7 +323,7 @@
     return [l.x + 0.5, l.y + 0.5];
   }
 
-  /* 填色模式：画布光标改为十字；拖拽平移仍保留（点击 / 拖拽按位移阈值区分） */
+  /* 填色模式：画布光标改为十字；拖拽移动图层仍保留（点击 / 拖拽按位移阈值区分） */
   function setFillMode(on) {
     fillMode = !!on;
     if (!fillMode) press = null;
@@ -260,14 +332,39 @@
 
   /* 清空画布（移除图案且底座关闭时隐藏，避免旧纹理残留） */
   function clearSdf() {
-    sprite.visible = false;
+    sdfInfo = null;
+    baseSdfInfo = null;
+    applyVisibility();
   }
 
+  /* 计算图层变换后的包围盒（徽章 UV）：正向变换 b = R(rot)·((l−0.5)·scale) + 0.5 + off */
+  function extentOf(t, radiusUv) {
+    const rad = (t.rotation || 0) * Math.PI / 180;
+    const c = Math.abs(Math.cos(rad)), s = Math.abs(Math.sin(rad));
+    const offX = t.x / 2048, offY = t.y / 2048;
+    const r = (radiusUv != null ? radiusUv : 0.5) * t.scale;
+    /* 旋转矩形的 AABB 半边长 = |ex·cos| + |ey·sin|（正方内容 ex = ey = r） */
+    const hx = r * c + r * s;
+    const hy = r * s + r * c;
+    return [0.5 + offX - hx, 0.5 + offY - hy, 0.5 + offX + hx, 0.5 + offY + hy];
+  }
+
+  /* 适配视图：取景盒来自 main（图层联合包围盒）；无 provider 时回到 0..1 */
   function fit() {
     if (!sdfInfo || !wrapEl) return;
     zoom = 1;
-    baseFit = Math.min(wrapEl.clientWidth, wrapEl.clientHeight) * 0.86 / sdfInfo.res;
-    centre();
+    const w = Math.max(1, wrapEl.clientWidth);
+    const h = Math.max(1, wrapEl.clientHeight);
+    let rect = extentProvider ? extentProvider() : null;
+    if (!rect || !(rect[2] > rect[0]) || !(rect[3] > rect[1])) rect = [0, 0, 1, 1];
+    const bw = rect[2] - rect[0], bh = rect[3] - rect[1];
+    const display = Math.min(w * 0.86 / bw, h * 0.86 / bh);
+    baseFit = display / sdfInfo.res;
+    const cx = (rect[0] + rect[2]) / 2, cy = (rect[1] + rect[3]) / 2;
+    viewPos = {
+      x: w / 2 - (cx - 0.5) * display,
+      y: h / 2 - (cy - 0.5) * display,
+    };
     updateAa();
     if (NS.ui) NS.ui.setZoomLabel(zoom);
   }
@@ -332,9 +429,9 @@
 
   /* 捕获当前渲染结果作为快照缩略图（透明背景 PNG data URL，最长边 maxSize） */
   function captureThumbnail(maxSize) {
-    if (!app || !sprite || !sprite.visible) return null;
+    if (!app || !layerRoot) return null;
     try {
-      const src = app.renderer.extract.canvas(sprite);
+      const src = app.renderer.extract.canvas(layerRoot);
       const cropped = cropToContent(src);
       const scale = Math.min(1, maxSize / Math.max(cropped.width, cropped.height, 1));
       const tw = Math.max(1, Math.round(cropped.width * scale));
@@ -360,12 +457,19 @@
   NS.renderer = {
     init, setSdf, setBaseSdf, setPaint, clearSdf, fit, zoomBy, updateAa,
     readStats, diagnose, captureThumbnail, screenToSdfUv, setFillMode,
+    setLayerVisibility, extentOf,
     get aaPx() { return aaPx; },
-    get sdfVisible() { return !!(sprite && sprite.visible); },
+    get sdfVisible() { return !!((patternSprite && patternSprite.visible) || (baseSprite && baseSprite.visible)); },
     get uniforms() { return filter ? filter.uniforms : uniforms; },
+    get baseUniforms() { return baseFilter ? baseFilter.uniforms : baseUniforms; },
     get gl() { return app ? app.renderer.gl : null; },
     get zoom() { return zoom; },
+    get pixelSize() { return displaySize(); },
+    get layerRoot() { return layerRoot; },
     set onViewChange(fn) { onViewChange = fn; },
     set onPick(fn) { onPick = fn; },
+    set onLayerZoom(fn) { onLayerZoom = fn; },
+    set onLayerDrag(fn) { onLayerDrag = fn; },
+    set extentProvider(fn) { extentProvider = fn; },
   };
 })();

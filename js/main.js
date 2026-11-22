@@ -35,19 +35,25 @@
       exporting: false,
       /* 底座图层（默认关闭，右侧面板操作）：形状/尺寸/边框材质/底色/独立位置；
        * fillColor 为 0..1（与 light.color 同约定，ui 的 rgbToHex/hexToRgb01 直接复用） */
+      /* 底板层：形状/边框宽度是几何参数（重建 SDF），大小/位置/旋转是图层变换（零重建） */
       base: {
         enabled: false,
         shape: 'circle',
-        radiusScale: 1.2,
         borderWidth: 28,
         borderMaterial: 'gold',
         fillColor: [0.5, 0.38, 0.84],
-        offset: [0, 0],
       },
       baseSdf: null,
-      /* 图案层独立位置 / 缩放（左侧面板操作，px@2048 基准） */
-      shapeOffset: [0, 0],
-      shapeScale: 1,
+      /* 图层独立变换（双 Pass 架构：各自 sprite 的 UV 变换，零 SDF 重算）
+       * x/y 以 px@2048 为基准（正 = 内容向右/下移动），rotation 单位为度 */
+      patternTransform: { x: 0, y: 0, scale: 1, rotation: 0 },
+      baseTransform: { x: 0, y: 0, scale: 1.2, rotation: 0 },
+      /* 图层操作模式：pattern = 图案层，base = 底板层，group = 整体 */
+      layerMode: 'pattern',
+      patternVisible: true,
+      baseVisible: true,
+      /* 线稿预览（关闭光照，只看轮廓/平涂） */
+      unlit: false,
       /* 图层调试视图（底座面板）：0 = 正常合成，1 = 只底色，2 = 只底座边框，3 = 只图案 */
       baseDebug: 0,
       /* 区域填色：region = 换图时构建的封闭区域图（固定 1024² 内容取景，与底座无关）；
@@ -91,12 +97,16 @@
       },
       base: {
         enabled: state.base.enabled, shape: state.base.shape,
-        radiusScale: state.base.radiusScale, borderWidth: state.base.borderWidth,
+        borderWidth: state.base.borderWidth,
         borderMaterial: state.base.borderMaterial,
-        fillColor: [...state.base.fillColor], offset: [...state.base.offset],
+        fillColor: [...state.base.fillColor],
       },
-      shapeOffset: [...state.shapeOffset],
-      shapeScale: state.shapeScale,
+      patternTransform: { ...state.patternTransform },
+      baseTransform: { ...state.baseTransform },
+      layerMode: state.layerMode,
+      patternVisible: state.patternVisible,
+      baseVisible: state.baseVisible,
+      unlit: state.unlit,
       baseDebug: state.baseDebug,
       /* 区域填色：区域 id 与图案强绑定，恢复时用 svgSig 校验是否同一份图案 */
       fill: {
@@ -135,15 +145,37 @@
       state.base = {
         enabled: !!p.base.enabled,
         shape: p.base.shape || 'circle',
-        radiusScale: p.base.radiusScale != null ? p.base.radiusScale : state.base.radiusScale,
         borderWidth: p.base.borderWidth != null ? p.base.borderWidth : state.base.borderWidth,
         borderMaterial: p.base.borderMaterial || 'gold',
         fillColor: p.base.fillColor ? [...p.base.fillColor] : state.base.fillColor,
-        offset: p.base.offset ? [...p.base.offset] : state.base.offset,
       };
     }
-    if (p.shapeOffset) state.shapeOffset = [...p.shapeOffset];
-    if (p.shapeScale != null) state.shapeScale = p.shapeScale;
+    /* 图层变换：新快照直接恢复；旧快照（shapeOffset/shapeScale、base.radiusScale/offset）
+     * 按新语义迁移（位移符号翻转：旧版正值 = 内容左移） */
+    if (p.patternTransform) {
+      state.patternTransform = { ...state.patternTransform, ...p.patternTransform };
+    } else {
+      state.patternTransform = {
+        x: p.shapeOffset ? -p.shapeOffset[0] : 0,
+        y: p.shapeOffset ? -p.shapeOffset[1] : 0,
+        scale: p.shapeScale != null ? p.shapeScale : 1,
+        rotation: 0,
+      };
+    }
+    if (p.baseTransform) {
+      state.baseTransform = { ...state.baseTransform, ...p.baseTransform };
+    } else if (p.base) {
+      state.baseTransform = {
+        x: p.base.offset ? -p.base.offset[0] : 0,
+        y: p.base.offset ? -p.base.offset[1] : 0,
+        scale: p.base.radiusScale != null ? p.base.radiusScale : 1.2,
+        rotation: 0,
+      };
+    }
+    if (p.layerMode) state.layerMode = p.layerMode;
+    if (p.patternVisible != null) state.patternVisible = !!p.patternVisible;
+    if (p.baseVisible != null) state.baseVisible = !!p.baseVisible;
+    if (p.unlit != null) state.unlit = !!p.unlit;
     if (p.baseDebug != null) state.baseDebug = p.baseDebug;
     if (p.lineArt) state.lineArt = { ...state.lineArt, ...p.lineArt };
 
@@ -183,7 +215,111 @@
   /* ================= uniform 同步 ================= */
 
   function sync() {
+    /* 双 Pass：两套 filter 的 uniform 用同一份 state 同步（uPass 在建 Filter 时固定） */
     NS.shader.syncUniforms(NS.renderer.uniforms, state, state.sdf, { base: state.baseSdf });
+    NS.shader.syncUniforms(NS.renderer.baseUniforms, state, state.sdf, { base: state.baseSdf });
+
+    /* 图层显隐 + 图层调试视图：只底色/只边框时隐藏图案，只图案时隐藏底板并取消裁切 */
+    const dbg = state.baseDebug || 0;
+    let pv = state.patternVisible;
+    let bv = state.baseVisible && state.base.enabled;
+    if (dbg === 3) bv = false;
+    else if (dbg === 1 || dbg === 2) pv = false;
+    NS.renderer.setLayerVisibility(pv, bv);
+  }
+
+  /* 徽章 UV → 指定图层内容 UV（与片元 layerUv 同式：平移 → 缩放 → 反向旋转） */
+  function badgeToLayerUv(uv, t) {
+    const rad = (t.rotation || 0) * Math.PI / 180;
+    const c = Math.cos(rad), s = Math.sin(rad);
+    const sc = Math.max(t.scale, 0.02);
+    const px = (uv[0] - 0.5 - t.x / 2048) / sc;
+    const py = (uv[1] - 0.5 - t.y / 2048) / sc;
+    return [px * c + py * s + 0.5, -px * s + py * c + 0.5];
+  }
+
+  /* 图层联合包围盒（徽章 UV）：相机适配视图用 */
+  function layerExtent() {
+    let e = NS.renderer.extentOf(state.patternTransform, 0.5);
+    if (state.base.enabled && state.baseSdf) {
+      const r = Math.max(0.05, state.baseSdf.badgeRadiusPx / state.baseSdf.res);
+      const b = NS.renderer.extentOf(state.baseTransform, r);
+      e = [
+        Math.min(e[0], b[0]), Math.min(e[1], b[1]),
+        Math.max(e[2], b[2]), Math.max(e[3], b[3]),
+      ];
+    }
+    return e;
+  }
+
+  /* ================= 图层交互 ================= */
+
+  /* 当前模式下的可操作图层 */
+  function layerTargets() {
+    if (state.layerMode === 'group') return [state.patternTransform, state.baseTransform];
+    if (state.layerMode === 'base') return [state.baseTransform];
+    return [state.patternTransform];
+  }
+
+  /* 滚轮缩放当前图层：以鼠标所在徽章 UV 为锚点，只改图层 scale（零 SDF 重算） */
+  function zoomLayersAt(f, clientX, clientY) {
+    const uv = NS.renderer.screenToSdfUv(clientX, clientY);
+    if (!uv) return;
+    const ax = (uv[0] - 0.5) * 2048;
+    const ay = (uv[1] - 0.5) * 2048;
+    for (const t of layerTargets()) {
+      const s1 = Math.min(4, Math.max(0.2, t.scale * f));
+      if (s1 === t.scale) continue;
+      const k = s1 / t.scale;
+      /* 锚点保持不动：off' = a − k·(a − off) */
+      t.x = Math.max(-2048, Math.min(2048, ax - k * (ax - t.x)));
+      t.y = Math.max(-2048, Math.min(2048, ay - k * (ay - t.y)));
+      t.scale = s1;
+    }
+    sync();
+    NS.ui.updateTransforms();
+  }
+
+  /* 拖拽移动当前图层（dx/dy 为 CSS 像素 → 徽章 UV） */
+  function dragLayers(dx, dy) {
+    const d = NS.renderer.pixelSize || 1;
+    const dux = dx / d;
+    const duy = dy / d;
+    for (const t of layerTargets()) {
+      t.x = Math.max(-2048, Math.min(2048, t.x + dux * 2048));
+      t.y = Math.max(-2048, Math.min(2048, t.y + duy * 2048));
+    }
+    sync();
+    NS.ui.updateTransforms();
+  }
+
+  /* 快捷键：V 选择 / K 填色 / 1·2·3 图层模式 / Esc 取消 / L 线稿预览 */
+  function initShortcuts() {
+    window.addEventListener('keydown', e => {
+      const t = e.target;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const k = String(e.key || '').toLowerCase();
+      if (k === 'v') {
+        state.fill.tool = 'off';
+        NS.renderer.setFillMode(false);
+        NS.ui.updateFill();
+      } else if (k === 'k') {
+        handlers.onFillTool('fill');
+      } else if (k === '1') {
+        applyParam('layerMode', 'pattern');
+      } else if (k === '2') {
+        applyParam('layerMode', 'base');
+      } else if (k === '3') {
+        applyParam('layerMode', 'group');
+      } else if (k === 'escape') {
+        state.fill.tool = 'off';
+        NS.renderer.setFillMode(false);
+        NS.ui.updateFill();
+      } else if (k === 'l') {
+        applyParam('unlit', !state.unlit);
+      }
+    });
   }
 
   /* ================= 区域填色 ================= */
@@ -199,15 +335,9 @@
     return (h >>> 0).toString(16);
   }
 
-  /* SDF UV → 图案层采样坐标（与片元 shapeUv 同式），供取点命中 */
+  /* SDF（徽章）UV → 图案层采样坐标，供取点命中 */
   function sdfToShapeUv(uv) {
-    const res = state.sdf ? state.sdf.res : 2048;
-    const scale = Math.max(state.shapeScale || 1, 0.05);
-    const k = res / 2048;
-    return [
-      (uv[0] - 0.5) / scale + 0.5 + (state.shapeOffset[0] * k) / res,
-      (uv[1] - 0.5) / scale + 0.5 + (state.shapeOffset[1] * k) / res,
-    ];
+    return badgeToLayerUv(uv, state.patternTransform);
   }
 
   /* 区域 id → 填色贴图重绘并上传（零 SDF 重算） */
@@ -225,7 +355,8 @@
   const LIGHT_KEYMAP = { lightIntensity: 'intensity', ambientLight: 'ambient', fillIntensity: 'fill' };
   /* 底座几何参数：变更需重算底座 SDF。形状 / 边框宽度不改变取景盒
    * （底座足迹 = 半径 R 的圆盘，形状无关；边框环完全在 R 内）→ 图案 SDF 复用
-   * （skipShape 快路径）。半径倍率改变取景盒（底座并入取景），单独全量重建。 */
+   * （skipShape 快路径）。底板大小是图层 UV 变换（纹理域裁切与渲染倍率无关），
+   * 同样复用图案 SDF；仅底座开关（取景盒是否需为圆盘留空间）触发全量重建。 */
   const BASE_GEOM_KEYMAP = { baseShape: 'shape', baseBorderWidth: 'borderWidth' };
 
   function applyParam(key, value) {
@@ -262,28 +393,19 @@
       case 'lightColor':
         state.light.color = value;
         break;
-      /* ---- 底座图层 ---- */
+      /* ---- 底座图层：形状/边框宽度是几何参数（重建底座 SDF），其余是图层变换 ---- */
       case 'baseEnabled':
         state.base.enabled = !!value;
         NS.ui.updateBase();
-        /* 取景随开关变化（开 = 并入底座圆盘扩框；关 = 恢复内容取景）→ 全量重建 */
+        /* 取景盒依赖底座是否启用（底座圆盘并入取景）→ 必须全量重建图案 SDF，
+         * skipShape 会复用旧取景；开关后重新适配视图 */
+        fitOnNextBuild = true;
         scheduleRebuild();
         break;
       case 'baseShape':
         state.base.shape = value;
-        /* 形状切换走底座几何生成分支（文档步骤 1.1：打印分支信息便于定位） */
-        console.info(`[底座] 形状切换 → ${NS.baseSdf.SHAPES[value] ? NS.baseSdf.SHAPES[value].label : value}` +
-          `（n=${NS.baseSdf.SHAPES[value] ? NS.baseSdf.SHAPES[value].n : '?'}，` +
-          `badgeRadiusPx=${state.baseSdf ? state.baseSdf.badgeRadiusPx : '未生成'}，` +
-          `radiusScale=${state.base.radiusScale}，borderWidth=${state.base.borderWidth}px@2048）`);
         NS.ui.updateBase();
         if (state.base.enabled) scheduleRebuild({ skipShape: true });
-        break;
-      case 'baseRadiusScale':
-        state.base.radiusScale = value;
-        NS.ui.updateBase();
-        /* 取景盒随倍率变化 → 图案 SDF 必须全量重建（skipShape 快路径失效） */
-        if (state.base.enabled) scheduleRebuild();
         break;
       case 'baseBorderWidth':
         state.base[BASE_GEOM_KEYMAP[key]] = value;
@@ -298,21 +420,52 @@
         state.base.fillColor = value;
         NS.ui.updateBaseFill();
         break;
+      /* ---- 图层变换（纯 uniform，零 SDF 重算） ---- */
       case 'baseOffsetX':
-        state.base.offset[0] = value;
+        state.baseTransform.x = value;
         break;
       case 'baseOffsetY':
-        state.base.offset[1] = value;
+        state.baseTransform.y = value;
         break;
-      /* ---- 图案层独立位置 / 缩放（纯 uniform，零 SDF 重算） ---- */
-      case 'shapeOffsetX':
-        state.shapeOffset[0] = value;
+      case 'baseScale':
+        state.baseTransform.scale = value;
         break;
-      case 'shapeOffsetY':
-        state.shapeOffset[1] = value;
+      case 'baseRotation':
+        state.baseTransform.rotation = value;
         break;
-      case 'shapeScale':
-        state.shapeScale = value;
+      case 'patternOffsetX':
+        state.patternTransform.x = value;
+        break;
+      case 'patternOffsetY':
+        state.patternTransform.y = value;
+        break;
+      case 'patternScale':
+        state.patternTransform.scale = value;
+        break;
+      case 'patternRotation':
+        state.patternTransform.rotation = value;
+        break;
+      case 'layerMode':
+        state.layerMode = value;
+        /* 填色工具仅在图案层模式可用 */
+        if (value !== 'pattern' && state.fill.tool !== 'off') {
+          state.fill.tool = 'off';
+          NS.renderer.setFillMode(false);
+        }
+        NS.ui.updateLayerBar();
+        NS.ui.updateFill();
+        break;
+      case 'patternVisible':
+        state.patternVisible = !!value;
+        NS.ui.updateLayerBar();
+        break;
+      case 'baseVisible':
+        state.baseVisible = !!value;
+        NS.ui.updateLayerBar();
+        break;
+      case 'unlit':
+        state.unlit = !!value;
+        NS.ui.updateLayerBar();
         break;
       case 'baseDebug':
         state.baseDebug = value; /* 纯 uniform：图层调试视图即时切换 */
@@ -450,6 +603,7 @@
   }
 
   let sdfJob = 0; // 竞态令牌：仅最后一次构建生效
+  let fitOnNextBuild = false; // 底板开关后重新适配相机
 
   let rebuildTimer = 0;
   /* 防抖重建（300ms，文档 3.2.2 / 4.5.3）：skipShape 请求只重算底座 SDF（图案复用）。
@@ -495,7 +649,7 @@
   function baseDesc() {
     if (!state.baseSdf) return '';
     const label = NS.baseSdf.SHAPES[state.base.shape].label;
-    return ` · 底座${label} ${state.base.radiusScale}× 边框${state.base.borderWidth}px`;
+    return ` · 底座${label} ${state.baseTransform.scale}× 边框${state.base.borderWidth}px`;
   }
 
   async function rebuildSdf(opts = {}) {
@@ -515,8 +669,11 @@
     }
 
     const strokeMode = state.effectiveMode === 'stroke';
-    /* 底座开启：图案取景并入底座圆盘（预览重建 / 导出两处必须同一 opts，外观一致） */
-    const fitOpts = baseOn ? { baseRadiusScale: state.base.radiusScale } : null;
+    /* 底座开启：图案取景并入底座圆盘（半径按规范 1 预留）。底座 SDF 固定按
+     * radiusScale = 1 生成，图层大小由 baseTransform.scale 的 UV 缩放实现；
+     * 纹理域裁切发生在采样空间，与渲染倍率无关，故只需按 1 预留 →
+     * 拖动底板大小滑杆 / 滚轮缩放底板时图案 SDF 无需重算 */
+    const fitOpts = baseOn ? { baseRadiusScale: 1 } : null;
     try {
       /* 图案 SDF：skipShape 快路径直接复用现有输出（底座形状/边框宽度调整时图案零重算） */
       let out = opts.skipShape ? state.sdf : null;
@@ -537,7 +694,9 @@
       let baseOut = null;
       if (baseOn) {
         NS.ui.setStatus(`生成底座${NS.baseSdf.SHAPES[state.base.shape].label}距离场…`);
-        baseOut = await NS.baseSdf.generate(out, res, state.base,
+        /* 底座 SDF 固定按规范半径生成（radiusScale = 1），图层大小由 baseTransform.scale
+         * 经 UV 变换实现 → 拖动大小滑杆 / 滚轮缩放底板零重建 */
+        baseOut = await NS.baseSdf.generate(out, res, { ...state.base, radiusScale: 1, clampToTexture: true },
           p => { if (token === sdfJob && (p * 10 | 0) % 3 === 0) NS.ui.setStatus(`生成底座距离场… ${Math.round(p * 100)}%`); });
         if (token !== sdfJob) return;
       }
@@ -546,6 +705,10 @@
       /* 仅底座重建：不重置缩放与取景；但首帧（如首次装载失败后直接启用底座）仍需完整 setSdf 显示画布 */
       if (opts.skipShape && NS.renderer.sdfVisible) NS.renderer.setBaseSdf(baseOut);
       else NS.renderer.setSdf(out, baseOut);
+      if (fitOnNextBuild) {
+        fitOnNextBuild = false;
+        NS.renderer.fit();
+      }
       sync();
       NS.ui.setStatus(`距离场 ${res}² · ${geomDesc()}${baseDesc()}`);
       verifyRenderOutput(token);
@@ -607,7 +770,8 @@
       /* 底座与图案层位置是用户设计选择（非材质参数），重置时保留（计划 D8）；
        * 区域填色同属设计选择，一并保留（区域图与图案绑定，不重建） */
       const base = state.base, baseSdf = state.baseSdf;
-      const shapeOffset = state.shapeOffset, shapeScale = state.shapeScale;
+      const patternTransform = state.patternTransform, baseTransform = state.baseTransform;
+      const layerMode = state.layerMode, patternVisible = state.patternVisible, baseVisible = state.baseVisible;
       const region = state.region, fill = state.fill, sig = state.svgSig;
       state = defaultState();
       NS.ui.setState(state);
@@ -619,8 +783,11 @@
       state.effectiveMode = effectiveMode;
       state.base = base;
       state.baseSdf = baseSdf;
-      state.shapeOffset = shapeOffset;
-      state.shapeScale = shapeScale;
+      state.patternTransform = patternTransform;
+      state.baseTransform = baseTransform;
+      state.layerMode = layerMode;
+      state.patternVisible = patternVisible;
+      state.baseVisible = baseVisible;
       state.region = region;
       state.fill = fill;
       state.svgSig = sig;
@@ -658,8 +825,12 @@
 
     /* ---- 区域填色 ---- */
 
-    /* 工具切换：fill / erase；再次点击同一工具 = 退出填色（恢复画布平移光标） */
+    /* 填色工具开关；再次点击 = 退出。仅在「图案层」模式下可用 */
     onFillTool(tool) {
+      if (state.layerMode !== 'pattern') {
+        NS.ui.toast('填色仅在「图案层」模式下可用（快捷键 1 切换）', 'warn');
+        return;
+      }
       if (!state.region) {
         NS.ui.toast('当前图案没有可填的封闭区域', 'warn');
         return;
@@ -674,9 +845,11 @@
       NS.ui.updateFill();
     },
 
-    /* 画布取点：SDF UV → 图案层 UV → 区域图 UV → 区域 id */
+    /* 画布取点：SDF UV → 图案层 UV → 区域图 UV → 区域 id。
+     * 「无颜色」= 该面域填充置空（不写入 Albedo、透出底层），线条材质不受影响 */
     onFillPick(p) {
-      if (state.fill.tool === 'off' || !state.region || !state.sdf) return;
+      if (state.fill.tool === 'off' || state.layerMode !== 'pattern' ||
+        !state.region || !state.sdf) return;
       const uv = NS.renderer.screenToSdfUv(p.clientX, p.clientY);
       if (!uv) return;
       const suv = sdfToShapeUv(uv);
@@ -691,8 +864,8 @@
         return;
       }
       const prev = state.fill.fills[id] || null;
-      if (state.fill.tool === 'erase') {
-        if (!prev) { NS.ui.toast('该区域尚未填色', 'warn'); return; }
+      if (state.fill.color === 'none') {
+        if (!prev) { NS.ui.toast('该区域已是无颜色', 'warn'); return; }
         delete state.fill.fills[id];
       } else {
         if (prev === state.fill.color) return;
@@ -852,6 +1025,11 @@
     };
     // 填色取点（仅在填色模式且判定为点击时由 renderer 回调）
     NS.renderer.onPick = handlers.onFillPick;
+    // 图层交互：滚轮缩放当前图层 / 左键拖拽移动当前图层 / 相机适配取景
+    NS.renderer.onLayerZoom = zoomLayersAt;
+    NS.renderer.onLayerDrag = dragLayers;
+    NS.renderer.extentProvider = layerExtent;
+    initShortcuts();
     NS.ui.resetAll();
     loadSvg(NS.sampleSvg, '内置示例.svg');
   }
