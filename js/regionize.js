@@ -349,7 +349,7 @@
     return rg.ids[y * res + x];
   }
 
-  // id 贴图：R+G = id（16bit），B = 材质槽（0..6），A = id ? 255 : 0
+  // id 贴图：R+G = id（16bit），B = 材质槽（0..6），A = (id && visible) ? 255 : 0
   function idPixels(rg) {
     const n = rg.res * rg.res;
     const px = new Uint8Array(n * 4);
@@ -360,7 +360,7 @@
       px[o] = id & 255;
       px[o + 1] = (id >> 8) & 255;
       px[o + 2] = r ? r.material : 0;
-      px[o + 3] = id ? 255 : 0;
+      px[o + 3] = (id && r && r.visible) ? 255 : 0;
     }
     return { pixels: px, res: rg.res };
   }

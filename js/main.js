@@ -204,6 +204,7 @@
         }
       }
       state.regionHistory = [];
+      applyRegionTextures();
     }
 
     /* 渲染模式可能改变几何提取路径，需重建 geom（失败则回退） */
@@ -375,6 +376,21 @@
       rg ? NS.regionize.idPixels(rg) : null,
       rg ? NS.regionize.colorOverridePixels(rg) : null
     );
+  }
+
+  /* 区域编辑派发器：统一写字段 + 记撤销 + 触发热点重烘焙（P1 区域级编辑）。
+   * material 槽约定 0=inherit、1..6=PRESETS；colorOverride 接受 '#rrggbb' 或 null。
+   * locked 区域不记撤销；colorOverride/material/visible 需要重烘焙贴图，
+   * heightOffset 经 uRegionHeight uniform 同步（sync()），name/locked/z 不触渲染。 */
+  function applyRegionOp(regionId, field, value) {
+    const rg = state.regionGraph; if (!rg) return;
+    const r = rg.regions[regionId - 1]; if (!r) return;
+    const prev = r[field];
+    if (prev === value) return;
+    if (!r.locked) state.regionHistory.push({ regionId, field, prev, next: value });
+    r[field] = value;
+    if (field === 'colorOverride' || field === 'material' || field === 'visible') applyRegionTextures();
+    sync();
   }
 
   /* ================= 参数路由 ================= */
@@ -632,6 +648,7 @@
       applyRegionTextures();
     } catch (err) {
       console.warn('[区域编辑] 区域识别失败：', err);
+      applyRegionTextures(); // 清掉上一 SVG 的残留区域纹理（配合 uRegionOn 门控双保险）
     }
     NS.renderer.setFillMode(false);
     NS.renderer.setPaint(null);
@@ -940,6 +957,15 @@
       applyPaint();
       NS.ui.toast('已清空全部填色', 'ok');
     },
+
+    /* ---- 区域编辑（P1 区域级编辑）：本任务只暴露派发入口，T7 再接 UI ---- */
+    onRegionColor(regionId, hex) { applyRegionOp(regionId, 'colorOverride', hex); },
+    onRegionMaterial(regionId, slot) { applyRegionOp(regionId, 'material', slot); },
+    onRegionHeight(regionId, v) { applyRegionOp(regionId, 'heightOffset', v); },
+    onRegionVisible(regionId, v) { applyRegionOp(regionId, 'visible', !!v); },
+    onRegionName(regionId, name) { applyRegionOp(regionId, 'name', name); },
+    onRegionLocked(regionId, v) { applyRegionOp(regionId, 'locked', !!v); },
+    onRegionZ(regionId, delta) { const r = state.regionGraph && state.regionGraph.regions[regionId - 1]; if (r) applyRegionOp(regionId, 'z', r.z + delta); },
 
     /* ---- 快照 ---- */
     onSaveSnapshot() {

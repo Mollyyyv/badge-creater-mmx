@@ -89,6 +89,7 @@ void main(void) {
        * gl.uniform4fv/uniform1fv，只接受扁平序列——嵌套 JS 数组会被 ToNumber 转 NaN，
        * 故这里一律用扁平 Float32Array。uMatLut* = 8×vec4（槽 0 inherit 占位 +
        * 1..6 六种材质预设 + 7 备用）；uRegionHeight = 128×float（按区域 id 索引）。 */
+      uRegionOn: 0,
       uRegionUvScale: [1, 1], uRegionUvOffset: [0, 0],
       uSelectedId: 0, uHoverId: 0,
       uMatLutBase: new Float32Array(8 * 4),
@@ -225,6 +226,8 @@ void main(void) {
      * id 图与颜色覆盖图固定 1024² 内容取景，仿射把图案层内容 UV 映射到区域图 UV。
      * 材质 LUT 值全部来自 NS.materials.PRESETS（不硬编码新数值）；
      * 槽 0 = inherit（片元 slot<0.5 走 matShape 全局路径，不读 LUT），1..6 = 六种预设。 */
+    /* R11 门控：regionGraph 为空时关闭所有区域读取，防止 WHITE 占位纹理被解出 slot=255 越界 */
+    u.uRegionOn = st.regionGraph ? 1 : 0;
     if (st.regionGraph && sdf.fit && NS.regionFill) {
       const tr = NS.regionFill.uvTransform(sdf, st.regionGraph);
       u.uRegionUvScale = tr.scale;

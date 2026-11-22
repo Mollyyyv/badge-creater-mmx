@@ -215,8 +215,8 @@ function fillBlock(index, coverage, w, x0, y0, x1, y1, c) {
       res: 2,
       ids: new Int32Array([1, 0, 300, 2]),
       regions: [
-        { id: 1, material: 0 },
-        { id: 2, material: 5 },
+        { id: 1, material: 0, visible: true },
+        { id: 2, material: 5, visible: true },
       ],
     };
     const out = T.idPixels(rg);
@@ -229,9 +229,23 @@ function fillBlock(index, coverage, w, x0, y0, x1, y1, c) {
     // (0,1) id=300（16bit 拆分）
     assert(out.pixels[8] === (300 & 255) && out.pixels[9] === (300 >> 8), 'id=300 → R=低字节,G=高字节');
     assert(out.pixels[8] === 44 && out.pixels[9] === 1, '300 = 44 + 1×256');
-    assert(out.pixels[10] === 0 && out.pixels[11] === 255, '无对应 region → 材质 0 + A=255');
+    assert(out.pixels[10] === 0 && out.pixels[11] === 0, '无对应 region → 材质 0 + A=0（无区域视为不可见）');
     // (1,1) id=2, material=5
     assert(out.pixels[12] === 2 && out.pixels[14] === 5 && out.pixels[15] === 255, 'id=2, material=5, A=255');
+  });
+
+  await test('idPixels 可见性：visible=false → A=0，材质槽仍保留', () => {
+    const rg = {
+      res: 2,
+      ids: new Int32Array([1, 2, 0, 0]),
+      regions: [
+        { id: 1, material: 3, visible: false },
+        { id: 2, material: 5, visible: true },
+      ],
+    };
+    const out = T.idPixels(rg);
+    assert(out.pixels[2] === 3 && out.pixels[3] === 0, 'id1 visible=false → 材质 3 + A=0');
+    assert(out.pixels[6] === 5 && out.pixels[7] === 255, 'id2 visible=true → 材质 5 + A=255');
   });
 
   await test('colorOverridePixels：仅 colorOverride 处 A=255 且颜色正确', () => {

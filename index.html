@@ -51,6 +51,8 @@ uniform vec2 uRegionUvScale;
 uniform vec2 uRegionUvOffset;
 uniform float uSelectedId;
 uniform float uHoverId;
+/* R11 区域读取总门控：regionGraph 为空（占位白纹理）时为 0，片元跳过全部区域读取 */
+uniform float uRegionOn;
 
 /* 视图变换：屏幕坐标映射回 SDF 纹理坐标（缩放/平移） */
 uniform vec2 uViewScale;
@@ -224,8 +226,10 @@ float heightAt(vec2 puv) {
   hAbove += uChamferHeight * smoothstep(0.0, pk, uu) * (1.0 - smoothstep(pk, 1.0, uu));
   hAbove += texHeight(puv, m);
   hAbove = min(hAbove, uSlopeCap * m);
-  float rid = regionIdAt(puv);
-  hAbove += uRegionHeight[int(clamp(rid, 0.0, 127.0))];
+  if (uRegionOn > 0.5) {
+    float rid = regionIdAt(puv);
+    hAbove += uRegionHeight[int(clamp(rid, 0.0, 127.0))];
+  }
   return h + hAbove;
 }
 
@@ -452,6 +456,13 @@ void main() {
   float alpha = max(aInk, paintA);
   if (alpha <= 0.0) { gl_FragColor = vec4(0.0); return; }
 
+  /* 区域 id（图案层内容 UV → 区域图 UV）：材质选择、可见性与选中描边复用同一采样结果。
+   * uRegionOn = 0（regionGraph 为空）时强制 0，避免读 WHITE 占位纹理解出越界槽位 */
+  float rid = (uRegionOn > 0.5) ? regionIdAt(puv) : 0.0;
+  /* R12 可见性：id 掩码 A<0.5 表示该区域 visible=false，直接丢弃（透出下方底板） */
+  float idA = texture2D(uIdTex, puv * uRegionUvScale + uRegionUvOffset).a;
+  if (uRegionOn > 0.5 && rid > 0.5 && idA < 0.5) { gl_FragColor = vec4(0.0); return; }
+
   vec2 ex = vec2(uEps / uSdfSize, 0.0);
   vec2 ey = vec2(0.0, uEps / uSdfSize);
   vec3 N = normalize(vec3(
@@ -459,18 +470,15 @@ void main() {
     -(heightAt(puv + ey) - heightAt(puv - ey)),
     uEps * 2.0 / uDepthScale));
 
-  /* 区域 id（图案层内容 UV → 区域图 UV）：材质选择与选中描边复用同一采样结果 */
-  float rid = regionIdAt(puv);
-
   vec3 col;
   if (uUnlit > 0.5) {
     /* 线稿预览：关闭光照，直接输出导入原色 / 填色平涂（无 albedo 时用中性深灰） */
     col = mix(uAlbedoOn > 0.5 ? albedo.rgb : vec3(0.12), paint.rgb, paintCov);
   } else {
-    float slot = floor(texture2D(uIdTex, puv * uRegionUvScale + uRegionUvOffset).b * 255.0 + 0.5);
+    float slot = (uRegionOn > 0.5) ? floor(texture2D(uIdTex, puv * uRegionUvScale + uRegionUvOffset).b * 255.0 + 0.5) : 0.0;
     Mat mt = matRegion(slot);
     vec4 rc = texture2D(uRegionColorTex, puv * uRegionUvScale + uRegionUvOffset);
-    if (rc.a > 0.5) {
+    if (uRegionOn > 0.5 && rc.a > 0.5) {
       mt.baseColor = rc.rgb;
     } else if (slot < 0.5 && uAlbedoOn > 0.5) {
       vec3 c = albedo.rgb;
@@ -484,7 +492,7 @@ void main() {
   /* 选中/悬浮区域描边（仅对真实区域 id>0 生效，避免无选中时误给 id=0 的背景/抗锯齿边加描边） */
   float sel = (uSelectedId > 0.5 && rid == uSelectedId) ? 1.0 : 0.0;
   float hov = (uHoverId > 0.5 && rid == uHoverId) ? 1.0 : 0.0;
-  if (sel > 0.5 || hov > 0.5) {
+  if (uRegionOn > 0.5 && (sel > 0.5 || hov > 0.5)) {
     vec2 e0 = vec2(1.0) / 1024.0;
     float nSum = regionIdAt(puv + vec2(e0.x, 0.0)) + regionIdAt(puv - vec2(e0.x, 0.0))
                + regionIdAt(puv + vec2(0.0, e0.y)) + regionIdAt(puv - vec2(0.0, e0.y));
