@@ -413,6 +413,7 @@
       state.selection.ids = new Set(id ? [id] : []);
     }
     sync();
+    if (NS.ui.updateRegionInspector) NS.ui.updateRegionInspector();
   }
 
   /* ================= 参数路由 ================= */

@@ -26,6 +26,11 @@
   let lightColorHexInput = null;
   let fillColorInput = null;
   let fillColorHexInput = null;
+  let regionColorInput = null;
+  let regionColorHexInput = null;
+  let regionBatchColorInput = null;
+  let regionBatchColorHexInput = null;
+  let regionHeightSlider = null;
   let lightElevInput = null;
   let lightAzimInput = null;
   let selectedSnapshotId = null;
@@ -90,6 +95,10 @@
       boost: { label: '增强强度', min: 0, max: 1, step: 0.05 },
       relief: { label: '线条立体感', min: 0, max: 1, step: 0.05 },
     },
+    /* 区域检查器：区域高度偏移（px@2048 基准，R9） */
+    region: {
+      height: { label: '区域高度 px', min: 0, max: 40, step: 0.5 },
+    },
   };
 
   const TEX_KEYMAP = { density: 'texDensity', depth: 'texDepth', blur: 'texBlur', angle: 'texAngle', falloff: 'texFalloff' };
@@ -135,7 +144,7 @@
 
   /* ---------- 滑块 + 数值输入双向联动 ---------- */
 
-  function makeSlider(parent, cfg, paramKey) {
+  function makeSlider(parent, cfg, paramKey, onChange) {
     const row = el('div', 'slider-ctrl');
     const lbl = el('span', 'lbl');
     lbl.textContent = cfg.label;
@@ -154,12 +163,13 @@
       return Math.round(c * inv) / inv;
     };
     let lastValid = snap(cfg.value);
+    const emit = onChange || (v => handlers.onParam(paramKey, v));
 
     slider.addEventListener('input', () => {
       const v = snap(+slider.value);
       num.value = fmtVal(v, cfg.step);
       lastValid = v;
-      handlers.onParam(paramKey, v);
+      emit(v);
     });
 
     const commit = () => {
@@ -176,7 +186,7 @@
       slider.value = c;
       lastValid = c;
       if (outOfRange) toast('参数超出取值范围，已自动钳制', 'warn');
-      handlers.onParam(paramKey, c);
+      emit(c);
     };
     num.addEventListener('change', commit);
     num.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); commit(); } });
@@ -389,6 +399,54 @@
             ? '无颜色模式：点击已填面域可清除填充（透出底层），线条材质不受影响。'
             : '填色模式：点击封闭区域填入当前颜色；拖拽可移动图案层。')
           : '点击「填色」进入取色模式；选中「无颜色」后点击面域可清除填充。';
+  }
+
+  /* ---------- 区域检查器面板 ---------- */
+
+  /* 当前单选区域 id（多选或无选中返回 0） */
+  function singleRegionId() {
+    if (!state.selection || state.selection.ids.size !== 1) return 0;
+    return [...state.selection.ids][0];
+  }
+
+  const REGION_KIND_LABELS = { fill: '填充', stroke: '描边', text: '文字', frame: '外框' };
+
+  /* 区域检查器：切换单选/多选显隐、回填状态行与各控件（颜色回填 colorOverride 或 color） */
+  function updateRegionInspector() {
+    if (!regionColorInput) return; // 尚未初始化
+    const rg = state.regionGraph;
+    const ids = state.selection ? state.selection.ids : new Set();
+    const count = ids.size;
+    const single = $('region-single');
+    const multi = $('region-multi');
+
+    if (!rg || count === 0) {
+      single.style.display = 'none';
+      multi.style.display = 'none';
+      $('region-status').textContent = !rg ? '当前图案没有可编辑区域' : '点击画布选中区域';
+      return;
+    }
+
+    if (count === 1) {
+      const id = [...ids][0];
+      const r = rg.regions[id - 1];
+      if (!r) { single.style.display = 'none'; multi.style.display = 'none'; return; }
+      single.style.display = '';
+      multi.style.display = 'none';
+      $('region-status').textContent = `区域 #${id} · ${REGION_KIND_LABELS[r.kind] || r.kind}`;
+      $('region-name').value = r.name;
+      const hex = (r.colorOverride || r.color || '#000000').toLowerCase();
+      regionColorInput.value = hex;
+      if (document.activeElement !== regionColorHexInput) regionColorHexInput.value = hex.toUpperCase();
+      $('sel-region-material').value = String(r.material);
+      regionHeightSlider.set(r.heightOffset || 0);
+      $('chk-region-visible').checked = r.visible !== false;
+      $('chk-region-locked').checked = !!r.locked;
+    } else {
+      single.style.display = 'none';
+      multi.style.display = '';
+      $('region-status').textContent = `已选 ${count} 个区域`;
+    }
   }
 
   /* ---------- 光源圆盘 + 仰角/方位角 ---------- */
@@ -1009,6 +1067,126 @@
     });
     updateBase();
 
+    // 区域检查器（单选：名称/颜色/材质/高度/可见/锁定/层级；多选：批量颜色/材质）
+    regionColorInput = $('region-color');
+    regionColorHexInput = $('region-color-val');
+    regionColorInput.addEventListener('input', () => {
+      regionColorHexInput.value = regionColorInput.value.toUpperCase();
+      const id = singleRegionId();
+      if (id) handlers.onRegionColor(id, regionColorInput.value);
+    });
+    regionColorHexInput.addEventListener('change', () => {
+      let v = regionColorHexInput.value.trim();
+      if (!/^#?[0-9a-fA-F]{6}$/.test(v)) {
+        regionColorHexInput.value = regionColorInput.value.toUpperCase();
+        toast('请输入合法的 6 位十六进制色值', 'warn');
+        return;
+      }
+      if (v[0] !== '#') v = '#' + v;
+      v = v.toLowerCase();
+      regionColorInput.value = v;
+      regionColorHexInput.value = v.toUpperCase();
+      const id = singleRegionId();
+      if (id) handlers.onRegionColor(id, v);
+    });
+    const regionSwatchWrap = $('region-swatches');
+    for (const c of FILL_SWATCH_COLORS) {
+      const b = el('button', 'swatch');
+      b.style.background = c;
+      b.title = c.toUpperCase();
+      b.addEventListener('click', () => {
+        regionColorInput.value = c;
+        regionColorHexInput.value = c.toUpperCase();
+        const id = singleRegionId();
+        if (id) handlers.onRegionColor(id, c);
+      });
+      regionSwatchWrap.appendChild(b);
+    }
+    $('region-name').addEventListener('change', () => {
+      const id = singleRegionId();
+      if (id) handlers.onRegionName(id, $('region-name').value);
+    });
+    const selRegionMat = $('sel-region-material');
+    const regionInheritOpt = el('option');
+    regionInheritOpt.value = '0';
+    regionInheritOpt.textContent = '跟随全局（inherit）';
+    selRegionMat.appendChild(regionInheritOpt);
+    NS.materials.KEYS.forEach((k, i) => {
+      const o = el('option');
+      o.value = String(i + 1);
+      o.textContent = NS.materials.PRESETS[k].name;
+      selRegionMat.appendChild(o);
+    });
+    selRegionMat.addEventListener('change', () => {
+      const id = singleRegionId();
+      if (id) handlers.onRegionMaterial(id, +selRegionMat.value);
+    });
+    regionHeightSlider = makeSlider($('region-height-slider'), { ...SLIDERS.region.height, value: 0 }, null, v => {
+      const id = singleRegionId();
+      if (id) handlers.onRegionHeight(id, v);
+    });
+    $('chk-region-visible').addEventListener('change', e => {
+      const id = singleRegionId();
+      if (id) handlers.onRegionVisible(id, e.target.checked);
+    });
+    $('chk-region-locked').addEventListener('change', e => {
+      const id = singleRegionId();
+      if (id) handlers.onRegionLocked(id, e.target.checked);
+    });
+    $('btn-region-up').addEventListener('click', () => {
+      const id = singleRegionId();
+      if (id) handlers.onRegionZ(id, +1);
+    });
+    $('btn-region-down').addEventListener('click', () => {
+      const id = singleRegionId();
+      if (id) handlers.onRegionZ(id, -1);
+    });
+    $('btn-region-reset').addEventListener('click', () => {
+      const id = singleRegionId();
+      if (!id) return;
+      handlers.onRegionColor(id, null);
+      handlers.onRegionMaterial(id, 0);
+      handlers.onRegionHeight(id, 0);
+      handlers.onRegionVisible(id, true);
+      updateRegionInspector();
+    });
+    // 多选批量：颜色 + 材质
+    regionBatchColorInput = $('region-batch-color');
+    regionBatchColorHexInput = $('region-batch-color-val');
+    regionBatchColorInput.addEventListener('input', () => {
+      regionBatchColorHexInput.value = regionBatchColorInput.value.toUpperCase();
+      for (const id of state.selection.ids) handlers.onRegionColor(id, regionBatchColorInput.value);
+    });
+    regionBatchColorHexInput.addEventListener('change', () => {
+      let v = regionBatchColorHexInput.value.trim();
+      if (!/^#?[0-9a-fA-F]{6}$/.test(v)) {
+        regionBatchColorHexInput.value = regionBatchColorInput.value.toUpperCase();
+        toast('请输入合法的 6 位十六进制色值', 'warn');
+        return;
+      }
+      if (v[0] !== '#') v = '#' + v;
+      v = v.toLowerCase();
+      regionBatchColorInput.value = v;
+      regionBatchColorHexInput.value = v.toUpperCase();
+      for (const id of state.selection.ids) handlers.onRegionColor(id, v);
+    });
+    const selRegionBatchMat = $('sel-region-batch-material');
+    const batchInheritOpt = el('option');
+    batchInheritOpt.value = '0';
+    batchInheritOpt.textContent = '跟随全局（inherit）';
+    selRegionBatchMat.appendChild(batchInheritOpt);
+    NS.materials.KEYS.forEach((k, i) => {
+      const o = el('option');
+      o.value = String(i + 1);
+      o.textContent = NS.materials.PRESETS[k].name;
+      selRegionBatchMat.appendChild(o);
+    });
+    selRegionBatchMat.addEventListener('change', () => {
+      const slot = +selRegionBatchMat.value;
+      for (const id of state.selection.ids) handlers.onRegionMaterial(id, slot);
+    });
+    updateRegionInspector();
+
     // 上传
     const dz = $('dropzone');
     dz.addEventListener('click', () => $('file-input').click());
@@ -1100,12 +1278,13 @@
     updateFill();
     updateLineArt();
     updateLayerBar();
+    updateRegionInspector();
   }
 
   NS.ui = {
     init, setState, resetAll, toast, setStatus, setProgress, setExporting, setZoomLabel,
     setFileInfo, setFileInfoCleared, setThumb, updateMat, updateTexVisibility,
-    updateBase, updateBaseMat, updateBaseFill, updateFill, updateLineArt,
+    updateBase, updateBaseMat, updateBaseFill, updateFill, updateRegionInspector, updateLineArt,
     updateTransforms, updateLayerBar,
     renderSnapshots, renderSnapshotDetail, openSnapshotNameModal, appendLog,
   };
