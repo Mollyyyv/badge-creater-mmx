@@ -241,6 +241,9 @@
       exportRenderer.resize(res, res);
 
       NS.shader.syncUniforms(exportFilter.uniforms, state, out, { aaPx: 1.3, time: 1.0, base: baseOut });
+      /* 导出一致性（Task 9）：强制清除选中/悬浮描边，避免选中区域时导出 PNG 带橙色描边 */
+      exportFilter.uniforms.uSelectedId = 0;
+      exportFilter.uniforms.uHoverId = 0;
       NS.shader.syncUniforms(exportBaseFilter.uniforms, state, out, { aaPx: 1.3, time: 1.0, base: baseOut });
 
       /* 导出相机：覆盖两图层的联合包围盒（图层缩放后不被裁切；normalize 再裁边留白） */
