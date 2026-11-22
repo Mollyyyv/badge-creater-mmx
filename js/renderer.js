@@ -32,7 +32,8 @@
   let aaPx = 1.3;
   let viewPos = { x: 0, y: 0 };
   let onViewChange = null;
-  let onPick = null;          /* 填色取点回调（仅填色模式且判定为点击时触发） */
+  let onPick = null;          /* 画布点击回调（干净点击时触发，含 shiftKey） */
+  let onHover = null;         /* 画布悬浮回调（非拖拽时触发，clientX/clientY） */
   let onLayerZoom = null;     /* 滚轮缩放当前图层（f, clientX, clientY） */
   let onLayerDrag = null;     /* 拖拽移动当前图层（dx, dy CSS 像素） */
   let extentProvider = null;  /* 返回徽章 UV 的取景包围盒 [x0,y0,x1,y1] */
@@ -132,7 +133,10 @@
       if (e.button === 1) e.preventDefault();
     });
     view.addEventListener('pointermove', e => {
-      if (!drag) return;
+      if (!drag) {
+        if (onHover) onHover(e.clientX, e.clientY);
+        return;
+      }
       const dx = e.clientX - drag.x;
       const dy = e.clientY - drag.y;
       drag.x = e.clientX; drag.y = e.clientY;
@@ -155,8 +159,8 @@
       const p = press;
       press = null;
       endDrag();
-      if (fillMode && p && !p.moved && onPick && e.button === 0) {
-        onPick({ clientX: e.clientX, clientY: e.clientY });
+      if (p && !p.moved && onPick && e.button === 0) {
+        onPick({ clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey });
       }
     });
     view.addEventListener('pointercancel', () => { press = null; endDrag(); });
@@ -497,6 +501,7 @@
     get layerRoot() { return layerRoot; },
     set onViewChange(fn) { onViewChange = fn; },
     set onPick(fn) { onPick = fn; },
+    set onHover(fn) { onHover = fn; },
     set onLayerZoom(fn) { onLayerZoom = fn; },
     set onLayerDrag(fn) { onLayerDrag = fn; },
     set extentProvider(fn) { extentProvider = fn; },

@@ -393,6 +393,28 @@
     sync();
   }
 
+  /* 画布取点 → 区域 id（与 onFillPick 同构：screenToSdfUv → sdfToShapeUv → uvTransform → regionAt） */
+  function pickRegion(clientX, clientY) {
+    const uv = NS.renderer.screenToSdfUv(clientX, clientY); if (!uv) return 0;
+    const suv = sdfToShapeUv(uv);
+    const rg = state.regionGraph; if (!rg) return 0;
+    const tr = NS.regionFill.uvTransform(state.sdf, rg);
+    return NS.regionize.regionAt(rg,
+      suv[0] * tr.scale[0] + tr.offset[0],
+      suv[1] * tr.scale[1] + tr.offset[1]);
+  }
+
+  /* 选中区域：additive（Shift）切换加减；非 additive 单击覆盖选择（点空白清空） */
+  function selectRegion(id, additive) {
+    if (additive) {
+      if (state.selection.ids.has(id)) state.selection.ids.delete(id);
+      else if (id) state.selection.ids.add(id);
+    } else {
+      state.selection.ids = new Set(id ? [id] : []);
+    }
+    sync();
+  }
+
   /* ================= 参数路由 ================= */
 
   const TEX_KEYMAP = { texDensity: 'density', texDepth: 'depth', texBlur: 'blur', texAngle: 'angle', texFalloff: 'falloff' };
@@ -958,6 +980,22 @@
       NS.ui.toast('已清空全部填色', 'ok');
     },
 
+    /* ---- 区域编辑拾取：点击选中 / Shift 多选 / 悬浮高亮 ---- */
+
+    /* 画布点击分流：填色工具开着走原 onFillPick；否则走区域选中 */
+    onCanvasPick(p) {
+      if (state.fill.tool !== 'off') { onFillPick(p); return; }
+      const id = pickRegion(p.clientX, p.clientY);
+      selectRegion(id, p.shiftKey);
+      NS.ui.toast(id ? ('已选中区域 ' + (state.regionGraph.regions[id - 1].name || id)) : '已清空选择', 'ok');
+    },
+
+    /* 悬浮高亮：仅当悬浮区域变化时才同步（避免每帧 sync） */
+    onHover(clientX, clientY) {
+      const id = pickRegion(clientX, clientY);
+      if (state.selection.hover !== id) { state.selection.hover = id; sync(); }
+    },
+
     /* ---- 区域编辑（P1 区域级编辑）：本任务只暴露派发入口，T7 再接 UI ---- */
     onRegionColor(regionId, hex) { applyRegionOp(regionId, 'colorOverride', hex); },
     onRegionMaterial(regionId, slot) { applyRegionOp(regionId, 'material', slot); },
@@ -1096,8 +1134,9 @@
     NS.renderer.onViewChange = () => {
       sync();
     };
-    // 填色取点（仅在填色模式且判定为点击时由 renderer 回调）
-    NS.renderer.onPick = handlers.onFillPick;
+    // 画布取点分流（填色/区域选中）+ 悬浮高亮
+    NS.renderer.onPick = handlers.onCanvasPick;
+    NS.renderer.onHover = handlers.onHover;
     // 图层交互：滚轮缩放当前图层 / 左键拖拽移动当前图层 / 相机适配取景
     NS.renderer.onLayerZoom = zoomLayersAt;
     NS.renderer.onLayerDrag = dragLayers;
