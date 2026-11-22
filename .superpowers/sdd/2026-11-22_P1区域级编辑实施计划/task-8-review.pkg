@@ -1,0 +1,211 @@
+92925b1 feat(region): region undo/redo with shortcuts
+
+=== diff -U12 ===
+
+diff --git a/index.html b/index.html
+index 45622ac..ea85b66 100644
+--- a/index.html
++++ b/index.html
+@@ -627,24 +627,28 @@ void main() {
+           <div class="btn-row">
+             <button class="btn" id="btn-fill-undo" style="flex:1">撤销</button>
+             <button class="btn" id="btn-fill-clear" style="flex:1">清空全部填色</button>
+           </div>
+           <div class="fill-hint" id="fill-status">可填区域 — 个 · 已填 — 个</div>
+         </div>
+       </details>
+ 
+       <details class="sec" data-panel="region" open>
+         <summary>区域<span class="unit-hint">选中后编辑</span><button class="help-btn" type="button" data-help="region" aria-label="模块说明">!</button></summary>
+         <div class="sec-body">
+           <div class="fill-hint" id="region-status">点击画布选中区域</div>
++          <div class="btn-row">
++            <button class="btn" id="btn-region-undo" style="flex:1" title="撤销区域编辑（Ctrl+Z）">撤销</button>
++            <button class="btn" id="btn-region-redo" style="flex:1" title="重做区域编辑（Ctrl+Shift+Z / Ctrl+Y）">重做</button>
++          </div>
+           <div id="region-single">
+             <div class="ctrl-row">
+               <span class="lbl">名称</span>
+               <input type="text" id="region-name" spellcheck="false" style="flex:1">
+             </div>
+             <div class="ctrl-row">
+               <span class="lbl">颜色</span>
+               <input type="color" id="region-color">
+               <input type="text" class="hex-input" id="region-color-val" maxlength="7" spellcheck="false">
+             </div>
+             <div class="swatches" id="region-swatches" title="快捷取色"></div>
+             <div class="ctrl-row">
+diff --git a/js/main.js b/js/main.js
+index b1ec502..89111f8 100644
+--- a/js/main.js
++++ b/js/main.js
+@@ -60,24 +60,25 @@
+        * fill.fills = 区域 id → #rrggbb，fill.on = 填色贴图已上传（着色器开关） */
+       region: null,
+       fill: { tool: 'off', color: '#C0392B', fills: {}, on: false, history: [] },
+       svgSig: '',
+       /* 线稿材质增强：按 SDF 统计的墨线典型半宽自动判定线稿；
+        * boost = 增强强度（同时缩放高度收敛/宽化高光/金属补光），relief = 线条立体感 */
+       lineArt: { enabled: true, boost: 1, relief: 0.35 },
+       /* 区域编辑：regionGraph = regionize.build 输出（彩色区域图，与 regionFill 的空白区填色并存）；
+        * selection = 选中集 + 悬浮 id；regionHistory = 区域编辑撤销栈 */
+       regionGraph: null,
+       selection: { ids: new Set(), hover: 0 },
+       regionHistory: [],
++      regionRedo: [],
+     };
+   }
+ 
+   let state = defaultState();
+ 
+   /* ================= 快照（方案存档） ================= */
+ 
+   const SNAPSHOT_KEY = 'badge.snapshots';
+   let snapshots = loadSnapshots();
+ 
+   function loadSnapshots() {
+     try { return JSON.parse(localStorage.getItem(SNAPSHOT_KEY)) || []; } catch (e) { return []; }
+@@ -309,24 +310,29 @@
+       t.x = Math.max(-2048, Math.min(2048, t.x + dux * 2048));
+       t.y = Math.max(-2048, Math.min(2048, t.y + duy * 2048));
+     }
+     sync();
+     NS.ui.updateTransforms();
+   }
+ 
+   /* 快捷键：V 选择 / K 填色 / 1·2·3 图层模式 / Esc 取消 / L 线稿预览 */
+   function initShortcuts() {
+     window.addEventListener('keydown', e => {
+       const t = e.target;
+       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
++      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
++        const k = String(e.key || '').toLowerCase();
++        if (k === 'z') { e.preventDefault(); e.shiftKey ? handlers.onRegionRedo() : handlers.onRegionUndo(); return; }
++        if (k === 'y') { e.preventDefault(); handlers.onRegionRedo(); return; }
++      }
+       if (e.ctrlKey || e.metaKey || e.altKey) return;
+       const k = String(e.key || '').toLowerCase();
+       if (k === 'v') {
+         state.fill.tool = 'off';
+         NS.renderer.setFillMode(false);
+         NS.ui.updateFill();
+       } else if (k === 'k') {
+         handlers.onFillTool('fill');
+       } else if (k === '1') {
+         applyParam('layerMode', 'pattern');
+       } else if (k === '2') {
+         applyParam('layerMode', 'base');
+@@ -378,30 +384,43 @@
+     );
+   }
+ 
+   /* 区域编辑派发器：统一写字段 + 记撤销 + 触发热点重烘焙（P1 区域级编辑）。
+    * material 槽约定 0=inherit、1..6=PRESETS；colorOverride 接受 '#rrggbb' 或 null。
+    * locked 区域不记撤销；colorOverride/material/visible 需要重烘焙贴图，
+    * heightOffset 经 uRegionHeight uniform 同步（sync()），name/locked/z 不触渲染。 */
+   function applyRegionOp(regionId, field, value) {
+     const rg = state.regionGraph; if (!rg) return;
+     const r = rg.regions[regionId - 1]; if (!r) return;
+     const prev = r[field];
+     if (prev === value) return;
+-    if (!r.locked) state.regionHistory.push({ regionId, field, prev, next: value });
++    if (!r.locked) {
++      state.regionHistory.push({ regionId, field, prev, next: value });
++      state.regionRedo = []; // 新编辑清空重做栈
++    }
+     r[field] = value;
+     if (field === 'colorOverride' || field === 'material' || field === 'visible') applyRegionTextures();
+     sync();
+   }
+ 
++  /* 区域编辑撤销/重做：把一条历史记录写回区域字段并重烘焙/同步 */
++  function regionApply(entry, value) {
++    const rg = state.regionGraph; if (!rg) return;
++    const r = rg.regions[entry.regionId - 1]; if (!r) return;
++    r[entry.field] = value;
++    if (entry.field === 'colorOverride' || entry.field === 'material' || entry.field === 'visible') applyRegionTextures();
++    sync();
++    if (NS.ui.updateRegionInspector) NS.ui.updateRegionInspector();
++  }
++
+   /* 画布取点 → 区域 id（与 onFillPick 同构：screenToSdfUv → sdfToShapeUv → uvTransform → regionAt） */
+   function pickRegion(clientX, clientY) {
+     const uv = NS.renderer.screenToSdfUv(clientX, clientY); if (!uv) return 0;
+     const suv = sdfToShapeUv(uv);
+     const rg = state.regionGraph; if (!rg) return 0;
+     const tr = NS.regionFill.uvTransform(state.sdf, rg);
+     return NS.regionize.regionAt(rg,
+       suv[0] * tr.scale[0] + tr.offset[0],
+       suv[1] * tr.scale[1] + tr.offset[1]);
+   }
+ 
+   /* 选中区域：additive（Shift）切换加减；非 additive 单击覆盖选择（点空白清空） */
+@@ -997,24 +1016,36 @@
+       if (state.selection.hover !== id) { state.selection.hover = id; sync(); }
+     },
+ 
+     /* ---- 区域编辑（P1 区域级编辑）：本任务只暴露派发入口，T7 再接 UI ---- */
+     onRegionColor(regionId, hex) { applyRegionOp(regionId, 'colorOverride', hex); },
+     onRegionMaterial(regionId, slot) { applyRegionOp(regionId, 'material', slot); },
+     onRegionHeight(regionId, v) { applyRegionOp(regionId, 'heightOffset', v); },
+     onRegionVisible(regionId, v) { applyRegionOp(regionId, 'visible', !!v); },
+     onRegionName(regionId, name) { applyRegionOp(regionId, 'name', name); },
+     onRegionLocked(regionId, v) { applyRegionOp(regionId, 'locked', !!v); },
+     onRegionZ(regionId, delta) { const r = state.regionGraph && state.regionGraph.regions[regionId - 1]; if (r) applyRegionOp(regionId, 'z', r.z + delta); },
+ 
++    /* 区域编辑撤销/重做（只作用于区域编辑，不影响全局参数撤销） */
++    onRegionUndo() {
++      const e = state.regionHistory.pop(); if (!e) { NS.ui.toast('没有可撤销的区域编辑', 'warn'); return; }
++      state.regionRedo.push(e);
++      regionApply(e, e.prev);
++    },
++    onRegionRedo() {
++      const e = state.regionRedo.pop(); if (!e) { NS.ui.toast('没有可重做的区域编辑', 'warn'); return; }
++      state.regionHistory.push(e);
++      regionApply(e, e.next);
++    },
++
+     /* ---- 快照 ---- */
+     onSaveSnapshot() {
+       const defaultName = `快照 ${snapshots.length + 1}`;
+       NS.ui.openSnapshotNameModal(defaultName, (name) => {
+         const thumb = NS.renderer.captureThumbnail ? NS.renderer.captureThumbnail(160) : null;
+         const snap = {
+           id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+           name,
+           time: new Date().toLocaleString('zh-CN', { hour12: false }),
+           thumb,
+           params: captureParams(),
+         };
+diff --git a/js/ui.js b/js/ui.js
+index cb7ea95..690316c 100644
+--- a/js/ui.js
++++ b/js/ui.js
+@@ -1141,24 +1141,26 @@
+       const id = singleRegionId();
+       if (id) handlers.onRegionZ(id, -1);
+     });
+     $('btn-region-reset').addEventListener('click', () => {
+       const id = singleRegionId();
+       if (!id) return;
+       handlers.onRegionColor(id, null);
+       handlers.onRegionMaterial(id, 0);
+       handlers.onRegionHeight(id, 0);
+       handlers.onRegionVisible(id, true);
+       updateRegionInspector();
+     });
++    $('btn-region-undo').addEventListener('click', () => handlers.onRegionUndo());
++    $('btn-region-redo').addEventListener('click', () => handlers.onRegionRedo());
+     // 多选批量：颜色 + 材质
+     regionBatchColorInput = $('region-batch-color');
+     regionBatchColorHexInput = $('region-batch-color-val');
+     regionBatchColorInput.addEventListener('input', () => {
+       regionBatchColorHexInput.value = regionBatchColorInput.value.toUpperCase();
+       for (const id of state.selection.ids) handlers.onRegionColor(id, regionBatchColorInput.value);
+     });
+     regionBatchColorHexInput.addEventListener('change', () => {
+       let v = regionBatchColorHexInput.value.trim();
+       if (!/^#?[0-9a-fA-F]{6}$/.test(v)) {
+         regionBatchColorHexInput.value = regionBatchColorInput.value.toUpperCase();
+         toast('请输入合法的 6 位十六进制色值', 'warn');
+

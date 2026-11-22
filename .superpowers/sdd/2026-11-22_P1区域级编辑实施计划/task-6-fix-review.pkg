@@ -1,0 +1,28 @@
+c089926 fix(region): correct fill pick reference in onCanvasPick
+
+=== diff -U8 ===
+
+diff --git a/js/main.js b/js/main.js
+index 3849ae1..e41ec87 100644
+--- a/js/main.js
++++ b/js/main.js
+@@ -979,17 +979,17 @@
+       applyPaint();
+       NS.ui.toast('已清空全部填色', 'ok');
+     },
+ 
+     /* ---- 区域编辑拾取：点击选中 / Shift 多选 / 悬浮高亮 ---- */
+ 
+     /* 画布点击分流：填色工具开着走原 onFillPick；否则走区域选中 */
+     onCanvasPick(p) {
+-      if (state.fill.tool !== 'off') { onFillPick(p); return; }
++      if (state.fill.tool !== 'off') { handlers.onFillPick(p); return; }
+       const id = pickRegion(p.clientX, p.clientY);
+       selectRegion(id, p.shiftKey);
+       NS.ui.toast(id ? ('已选中区域 ' + (state.regionGraph.regions[id - 1].name || id)) : '已清空选择', 'ok');
+     },
+ 
+     /* 悬浮高亮：仅当悬浮区域变化时才同步（避免每帧 sync） */
+     onHover(clientX, clientY) {
+       const id = pickRegion(clientX, clientY);
+

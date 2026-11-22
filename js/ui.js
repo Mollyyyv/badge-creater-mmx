@@ -1133,14 +1133,6 @@
       const id = singleRegionId();
       if (id) handlers.onRegionLocked(id, e.target.checked);
     });
-    $('btn-region-up').addEventListener('click', () => {
-      const id = singleRegionId();
-      if (id) handlers.onRegionZ(id, +1);
-    });
-    $('btn-region-down').addEventListener('click', () => {
-      const id = singleRegionId();
-      if (id) handlers.onRegionZ(id, -1);
-    });
     $('btn-region-reset').addEventListener('click', () => {
       const id = singleRegionId();
       if (!id) return;

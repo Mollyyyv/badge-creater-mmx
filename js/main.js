@@ -205,6 +205,7 @@
         }
       }
       state.regionHistory = [];
+      state.regionRedo = [];
       applyRegionTextures();
     }
 
@@ -685,6 +686,7 @@
     state.regionGraph = null;
     state.selection = { ids: new Set(), hover: 0 };
     state.regionHistory = [];
+    state.regionRedo = [];
     try {
       state.regionGraph = NS.regionize.build(parsed, geom);
       applyRegionTextures();
@@ -916,6 +918,7 @@
       state.regionGraph = null;
       state.selection = { ids: new Set(), hover: 0 };
       state.regionHistory = [];
+      state.regionRedo = [];
       applyRegionTextures();
       NS.renderer.setFillMode(false);
       NS.renderer.setPaint(null);

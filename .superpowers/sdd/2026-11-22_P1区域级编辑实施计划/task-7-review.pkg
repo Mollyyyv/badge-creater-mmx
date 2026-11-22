@@ -1,0 +1,520 @@
+b8b7791 feat(region): region inspector panel
+
+=== diff -U12 ===
+
+diff --git a/index.html b/index.html
+index fa6e730..45622ac 100644
+--- a/index.html
++++ b/index.html
+@@ -623,24 +623,67 @@ void main() {
+             <input type="text" class="hex-input" id="fill-color-val" maxlength="7" spellcheck="false">
+           </div>
+           <div class="swatches" id="fill-swatches" title="快捷取色"></div>
+           <button class="btn" id="btn-fill-none" style="width:100%;margin-top:6px">无颜色（透明）</button>
+           <div class="btn-row">
+             <button class="btn" id="btn-fill-undo" style="flex:1">撤销</button>
+             <button class="btn" id="btn-fill-clear" style="flex:1">清空全部填色</button>
+           </div>
+           <div class="fill-hint" id="fill-status">可填区域 — 个 · 已填 — 个</div>
+         </div>
+       </details>
+ 
++      <details class="sec" data-panel="region" open>
++        <summary>区域<span class="unit-hint">选中后编辑</span><button class="help-btn" type="button" data-help="region" aria-label="模块说明">!</button></summary>
++        <div class="sec-body">
++          <div class="fill-hint" id="region-status">点击画布选中区域</div>
++          <div id="region-single">
++            <div class="ctrl-row">
++              <span class="lbl">名称</span>
++              <input type="text" id="region-name" spellcheck="false" style="flex:1">
++            </div>
++            <div class="ctrl-row">
++              <span class="lbl">颜色</span>
++              <input type="color" id="region-color">
++              <input type="text" class="hex-input" id="region-color-val" maxlength="7" spellcheck="false">
++            </div>
++            <div class="swatches" id="region-swatches" title="快捷取色"></div>
++            <div class="ctrl-row">
++              <span class="lbl">材质</span>
++              <select id="sel-region-material" style="flex:1"></select>
++            </div>
++            <div id="region-height-slider"></div>
++            <label class="check-row"><input type="checkbox" id="chk-region-visible"> 可见</label>
++            <label class="check-row"><input type="checkbox" id="chk-region-locked"> 锁定</label>
++            <div class="btn-row">
++              <button class="btn" id="btn-region-up" style="flex:1">上移</button>
++              <button class="btn" id="btn-region-down" style="flex:1">下移</button>
++            </div>
++            <button class="btn" id="btn-region-reset" style="width:100%;margin-top:6px">重置该区</button>
++          </div>
++          <div id="region-multi" style="display:none">
++            <div class="ctrl-row">
++              <span class="lbl">批量颜色</span>
++              <input type="color" id="region-batch-color">
++              <input type="text" class="hex-input" id="region-batch-color-val" maxlength="7" spellcheck="false">
++            </div>
++            <div class="ctrl-row">
++              <span class="lbl">批量材质</span>
++              <select id="sel-region-batch-material" style="flex:1"></select>
++            </div>
++          </div>
++          <div class="hint">材质槽：0=跟随全局（inherit），1..6=铜/银/金/铂/钻/全息。</div>
++        </div>
++      </details>
++
+       <details class="sec" data-panel="base" open>
+         <summary>底座图层<span class="unit-hint">位于图案之下</span><button class="help-btn" type="button" data-help="base" aria-label="模块说明">!</button></summary>
+         <div class="sec-body">
+           <label class="check-row"><input type="checkbox" id="chk-base"> 启用底座（默认关闭）</label>
+           <div class="ctrl-row">
+             <span class="lbl">底座形状</span>
+             <select id="sel-base-shape" style="flex:1"></select>
+           </div>
+           <div id="base-sliders"></div>
+           <div class="ctrl-row">
+             <span class="lbl">边框材质</span>
+             <select id="sel-base-material" style="flex:1"></select>
+diff --git a/js/help.js b/js/help.js
+index 640dae0..194b18e 100644
+--- a/js/help.js
++++ b/js/help.js
+@@ -34,24 +34,31 @@
+       what: '给图案中被线条完全围合的空白区域填平涂色（类似绘画软件的油漆桶），颜色跟随图案层平移/缩放。',
+       params: '填色工具、填色颜色（取色器、十六进制、快捷色块、无颜色）、撤销、清空全部填色。',
+       how: '点「填色」后在画布上点击封闭区域；选中「无颜色」再点击已填区域即清除填充；滚轮缩放图案、拖拽移动图案；再次点击工具按钮退出。',
+       mis: '只有被线条完整围合的空白区可填（贴边区域与过小碎屑不可填）；填色仅在「图案层」模式可用；填色是平涂色、不受材质光照影响，且属于图案层（会被底板形状裁切）。',
+     },
+     base: {
+       title: '底座图层',
+       what: '在图案下方加一个底板（圆/正多边形），可设边框、底色，并作为独立图层做大小/位置/旋转变换。',
+       params: '启用底座、形状、边框宽度（几何参数）、底板大小/旋转/位置（图层变换）、边框材质、底色、图层调试。',
+       how: '勾选「启用底座」后调节形状与边框；底板大小/位置/旋转为图层变换（快捷键 2，滚轮缩放底板、拖拽移动底板）；「图层调试」可单独查看底色/边框/图案某一层。',
+       mis: '边框宽度必须小于底板半径（越界会被静默钳制）；只有图案层可以拾取面域填色；底板超出画布的部分会被裁切（Ctrl+滚轮缩放画布视图）。',
+     },
++    region: {
++      title: '区域检查器',
++      what: '点击画布选中区域后，在「区域」面板编辑该区域的名称、颜色、材质、高度、可见性、锁定与层级；多选时可批量改颜色与材质。',
++      params: '名称；颜色（取色器 / 十六进制 / 快捷色块）；材质（0=跟随全局，1..6=铜/银/金/铂/钻/全息）；区域高度（px@2048）；可见、锁定；上移/下移、重置该区；多选含批量颜色与批量材质。',
++      how: '在画布上点击区域即选中（Shift 点击多选）；在「区域」面板修改各项即实时生效；「上移/下移」调整 z 层级；「重置该区」清空覆盖色 / 材质 / 高度并恢复可见。',
++      mis: '区域由图案颜色的连通域自动识别，只有识别到的区域才能编辑；锁定区域不记入撤销；区域识别失败（如纯线稿无填充）时面板不可用。',
++    },
+     layer: {
+       title: '立体参数',
+       what: '控制徽章浮雕/倒角/底板高度的立体层次（px@2048 基准，按分辨率缩放）。',
+       params: '倒角宽度/高度/峰值、浮雕高度/软边、底板高度、立体深度。',
+       how: '拖动滑块实时生效；倒角峰值越大，倒角隆起越靠外缘。',
+       mis: '数值为 2048px 基准，预览与导出的实际像素会按分辨率等比缩放。',
+     },
+     mat: {
+       title: '材质预设',
+       what: '整枚徽章的金属/珐琅质感：选预设或细调高光/金属度/粗糙/光泽。',
+       params: '材质预设（黄金/白银/铜/铂金/钻石/全息幻彩）+ 高光、金属度、粗糙、光泽；线稿材质增强（自动开关、增强强度、线条立体感）。',
+       how: '下拉选预设，或用「精细参数」微调；切换预设会重置四个精细参数；线稿增强按墨线典型半宽自动判定，细线才生效。',
+diff --git a/js/main.js b/js/main.js
+index e41ec87..b1ec502 100644
+--- a/js/main.js
++++ b/js/main.js
+@@ -404,24 +404,25 @@
+       suv[1] * tr.scale[1] + tr.offset[1]);
+   }
+ 
+   /* 选中区域：additive（Shift）切换加减；非 additive 单击覆盖选择（点空白清空） */
+   function selectRegion(id, additive) {
+     if (additive) {
+       if (state.selection.ids.has(id)) state.selection.ids.delete(id);
+       else if (id) state.selection.ids.add(id);
+     } else {
+       state.selection.ids = new Set(id ? [id] : []);
+     }
+     sync();
++    if (NS.ui.updateRegionInspector) NS.ui.updateRegionInspector();
+   }
+ 
+   /* ================= 参数路由 ================= */
+ 
+   const TEX_KEYMAP = { texDensity: 'density', texDepth: 'depth', texBlur: 'blur', texAngle: 'angle', texFalloff: 'falloff' };
+   const LIGHT_KEYMAP = { lightIntensity: 'intensity', ambientLight: 'ambient', fillIntensity: 'fill' };
+   /* 底座几何参数：变更需重算底座 SDF。形状 / 边框宽度不改变取景盒
+    * （底座足迹 = 半径 R 的圆盘，形状无关；边框环完全在 R 内）→ 图案 SDF 复用
+    * （skipShape 快路径）。底板大小是图层 UV 变换（纹理域裁切与渲染倍率无关），
+    * 同样复用图案 SDF；仅底座开关（取景盒是否需为圆盘留空间）触发全量重建。 */
+   const BASE_GEOM_KEYMAP = { baseShape: 'shape', baseBorderWidth: 'borderWidth' };
+ 
+diff --git a/js/ui.js b/js/ui.js
+index 649fca3..cb7ea95 100644
+--- a/js/ui.js
++++ b/js/ui.js
+@@ -17,24 +17,29 @@
+   let layerSliderEls = {};
+   let lightSliderEls = {};
+   let shapeSliderEls = {};
+   let baseSliderEls = {};
+   let matSliderEls = {};
+   let lineSliderEls = {};
+   let baseFillColorInput = null;
+   let baseFillHexInput = null;
+   let lightColorInput = null;
+   let lightColorHexInput = null;
+   let fillColorInput = null;
+   let fillColorHexInput = null;
++  let regionColorInput = null;
++  let regionColorHexInput = null;
++  let regionBatchColorInput = null;
++  let regionBatchColorHexInput = null;
++  let regionHeightSlider = null;
+   let lightElevInput = null;
+   let lightAzimInput = null;
+   let selectedSnapshotId = null;
+   let pendingSnapshotConfirm = null;
+ 
+   const $ = id => document.getElementById(id);
+   const el = (tag, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; return e; };
+ 
+   const TEX_OPTIONS = [
+     { v: 0, label: '无纹路' },
+     { v: 1, label: '同心圆螺纹' },
+     { v: 2, label: '竖向拉丝纹' },
+@@ -81,24 +86,28 @@
+     /* 材质精细参数（覆盖当前预设的四个可调通道） */
+     mat: {
+       specular: { label: '高光', min: 0, max: 1, step: 0.01 },
+       metallic: { label: '金属度', min: 0, max: 1, step: 0.01 },
+       roughness: { label: '粗糙', min: 0, max: 1, step: 0.01 },
+       shininess: { label: '光泽', min: 1, max: 200, step: 1 },
+     },
+     /* 线稿材质增强（细线专用；粗实心图案自动不生效） */
+     line: {
+       boost: { label: '增强强度', min: 0, max: 1, step: 0.05 },
+       relief: { label: '线条立体感', min: 0, max: 1, step: 0.05 },
+     },
++    /* 区域检查器：区域高度偏移（px@2048 基准，R9） */
++    region: {
++      height: { label: '区域高度 px', min: 0, max: 40, step: 0.5 },
++    },
+   };
+ 
+   const TEX_KEYMAP = { density: 'texDensity', depth: 'texDepth', blur: 'texBlur', angle: 'texAngle', falloff: 'texFalloff' };
+   const LIGHT_KEYMAP = { intensity: 'lightIntensity', ambient: 'ambientLight', fill: 'fillIntensity' };
+   const SHAPE_KEYMAP = { offsetX: 'patternOffsetX', offsetY: 'patternOffsetY', scale: 'patternScale', rotation: 'patternRotation' };
+   const BASE_KEYMAP = { scale: 'baseScale', rotation: 'baseRotation', offsetX: 'baseOffsetX', offsetY: 'baseOffsetY', borderWidth: 'baseBorderWidth' };
+   const MAT_KEYMAP = { specular: 'matSpecular', metallic: 'matMetallic', roughness: 'matRoughness', shininess: 'matShininess' };
+   const LINE_KEYMAP = { boost: 'lineBoost', relief: 'lineRelief' };
+ 
+   /* 底座底色快捷取色（预设常用徽章底色） */
+   const FILL_SWATCH_COLORS = ['#8060D6', '#5B3FA8', '#1F6FB2', '#B23B3B', '#2E8B57', '#C9872E', '#E8E2D0', '#22262E'];
+ 
+@@ -126,66 +135,67 @@
+ 
+   function hexToRgb01(hex) {
+     const n = parseInt(hex.replace('#', ''), 16);
+     return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255];
+   }
+ 
+   function clampRange(v, min, max) {
+     return Math.min(max, Math.max(min, v));
+   }
+ 
+   /* ---------- 滑块 + 数值输入双向联动 ---------- */
+ 
+-  function makeSlider(parent, cfg, paramKey) {
++  function makeSlider(parent, cfg, paramKey, onChange) {
+     const row = el('div', 'slider-ctrl');
+     const lbl = el('span', 'lbl');
+     lbl.textContent = cfg.label;
+     const slider = el('input');
+     slider.type = 'range';
+     slider.min = cfg.min; slider.max = cfg.max; slider.step = cfg.step;
+     slider.value = cfg.value;
+     const num = el('input', 'num');
+     num.type = 'number';
+     num.min = cfg.min; num.max = cfg.max; num.step = cfg.step;
+     num.value = fmtVal(cfg.value, cfg.step);
+ 
+     const snap = v => {
+       const c = clampRange(v, cfg.min, cfg.max);
+       const inv = 1 / cfg.step;
+       return Math.round(c * inv) / inv;
+     };
+     let lastValid = snap(cfg.value);
++    const emit = onChange || (v => handlers.onParam(paramKey, v));
+ 
+     slider.addEventListener('input', () => {
+       const v = snap(+slider.value);
+       num.value = fmtVal(v, cfg.step);
+       lastValid = v;
+-      handlers.onParam(paramKey, v);
++      emit(v);
+     });
+ 
+     const commit = () => {
+       const raw = num.value.trim();
+       const v = Number(raw);
+       if (raw === '' || !Number.isFinite(v)) {
+         num.value = fmtVal(lastValid, cfg.step);
+         toast('请输入有效数值', 'warn');
+         return;
+       }
+       const c = snap(v);
+       const outOfRange = Math.abs(c - v) > cfg.step * 1e-3;
+       num.value = fmtVal(c, cfg.step);
+       slider.value = c;
+       lastValid = c;
+       if (outOfRange) toast('参数超出取值范围，已自动钳制', 'warn');
+-      handlers.onParam(paramKey, c);
++      emit(c);
+     };
+     num.addEventListener('change', commit);
+     num.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); commit(); } });
+ 
+     row.append(lbl, slider, num);
+     parent.appendChild(row);
+     return {
+       row, slider, num, cfg,
+       set(v) { const c = snap(v); slider.value = c; num.value = fmtVal(c, cfg.step); lastValid = c; },
+     };
+   }
+ 
+@@ -382,24 +392,72 @@
+       : `可填区域 ${total} 个 · 已填 ${used} 个${noColor ? ' · 当前：无颜色' : ''}`;
+     $('fill-hint').textContent = !patternMode
+       ? '填色仅在「图案层」模式下可用（顶部工具栏或快捷键 1 切换）。'
+       : noRegion
+         ? '图案中没有被线条完全围合的空白区域（或区域过小被忽略）。'
+         : state.fill.tool === 'fill'
+           ? (noColor
+             ? '无颜色模式：点击已填面域可清除填充（透出底层），线条材质不受影响。'
+             : '填色模式：点击封闭区域填入当前颜色；拖拽可移动图案层。')
+           : '点击「填色」进入取色模式；选中「无颜色」后点击面域可清除填充。';
+   }
+ 
++  /* ---------- 区域检查器面板 ---------- */
++
++  /* 当前单选区域 id（多选或无选中返回 0） */
++  function singleRegionId() {
++    if (!state.selection || state.selection.ids.size !== 1) return 0;
++    return [...state.selection.ids][0];
++  }
++
++  const REGION_KIND_LABELS = { fill: '填充', stroke: '描边', text: '文字', frame: '外框' };
++
++  /* 区域检查器：切换单选/多选显隐、回填状态行与各控件（颜色回填 colorOverride 或 color） */
++  function updateRegionInspector() {
++    if (!regionColorInput) return; // 尚未初始化
++    const rg = state.regionGraph;
++    const ids = state.selection ? state.selection.ids : new Set();
++    const count = ids.size;
++    const single = $('region-single');
++    const multi = $('region-multi');
++
++    if (!rg || count === 0) {
++      single.style.display = 'none';
++      multi.style.display = 'none';
++      $('region-status').textContent = !rg ? '当前图案没有可编辑区域' : '点击画布选中区域';
++      return;
++    }
++
++    if (count === 1) {
++      const id = [...ids][0];
++      const r = rg.regions[id - 1];
++      if (!r) { single.style.display = 'none'; multi.style.display = 'none'; return; }
++      single.style.display = '';
++      multi.style.display = 'none';
++      $('region-status').textContent = `区域 #${id} · ${REGION_KIND_LABELS[r.kind] || r.kind}`;
++      $('region-name').value = r.name;
++      const hex = (r.colorOverride || r.color || '#000000').toLowerCase();
++      regionColorInput.value = hex;
++      if (document.activeElement !== regionColorHexInput) regionColorHexInput.value = hex.toUpperCase();
++      $('sel-region-material').value = String(r.material);
++      regionHeightSlider.set(r.heightOffset || 0);
++      $('chk-region-visible').checked = r.visible !== false;
++      $('chk-region-locked').checked = !!r.locked;
++    } else {
++      single.style.display = 'none';
++      multi.style.display = '';
++      $('region-status').textContent = `已选 ${count} 个区域`;
++    }
++  }
++
+   /* ---------- 光源圆盘 + 仰角/方位角 ---------- */
+ 
+   function elAzFromPointer(px, py) {
+     const r = Math.min(1, Math.hypot(px, py));
+     let az = Math.atan2(py, px) * 180 / Math.PI;
+     if (az < 0) az += 360;
+     return { el: Math.round((1 - r) * 90), az: Math.round(az) };
+   }
+ 
+   function pointerFromElAz(elv, az) {
+     const r = 1 - clampRange(elv, 0, 90) / 90;
+     const a = az * Math.PI / 180;
+@@ -1000,24 +1058,144 @@
+         handlers.onParam('baseFillColor', hexToRgb01(c));
+       });
+       swatchWrap.appendChild(b);
+     }
+     $('btn-reset-base-layer').addEventListener('click', () => {
+       handlers.onParam('baseOffsetX', 0);
+       handlers.onParam('baseOffsetY', 0);
+       handlers.onParam('baseRotation', 0);
+       updateTransforms();
+     });
+     updateBase();
+ 
++    // 区域检查器（单选：名称/颜色/材质/高度/可见/锁定/层级；多选：批量颜色/材质）
++    regionColorInput = $('region-color');
++    regionColorHexInput = $('region-color-val');
++    regionColorInput.addEventListener('input', () => {
++      regionColorHexInput.value = regionColorInput.value.toUpperCase();
++      const id = singleRegionId();
++      if (id) handlers.onRegionColor(id, regionColorInput.value);
++    });
++    regionColorHexInput.addEventListener('change', () => {
++      let v = regionColorHexInput.value.trim();
++      if (!/^#?[0-9a-fA-F]{6}$/.test(v)) {
++        regionColorHexInput.value = regionColorInput.value.toUpperCase();
++        toast('请输入合法的 6 位十六进制色值', 'warn');
++        return;
++      }
++      if (v[0] !== '#') v = '#' + v;
++      v = v.toLowerCase();
++      regionColorInput.value = v;
++      regionColorHexInput.value = v.toUpperCase();
++      const id = singleRegionId();
++      if (id) handlers.onRegionColor(id, v);
++    });
++    const regionSwatchWrap = $('region-swatches');
++    for (const c of FILL_SWATCH_COLORS) {
++      const b = el('button', 'swatch');
++      b.style.background = c;
++      b.title = c.toUpperCase();
++      b.addEventListener('click', () => {
++        regionColorInput.value = c;
++        regionColorHexInput.value = c.toUpperCase();
++        const id = singleRegionId();
++        if (id) handlers.onRegionColor(id, c);
++      });
++      regionSwatchWrap.appendChild(b);
++    }
++    $('region-name').addEventListener('change', () => {
++      const id = singleRegionId();
++      if (id) handlers.onRegionName(id, $('region-name').value);
++    });
++    const selRegionMat = $('sel-region-material');
++    const regionInheritOpt = el('option');
++    regionInheritOpt.value = '0';
++    regionInheritOpt.textContent = '跟随全局（inherit）';
++    selRegionMat.appendChild(regionInheritOpt);
++    NS.materials.KEYS.forEach((k, i) => {
++      const o = el('option');
++      o.value = String(i + 1);
++      o.textContent = NS.materials.PRESETS[k].name;
++      selRegionMat.appendChild(o);
++    });
++    selRegionMat.addEventListener('change', () => {
++      const id = singleRegionId();
++      if (id) handlers.onRegionMaterial(id, +selRegionMat.value);
++    });
++    regionHeightSlider = makeSlider($('region-height-slider'), { ...SLIDERS.region.height, value: 0 }, null, v => {
++      const id = singleRegionId();
++      if (id) handlers.onRegionHeight(id, v);
++    });
++    $('chk-region-visible').addEventListener('change', e => {
++      const id = singleRegionId();
++      if (id) handlers.onRegionVisible(id, e.target.checked);
++    });
++    $('chk-region-locked').addEventListener('change', e => {
++      const id = singleRegionId();
++      if (id) handlers.onRegionLocked(id, e.target.checked);
++    });
++    $('btn-region-up').addEventListener('click', () => {
++      const id = singleRegionId();
++      if (id) handlers.onRegionZ(id, +1);
++    });
++    $('btn-region-down').addEventListener('click', () => {
++      const id = singleRegionId();
++      if (id) handlers.onRegionZ(id, -1);
++    });
++    $('btn-region-reset').addEventListener('click', () => {
++      const id = singleRegionId();
++      if (!id) return;
++      handlers.onRegionColor(id, null);
++      handlers.onRegionMaterial(id, 0);
++      handlers.onRegionHeight(id, 0);
++      handlers.onRegionVisible(id, true);
++      updateRegionInspector();
++    });
++    // 多选批量：颜色 + 材质
++    regionBatchColorInput = $('region-batch-color');
++    regionBatchColorHexInput = $('region-batch-color-val');
++    regionBatchColorInput.addEventListener('input', () => {
++      regionBatchColorHexInput.value = regionBatchColorInput.value.toUpperCase();
++      for (const id of state.selection.ids) handlers.onRegionColor(id, regionBatchColorInput.value);
++    });
++    regionBatchColorHexInput.addEventListener('change', () => {
++      let v = regionBatchColorHexInput.value.trim();
++      if (!/^#?[0-9a-fA-F]{6}$/.test(v)) {
++        regionBatchColorHexInput.value = regionBatchColorInput.value.toUpperCase();
++        toast('请输入合法的 6 位十六进制色值', 'warn');
++        return;
++      }
++      if (v[0] !== '#') v = '#' + v;
++      v = v.toLowerCase();
++      regionBatchColorInput.value = v;
++      regionBatchColorHexInput.value = v.toUpperCase();
++      for (const id of state.selection.ids) handlers.onRegionColor(id, v);
++    });
++    const selRegionBatchMat = $('sel-region-batch-material');
++    const batchInheritOpt = el('option');
++    batchInheritOpt.value = '0';
++    batchInheritOpt.textContent = '跟随全局（inherit）';
++    selRegionBatchMat.appendChild(batchInheritOpt);
++    NS.materials.KEYS.forEach((k, i) => {
++      const o = el('option');
++      o.value = String(i + 1);
++      o.textContent = NS.materials.PRESETS[k].name;
++      selRegionBatchMat.appendChild(o);
++    });
++    selRegionBatchMat.addEventListener('change', () => {
++      const slot = +selRegionBatchMat.value;
++      for (const id of state.selection.ids) handlers.onRegionMaterial(id, slot);
++    });
++    updateRegionInspector();
++
+     // 上传
+     const dz = $('dropzone');
+     dz.addEventListener('click', () => $('file-input').click());
+     $('file-input').addEventListener('change', e => {
+       const f = e.target.files[0];
+       if (f) readFile(f);
+       e.target.value = '';
+     });
+     dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('over'); });
+     dz.addEventListener('dragleave', () => dz.classList.remove('over'));
+     dz.addEventListener('drop', e => {
+       e.preventDefault();
+@@ -1091,22 +1269,23 @@
+     lightColorInput.value = rgbToHex(state.light.color);
+     lightColorHexInput.value = rgbToHex(state.light.color).toUpperCase();
+     updateTransforms();
+     updateBase();
+     $('chk-debug').checked = state.debug;
+     $('sel-render-mode').value = state.renderMode;
+     drawLightDisk();
+     setLightReadout();
+     updateTexVisibility();
+     updateFill();
+     updateLineArt();
+     updateLayerBar();
++    updateRegionInspector();
+   }
+ 
+   NS.ui = {
+     init, setState, resetAll, toast, setStatus, setProgress, setExporting, setZoomLabel,
+     setFileInfo, setFileInfoCleared, setThumb, updateMat, updateTexVisibility,
+-    updateBase, updateBaseMat, updateBaseFill, updateFill, updateLineArt,
++    updateBase, updateBaseMat, updateBaseFill, updateFill, updateRegionInspector, updateLineArt,
+     updateTransforms, updateLayerBar,
+     renderSnapshots, renderSnapshotDetail, openSnapshotNameModal, appendLog,
+   };
+ })();
+

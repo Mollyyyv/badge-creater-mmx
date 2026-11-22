@@ -1,0 +1,336 @@
+4b797de feat(region): upload uIdTex and region color texture
+
+=== diff -U10 ===
+
+diff --git a/index.html b/index.html
+index b57ef54..f7992fe 100644
+--- a/index.html
++++ b/index.html
+@@ -19,20 +19,25 @@ uniform sampler2D uSampler;
+  * 预乘会破坏 rgb，产生同心环状伪影。独立 sampler 直接读取原始字节。 */
+ uniform sampler2D uSdfTex;
+ /* 底座 SDF 独立采样（R+G = 底座固体距离 16bit，B+A = 底座边框距离 16bit），
+  * 与 uSdfTex 同理：A 通道是数据，不能走预乘 alpha 的 uSampler */
+ uniform sampler2D uBaseSdfTex;
+ /* 导入图案彩色基色（P0-1）：与 uSdfTex 同为独立 sampler，避免预乘 alpha 破坏颜色 */
+ uniform sampler2D uAlbedoTex;
+ /* 区域填色贴图（封闭区域平涂色）：RGBA，rgb = 平涂色、a = 该区域是否已填。
+  * 与 uAlbedoTex 同为独立 sampler（避免预乘 alpha 在区域边界产生暗边） */
+ uniform sampler2D uPaintTex;
++/* 区域 id 贴图（R+G = 区域 id 16bit，B = 材质槽，A = id 掩码）与颜色覆盖贴图
++ * （RGB = 覆盖色，A = 是否覆盖）：与 uPaintTex 同为独立 sampler，避免预乘破坏数据通道。
++ * 本任务只声明，不采样（采样逻辑属 T4） */
++uniform sampler2D uIdTex;
++uniform sampler2D uRegionColorTex;
+ uniform float uPaintOn;
+ /* 图案层 UV(suv) → 填色贴图 UV 的仿射（区域图固定内容取景，SDF 取景随底座变化） */
+ uniform vec2 uPaintUvScale;
+ uniform vec2 uPaintUvOffset;
+ 
+ /* 视图变换：屏幕坐标映射回 SDF 纹理坐标（缩放/平移） */
+ uniform vec2 uViewScale;
+ uniform vec2 uViewOffset;
+ 
+ /* SDF 参数 */
+@@ -738,20 +743,21 @@ void main() {
+ <script src="js/matrix.js"></script>
+ <script src="js/parse-svg-path.js"></script>
+ <script src="js/svg-path-contours.js"></script>
+ <script src="js/svg-parser.js"></script>
+ <script src="js/contours.js"></script>
+ <script src="js/albedo.js"></script>
+ <script src="js/sdf.js"></script>
+ <script src="js/stroke-sdf.js"></script>
+ <script src="js/base-sdf.js"></script>
+ <script src="js/region-fill.js"></script>
++<script src="js/regionize.js"></script>
+ <script src="js/materials.js"></script>
+ <script src="js/lighting.js"></script>
+ <script src="js/shader.js"></script>
+ <script src="js/renderer.js"></script>
+ <script src="js/exporter.js"></script>
+ <script src="js/sample-svg.js"></script>
+ <script src="js/help.js"></script>
+ <script src="js/ui.js"></script>
+ <script src="js/ai.js"></script>
+ <script src="js/main.js"></script>
+diff --git a/js/exporter.js b/js/exporter.js
+index 16a9945..d21be35 100644
+--- a/js/exporter.js
++++ b/js/exporter.js
+@@ -11,20 +11,22 @@
+   let exportRenderer = null;
+   let exportRoot = null;
+   let exportSprite = null;       // 图案层
+   let exportBaseSprite = null;   // 底板层
+   let exportFilter = null;
+   let exportBaseFilter = null;
+   let exportTexture = null;
+   let exportBaseTexture = null;
+   let exportAlbedoTexture = null;
+   let exportPaintTexture = null;
++  let exportRegionIdTexture = null;
++  let exportRegionColorTexture = null;
+ 
+   function downloadBlob(blob, name) {
+     const a = document.createElement('a');
+     const url = URL.createObjectURL(blob);
+     a.href = url;
+     a.download = name;
+     document.body.appendChild(a);
+     a.click();
+     a.remove();
+     setTimeout(() => URL.revokeObjectURL(url), 3000);
+@@ -45,20 +47,22 @@
+     /* 双 Pass：底板 + 图案，与预览同一份着色器（uPass 分流） */
+     const patternUniforms = NS.shader.createUniforms();
+     const baseUniforms = NS.shader.createUniforms();
+     patternUniforms.uPass = 1;
+     baseUniforms.uPass = 0;
+     [patternUniforms, baseUniforms].forEach(u => {
+       u.uSdfTex = PIXI.Texture.WHITE;
+       u.uBaseSdfTex = PIXI.Texture.WHITE;
+       u.uAlbedoTex = PIXI.Texture.WHITE;
+       u.uPaintTex = PIXI.Texture.WHITE;
++      u.uIdTex = PIXI.Texture.WHITE;
++      u.uRegionColorTex = PIXI.Texture.WHITE;
+     });
+     const frag = NS.shader.stripPrecisionLine(NS.shader.readFragmentSrc());
+     exportBaseFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, baseUniforms);
+     exportBaseFilter.resolution = 0;
+     exportFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, patternUniforms);
+     exportFilter.resolution = 0;
+ 
+     exportBaseSprite = new PIXI.Sprite(PIXI.Texture.WHITE);
+     exportBaseSprite.position.set(0, 0);
+     exportBaseSprite.filters = [exportBaseFilter];
+@@ -205,20 +209,31 @@
+         const paint = NS.regionFill.rasterizePaint(state.region, state.fill.fills);
+         if (paint) {
+           exportPaintTexture = PIXI.Texture.fromBuffer(paint.pixels, paint.res, paint.res, {
+             scaleMode: PIXI.SCALE_MODES.LINEAR,
+             mipmap: PIXI.MIPMAP_MODES.ON,
+             alphaMode: PIXI.ALPHA_MODES.NPM,
+           });
+         }
+       }
+       exportFilter.uniforms.uPaintTex = exportPaintTexture || PIXI.Texture.WHITE;
++      /* 区域 id 贴图 + 颜色覆盖贴图（P1 区域级编辑）：与 SDF 分辨率无关，独立 sampler + NPM 直通 */
++      if (exportRegionIdTexture) { exportRegionIdTexture.destroy(true); exportRegionIdTexture = null; }
++      if (exportRegionColorTexture) { exportRegionColorTexture.destroy(true); exportRegionColorTexture = null; }
++      if (state.regionGraph) {
++        const idOut = NS.regionize.idPixels(state.regionGraph);
++        exportRegionIdTexture = PIXI.Texture.fromBuffer(idOut.pixels, idOut.res, idOut.res, { scaleMode: PIXI.SCALE_MODES.LINEAR, mipmap: PIXI.MIPMAP_MODES.ON, alphaMode: PIXI.ALPHA_MODES.NPM });
++        const cOut = NS.regionize.colorOverridePixels(state.regionGraph);
++        exportRegionColorTexture = PIXI.Texture.fromBuffer(cOut.pixels, cOut.res, cOut.res, { scaleMode: PIXI.SCALE_MODES.LINEAR, mipmap: PIXI.MIPMAP_MODES.ON, alphaMode: PIXI.ALPHA_MODES.NPM });
++      }
++      exportFilter.uniforms.uIdTex = exportRegionIdTexture || PIXI.Texture.WHITE;
++      exportFilter.uniforms.uRegionColorTex = exportRegionColorTexture || PIXI.Texture.WHITE;
+       const baseTex = exportBaseTexture || PIXI.Texture.WHITE;
+       exportBaseFilter.uniforms.uBaseSdfTex = baseTex;
+       exportFilter.uniforms.uBaseSdfTex = baseTex;
+ 
+       [exportSprite, exportBaseSprite].forEach(s => {
+         s.width = res;
+         s.height = res;
+       });
+       /* 图层显隐跟随（所见即所得） */
+       exportSprite.visible = state.patternVisible !== false;
+diff --git a/js/main.js b/js/main.js
+index 11e9754..53c19b7 100644
+--- a/js/main.js
++++ b/js/main.js
+@@ -361,20 +361,29 @@
+ 
+   /* 区域 id → 填色贴图重绘并上传（零 SDF 重算） */
+   function applyPaint() {
+     const out = NS.regionFill.rasterizePaint(state.region, state.fill.fills);
+     state.fill.on = !!out;
+     NS.renderer.setPaint(out);
+     sync();
+     NS.ui.updateFill();
+   }
+ 
++  /* 区域编辑：id 贴图 + 颜色覆盖贴图上传（零 SDF 重算；regionGraph 为 null 时回落到白纹理） */
++  function applyRegionTextures() {
++    const rg = state.regionGraph;
++    NS.renderer.setRegionTextures(
++      rg ? NS.regionize.idPixels(rg) : null,
++      rg ? NS.regionize.colorOverridePixels(rg) : null
++    );
++  }
++
+   /* ================= 参数路由 ================= */
+ 
+   const TEX_KEYMAP = { texDensity: 'density', texDepth: 'depth', texBlur: 'blur', texAngle: 'angle', texFalloff: 'falloff' };
+   const LIGHT_KEYMAP = { lightIntensity: 'intensity', ambientLight: 'ambient', fillIntensity: 'fill' };
+   /* 底座几何参数：变更需重算底座 SDF。形状 / 边框宽度不改变取景盒
+    * （底座足迹 = 半径 R 的圆盘，形状无关；边框环完全在 R 内）→ 图案 SDF 复用
+    * （skipShape 快路径）。底板大小是图层 UV 变换（纹理域裁切与渲染倍率无关），
+    * 同样复用图案 SDF；仅底座开关（取景盒是否需为圆盘留空间）触发全量重建。 */
+   const BASE_GEOM_KEYMAP = { baseShape: 'shape', baseBorderWidth: 'borderWidth' };
+ 
+@@ -613,20 +622,21 @@
+       state.region = NS.regionFill.build(parsed, geom);
+     } catch (err) {
+       console.warn('[区域填色] 区域识别失败：', err);
+     }
+     /* 区域编辑：区域图与填色区域图并存，换图重建；识别失败则保持空（仅日志） */
+     state.regionGraph = null;
+     state.selection = { ids: new Set(), hover: 0 };
+     state.regionHistory = [];
+     try {
+       state.regionGraph = NS.regionize.build(parsed, geom);
++      applyRegionTextures();
+     } catch (err) {
+       console.warn('[区域编辑] 区域识别失败：', err);
+     }
+     NS.renderer.setFillMode(false);
+     NS.renderer.setPaint(null);
+     NS.ui.updateFill();
+ 
+     await rebuildSdf();
+   }
+ 
+@@ -840,20 +850,21 @@
+       state.svgText = '';
+       state.svgSource = 'local-upload';
+       /* 区域图与填色随图案一起清空 */
+       state.region = null;
+       state.svgSig = '';
+       state.fill = { tool: 'off', color: state.fill.color, fills: {}, on: false, history: [] };
+       /* 区域编辑随图案一起清空 */
+       state.regionGraph = null;
+       state.selection = { ids: new Set(), hover: 0 };
+       state.regionHistory = [];
++      applyRegionTextures();
+       NS.renderer.setFillMode(false);
+       NS.renderer.setPaint(null);
+       NS.ui.setFileInfoCleared();
+       NS.ui.setThumb(null);
+       NS.ui.updateFill();
+       rebuildSdf();
+     },
+ 
+     onLoadSample() {
+       loadSvg(NS.sampleSvg, '内置示例.svg', 'local-upload');
+diff --git a/js/renderer.js b/js/renderer.js
+index db432fa..5ecf24b 100644
+--- a/js/renderer.js
++++ b/js/renderer.js
+@@ -18,20 +18,22 @@
+   let patternSprite = null;
+   let baseSprite = null;
+   let filter = null;       // 图案层
+   let baseFilter = null;   // 底板层
+   let sdfInfo = null;
+   let baseSdfInfo = null;
+   let sdfTexture = null;
+   let baseTexture = null;
+   let albedoTexture = null;
+   let paintTexture = null;
++  let regionIdTexture = null;
++  let regionColorTexture = null;
+   let baseFit = 1;
+   let zoom = 1;
+   let aaPx = 1.3;
+   let viewPos = { x: 0, y: 0 };
+   let onViewChange = null;
+   let onPick = null;          /* 填色取点回调（仅填色模式且判定为点击时触发） */
+   let onLayerZoom = null;     /* 滚轮缩放当前图层（f, clientX, clientY） */
+   let onLayerDrag = null;     /* 拖拽移动当前图层（dx, dy CSS 像素） */
+   let extentProvider = null;  /* 返回徽章 UV 的取景包围盒 [x0,y0,x1,y1] */
+   let fillMode = false;
+@@ -70,20 +72,22 @@
+     wrap.appendChild(app.view);
+ 
+     /* Filter 仅初始化一次（约束：禁止频繁新建 Filter 实例） */
+     uniforms.uPass = 1;      /* 图案层 Pass */
+     baseUniforms.uPass = 0;  /* 底板层 Pass */
+     [uniforms, baseUniforms].forEach(u => {
+       u.uSdfTex = PIXI.Texture.WHITE;
+       u.uBaseSdfTex = PIXI.Texture.WHITE;
+       u.uAlbedoTex = PIXI.Texture.WHITE;
+       u.uPaintTex = PIXI.Texture.WHITE;
++      u.uIdTex = PIXI.Texture.WHITE;
++      u.uRegionColorTex = PIXI.Texture.WHITE;
+     });
+ 
+     const frag = NS.shader.stripPrecisionLine(NS.shader.readFragmentSrc());
+     baseFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, baseUniforms);
+     baseFilter.resolution = 0;
+     filter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, uniforms);
+     filter.resolution = 0;
+ 
+     baseSprite = new PIXI.Sprite(PIXI.Texture.WHITE);
+     baseSprite.position.set(0, 0);
+@@ -308,20 +312,45 @@
+     if (out && out.pixels) {
+       paintTexture = PIXI.Texture.fromBuffer(out.pixels, out.res, out.res, {
+         scaleMode: PIXI.SCALE_MODES.LINEAR,
+         mipmap: PIXI.MIPMAP_MODES.ON,
+         alphaMode: PIXI.ALPHA_MODES.NPM,
+       });
+     }
+     if (filter) filter.uniforms.uPaintTex = paintTexture || PIXI.Texture.WHITE;
+   }
+ 
++  /* 区域 id 贴图 + 颜色覆盖贴图（P1 区域级编辑）：idOut/colorOut = { pixels, res } 或 null。
++   * 与 setPaint 同构：独立 sampler + NPM 直通，避免预乘破坏 id（R+G 16bit）/ 覆盖色数据通道。 */
++  function setRegionTextures(idOut, colorOut) {
++    if (regionIdTexture) { regionIdTexture.destroy(true); regionIdTexture = null; }
++    if (idOut && idOut.pixels) {
++      regionIdTexture = PIXI.Texture.fromBuffer(idOut.pixels, idOut.res, idOut.res, {
++        scaleMode: PIXI.SCALE_MODES.LINEAR,
++        mipmap: PIXI.MIPMAP_MODES.ON,
++        alphaMode: PIXI.ALPHA_MODES.NPM,
++      });
++    }
++    if (regionColorTexture) { regionColorTexture.destroy(true); regionColorTexture = null; }
++    if (colorOut && colorOut.pixels) {
++      regionColorTexture = PIXI.Texture.fromBuffer(colorOut.pixels, colorOut.res, colorOut.res, {
++        scaleMode: PIXI.SCALE_MODES.LINEAR,
++        mipmap: PIXI.MIPMAP_MODES.ON,
++        alphaMode: PIXI.ALPHA_MODES.NPM,
++      });
++    }
++    if (filter) {
++      filter.uniforms.uIdTex = regionIdTexture || PIXI.Texture.WHITE;
++      filter.uniforms.uRegionColorTex = regionColorTexture || PIXI.Texture.WHITE;
++    }
++  }
++
+   /* 屏幕坐标 → 徽章 UV（相机变换后的 0..1 空间；图层变换由 main 继续做逆变换） */
+   function screenToSdfUv(clientX, clientY) {
+     if (!app || !sdfInfo) return null;
+     const rect = app.view.getBoundingClientRect();
+     const l = viewToLocal(clientX - rect.left, clientY - rect.top);
+     return [l.x + 0.5, l.y + 0.5];
+   }
+ 
+   /* 填色模式：画布光标改为十字；拖拽移动图层仍保留（点击 / 拖拽按位移阈值区分） */
+   function setFillMode(on) {
+@@ -448,21 +477,21 @@
+   /* 边缘抗锯齿宽度（SDF 像素）：1.3 屏幕像素折算，限制在 [0.2, 4] 防止极端缩放闪烁 */
+   function updateAa() {
+     if (!sdfInfo || !wrapEl || !app) { aaPx = 1.3; return; }
+     const dpr = app.renderer.view.width / Math.max(1, wrapEl.clientWidth);
+     const screenTexels = sdfInfo.res * baseFit * zoom * dpr;
+     aaPx = Math.min(4, Math.max(0.2, (1.3 * sdfInfo.res) / Math.max(1, screenTexels)));
+     if (onViewChange) onViewChange();
+   }
+ 
+   NS.renderer = {
+-    init, setSdf, setBaseSdf, setPaint, clearSdf, fit, zoomBy, updateAa,
++    init, setSdf, setBaseSdf, setPaint, setRegionTextures, clearSdf, fit, zoomBy, updateAa,
+     readStats, diagnose, captureThumbnail, screenToSdfUv, setFillMode,
+     setLayerVisibility, extentOf,
+     get aaPx() { return aaPx; },
+     get sdfVisible() { return !!((patternSprite && patternSprite.visible) || (baseSprite && baseSprite.visible)); },
+     get uniforms() { return filter ? filter.uniforms : uniforms; },
+     get baseUniforms() { return baseFilter ? baseFilter.uniforms : baseUniforms; },
+     get gl() { return app ? app.renderer.gl : null; },
+     get zoom() { return zoom; },
+     get pixelSize() { return displaySize(); },
+     get layerRoot() { return layerRoot; },
+

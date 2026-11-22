@@ -1,0 +1,188 @@
+5709f4a feat(region): wire regionGraph into load/clear/reset state
+
+=== diff -U10 ===
+
+diff --git a/js/main.js b/js/main.js
+index c8d5009..11e9754 100644
+--- a/js/main.js
++++ b/js/main.js
+@@ -57,20 +57,25 @@
+       /* 图层调试视图（底座面板）：0 = 正常合成，1 = 只底色，2 = 只底座边框，3 = 只图案 */
+       baseDebug: 0,
+       /* 区域填色：region = 换图时构建的封闭区域图（固定 1024² 内容取景，与底座无关）；
+        * fill.fills = 区域 id → #rrggbb，fill.on = 填色贴图已上传（着色器开关） */
+       region: null,
+       fill: { tool: 'off', color: '#C0392B', fills: {}, on: false, history: [] },
+       svgSig: '',
+       /* 线稿材质增强：按 SDF 统计的墨线典型半宽自动判定线稿；
+        * boost = 增强强度（同时缩放高度收敛/宽化高光/金属补光），relief = 线条立体感 */
+       lineArt: { enabled: true, boost: 1, relief: 0.35 },
++      /* 区域编辑：regionGraph = regionize.build 输出（彩色区域图，与 regionFill 的空白区填色并存）；
++       * selection = 选中集 + 悬浮 id；regionHistory = 区域编辑撤销栈 */
++      regionGraph: null,
++      selection: { ids: new Set(), hover: 0 },
++      regionHistory: [],
+     };
+   }
+ 
+   let state = defaultState();
+ 
+   /* ================= 快照（方案存档） ================= */
+ 
+   const SNAPSHOT_KEY = 'badge.snapshots';
+   let snapshots = loadSnapshots();
+ 
+@@ -107,20 +112,22 @@
+       patternVisible: state.patternVisible,
+       baseVisible: state.baseVisible,
+       unlit: state.unlit,
+       baseDebug: state.baseDebug,
+       /* 区域填色：区域 id 与图案强绑定，恢复时用 svgSig 校验是否同一份图案 */
+       fill: {
+         color: state.fill.color,
+         fills: { ...state.fill.fills },
+         svgSig: state.svgSig,
+       },
++      /* 区域编辑：只序列化可编辑 regions 数组（不含 ids Int32Array） */
++      regions: state.regionGraph ? state.regionGraph.regions.map(r => ({ ...r })) : null,
+       lineArt: { ...state.lineArt },
+       renderMode: state.renderMode,
+       source: state.svgSource || 'local-upload',
+     };
+   }
+ 
+   /* 把快照参数覆盖回当前状态（含材质细调、底座、图案层、光源），并触发重渲染 */
+   function applySnapshotParams(p) {
+     if (!p) return;
+     state.mat = { ...(NS.materials.PRESETS[p.mat.key] || NS.materials.PRESETS.gold), key: p.mat.key };
+@@ -180,20 +187,32 @@
+     if (p.lineArt) state.lineArt = { ...state.lineArt, ...p.lineArt };
+ 
+     /* 区域填色：仅当快照与当前图案一致时恢复（区域 id 与图案强绑定，错位会串色） */
+     if (p.fill && p.fill.svgSig && state.region && p.fill.svgSig === state.svgSig) {
+       state.fill.fills = { ...(p.fill.fills || {}) };
+       state.fill.history = [];
+       if (p.fill.color) state.fill.color = p.fill.color;
+       applyPaint();
+     }
+ 
++    /* 区域编辑：仅当快照与当前图案一致时，按 region id 对齐恢复可编辑字段（本任务只恢复 state） */
++    if (p.regions && p.regions.length && state.regionGraph && p.fill && p.fill.svgSig === state.svgSig) {
++      for (const saved of p.regions) {
++        const r = state.regionGraph.regions[saved.id - 1];
++        if (r) {
++          r.name = saved.name; r.colorOverride = saved.colorOverride; r.material = saved.material;
++          r.heightOffset = saved.heightOffset; r.visible = saved.visible; r.locked = saved.locked; r.z = saved.z;
++        }
++      }
++      state.regionHistory = [];
++    }
++
+     /* 渲染模式可能改变几何提取路径，需重建 geom（失败则回退） */
+     if (p.renderMode && p.renderMode !== state.renderMode && state.parsed) {
+       const prevMode = state.renderMode;
+       state.renderMode = p.renderMode;
+       const geom = buildGeom(state.parsed, svgDim(state.parsed));
+       if (geom) {
+         state.geom = geom;
+         NS.ui.setFileInfo(state.svgName, state.parsed, geom);
+       } else {
+         state.renderMode = prevMode;
+@@ -588,20 +607,29 @@
+     /* 区域填色：换图重建封闭区域图并清空填色（区域 id 与图案强绑定） */
+     const prevColor = state.fill.color;
+     state.fill = { tool: 'off', color: prevColor, fills: {}, on: false, history: [] };
+     state.svgSig = svgSig(text);
+     state.region = null;
+     try {
+       state.region = NS.regionFill.build(parsed, geom);
+     } catch (err) {
+       console.warn('[区域填色] 区域识别失败：', err);
+     }
++    /* 区域编辑：区域图与填色区域图并存，换图重建；识别失败则保持空（仅日志） */
++    state.regionGraph = null;
++    state.selection = { ids: new Set(), hover: 0 };
++    state.regionHistory = [];
++    try {
++      state.regionGraph = NS.regionize.build(parsed, geom);
++    } catch (err) {
++      console.warn('[区域编辑] 区域识别失败：', err);
++    }
+     NS.renderer.setFillMode(false);
+     NS.renderer.setPaint(null);
+     NS.ui.updateFill();
+ 
+     await rebuildSdf();
+   }
+ 
+   let sdfJob = 0; // 竞态令牌：仅最后一次构建生效
+   let fitOnNextBuild = false; // 底板开关后重新适配相机
+ 
+@@ -766,58 +794,66 @@
+       const prevRes = state.previewRes;
+       const parsed = state.parsed, geom = state.geom, svgName = state.svgName, svgText = state.svgText;
+       /* 渲染模式是用户选择而非材质参数，重置时保留（文档 D5） */
+       const renderMode = state.renderMode, effectiveMode = state.effectiveMode;
+       /* 底座与图案层位置是用户设计选择（非材质参数），重置时保留（计划 D8）；
+        * 区域填色同属设计选择，一并保留（区域图与图案绑定，不重建） */
+       const base = state.base, baseSdf = state.baseSdf;
+       const patternTransform = state.patternTransform, baseTransform = state.baseTransform;
+       const layerMode = state.layerMode, patternVisible = state.patternVisible, baseVisible = state.baseVisible;
+       const region = state.region, fill = state.fill, sig = state.svgSig;
++      const regionGraph = state.regionGraph, selection = state.selection, regionHistory = state.regionHistory;
+       state = defaultState();
+       NS.ui.setState(state);
+       state.parsed = parsed;
+       state.geom = geom;
+       state.svgName = svgName;
+       state.svgText = svgText;
+       state.renderMode = renderMode;
+       state.effectiveMode = effectiveMode;
+       state.base = base;
+       state.baseSdf = baseSdf;
+       state.patternTransform = patternTransform;
+       state.baseTransform = baseTransform;
+       state.layerMode = layerMode;
+       state.patternVisible = patternVisible;
+       state.baseVisible = baseVisible;
+       state.region = region;
+       state.fill = fill;
+       state.svgSig = sig;
++      state.regionGraph = regionGraph;
++      state.selection = selection;
++      state.regionHistory = regionHistory;
+       NS.renderer.setFillMode(state.fill.tool !== 'off');
+       NS.ui.resetAll();
+       if (state.previewRes !== prevRes || !state.sdf) rebuildSdf();
+       else if (state.base.enabled && !state.baseSdf) scheduleRebuild();
+       else sync();
+       NS.ui.toast('参数已重置为默认值');
+     },
+ 
+     /* 移除图案：底座（若开启）独立渲染；无图案且底座关闭 → 空画布 */
+     onClearSvg() {
+       state.parsed = null;
+       state.geom = null;
+       state.effectiveMode = null;
+       state.svgName = '';
+       state.svgText = '';
+       state.svgSource = 'local-upload';
+       /* 区域图与填色随图案一起清空 */
+       state.region = null;
+       state.svgSig = '';
+       state.fill = { tool: 'off', color: state.fill.color, fills: {}, on: false, history: [] };
++      /* 区域编辑随图案一起清空 */
++      state.regionGraph = null;
++      state.selection = { ids: new Set(), hover: 0 };
++      state.regionHistory = [];
+       NS.renderer.setFillMode(false);
+       NS.renderer.setPaint(null);
+       NS.ui.setFileInfoCleared();
+       NS.ui.setThumb(null);
+       NS.ui.updateFill();
+       rebuildSdf();
+     },
+ 
+     onLoadSample() {
+       loadSvg(NS.sampleSvg, '内置示例.svg', 'local-upload');
+

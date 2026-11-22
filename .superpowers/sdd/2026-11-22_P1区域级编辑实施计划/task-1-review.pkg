@@ -1,0 +1,678 @@
+8e59073 feat(region): add regionize color-connected-components graph
+
+=== diff --stat ===
+
+ js/regionize.js | 389 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ test-region.cjs | 266 ++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 655 insertions(+)
+
+=== diff -U10 ===
+
+diff --git a/js/regionize.js b/js/regionize.js
+new file mode 100644
+index 0000000..1e1c88b
+--- /dev/null
++++ b/js/regionize.js
+@@ -0,0 +1,389 @@
++/*!
++ * regionize.js — 彩色区域图（Region Graph）识别
++ * 职责：
++ *  1. 颜色量化：把导入 SVG 的彩色 albedo 聚成 ≤MAX_COLORS 个代表色（中位切分）
++ *  2. 连通域：按色连通域（4 邻域、同代表色才连通）识别区域，碎屑并入最近同色大分量
++ *  3. kind/层级推断：文字 / 描边 / 外框 / 填充 + 父子包含关系
++ * 设计约束：
++ *  - 区域 id 图固定 1024² + 内容包围盒取景（与 SDF 同源 fit），id 稳定
++ *  - 纯函数，无 PixiJS 依赖；build() 依赖 albedo.rasterize 的 canvas，浏览器专属
++ */
++(function () {
++  'use strict';
++  const NS = window.Badge = window.Badge || {};
++
++  const RES = 1024;          // 区域图固定分辨率（id 稳定性依赖此常量不被运行时改动）
++  const PAD = 0.03;          // 取景留白比例
++  const MAX_COLORS = 12;     // 量化代表色上限
++  const MIN_AREA = 24;       // 最小区域面积（px² @1024），过滤描边/抗锯齿碎屑
++  const ALPHA_MIN = 20;      // albedo alpha 覆盖阈值（与 build 的 coverage 同源）
++  const STROKE_ASPECT = 0.12;// 描边判定：bbox 短边/长边 < 此值
++
++  /* ================= 颜色量化（中位切分） ================= */
++
++  // 从打包 24bit 色提取单通道（ch: 0=r,1=g,2=b）
++  function channel(packed, ch) {
++    return ch === 0 ? (packed >> 16) & 255 : ch === 1 ? (packed >> 8) & 255 : packed & 255;
++  }
++
++  // 桶内 RGB 最大跨度与对应通道
++  function colorSpan(bucket) {
++    let rmin = 255, rmax = 0, gmin = 255, gmax = 0, bmin = 255, bmax = 0;
++    for (const p of bucket) {
++      const r = (p[1] >> 16) & 255, g = (p[1] >> 8) & 255, b = p[1] & 255;
++      if (r < rmin) rmin = r; if (r > rmax) rmax = r;
++      if (g < gmin) gmin = g; if (g > gmax) gmax = g;
++      if (b < bmin) bmin = b; if (b > bmax) bmax = b;
++    }
++    const rs = rmax - rmin, gs = gmax - gmin, bs = bmax - bmin;
++    if (rs >= gs && rs >= bs) return { span: rs, ch: 0 };
++    if (gs >= bs) return { span: gs, ch: 1 };
++    return { span: bs, ch: 2 };
++  }
++
++  /**
++   * 中位切分量化：把 albedo 的非透明像素聚成 ≤maxColors 个代表色
++   * @param albedo Uint8Array RGBA8（长度 = 像素数 × 4）
++   * @param maxColors 代表色上限
++   * @returns { palette:[[r,g,b]...], index:Int8Array(n) }
++   *          index[i] = 代表色号（1..palette.length），透明 = 0
++   */
++  function quantize(albedo, maxColors) {
++    const n = albedo.length >> 2;
++    const index = new Int8Array(n);
++    const max = maxColors != null ? maxColors : MAX_COLORS;
++
++    // 收集非透明像素 [albedoIndex, packedRgb]（打包 24bit 省内存）
++    const px = [];
++    for (let i = 0; i < n; i++) {
++      const o = i << 2;
++      if (albedo[o + 3] > ALPHA_MIN) {
++        px.push([i, (albedo[o] << 16) | (albedo[o + 1] << 8) | albedo[o + 2]]);
++      }
++    }
++    if (!px.length) return { palette: [], index };
++
++    // 中位切分：沿最大跨度通道按中位数二分，直到桶数 = max
++    const buckets = [px];
++    while (buckets.length < max) {
++      let bi = -1, bch = -1, bspan = 0;
++      for (let b = 0; b < buckets.length; b++) {
++        const s = colorSpan(buckets[b]);
++        if (s.span > bspan) { bspan = s.span; bi = b; bch = s.ch; }
++      }
++      if (bi < 0 || bspan <= 0) break;   // 无可再分的桶（单色）
++      const bucket = buckets[bi];
++      bucket.sort((p, q) => channel(p[1], bch) - channel(q[1], bch));
++      const mid = bucket.length >> 1;
++      const left = bucket.slice(0, mid);
++      const right = bucket.slice(mid);
++      if (!left.length || !right.length) break;
++      buckets.splice(bi, 1, left, right);
++    }
++
++    // 每桶均值作代表色
++    const palette = buckets.map(bucket => {
++      let r = 0, g = 0, bl = 0;
++      for (const p of bucket) { r += (p[1] >> 16) & 255; g += (p[1] >> 8) & 255; bl += p[1] & 255; }
++      const k = bucket.length;
++      return [Math.round(r / k), Math.round(g / k), Math.round(bl / k)];
++    });
++    for (let b = 0; b < buckets.length; b++) {
++      for (const p of buckets[b]) index[p[0]] = b + 1;
++    }
++    return { palette, index };
++  }
++
++  /* ================= 连通域 ================= */
++
++  function centerDist2(b0, b1) {
++    const cx0 = (b0[0] + b0[2]) / 2, cy0 = (b0[1] + b0[3]) / 2;
++    const cx1 = (b1[0] + b1[2]) / 2, cy1 = (b1[1] + b1[3]) / 2;
++    const dx = cx0 - cx1, dy = cy0 - cy1;
++    return dx * dx + dy * dy;
++  }
++
++  /**
++   * 4 邻域 BFS：相邻且同代表色才连通。
++   * @param index    quantize 输出 index（0=透明，>0=代表色号）
++   * @param coverage 每像素是否参与（coverage[i] 真值；build 中 = alpha>20）
++   * @returns { ids:Int32Array, comps:[{cidx,area,bbox}] }
++   *          ids[i] = 区域 id（1..count，0=无）；comps[i] 对应区域 id i+1
++   *          area<minArea 的碎屑并入最近同色大分量（无则丢弃）
++   */
++  function components(index, coverage, w, h, minArea) {
++    const n = w * h;
++    const min = minArea != null ? minArea : MIN_AREA;
++    const ids = new Int32Array(n);
++    const queue = new Int32Array(n);
++    const raw = [null];   // raw[tempId] = { cidx, area, bbox }（tempId 从 1 起）
++
++    for (let s = 0; s < n; s++) {
++      if (!coverage[s] || !index[s] || ids[s]) continue;
++      const cidx = index[s];
++      const id = raw.length;
++      const comp = { cidx, area: 0, bbox: [w, h, -1, -1] };
++      raw.push(comp);
++      let head = 0, tail = 0;
++      queue[tail++] = s; ids[s] = id;
++      while (head < tail) {
++        const i = queue[head++];
++        comp.area++;
++        const x = i % w, y = (i / w) | 0;
++        if (x < comp.bbox[0]) comp.bbox[0] = x;
++        if (y < comp.bbox[1]) comp.bbox[1] = y;
++        if (x > comp.bbox[2]) comp.bbox[2] = x;
++        if (y > comp.bbox[3]) comp.bbox[3] = y;
++        if (x > 0)     { const j = i - 1;   if (coverage[j] && !ids[j] && index[j] === cidx) { ids[j] = id; queue[tail++] = j; } }
++        if (x < w - 1) { const j = i + 1;   if (coverage[j] && !ids[j] && index[j] === cidx) { ids[j] = id; queue[tail++] = j; } }
++        if (y > 0)     { const j = i - w;   if (coverage[j] && !ids[j] && index[j] === cidx) { ids[j] = id; queue[tail++] = j; } }
++        if (y < h - 1) { const j = i + w;   if (coverage[j] && !ids[j] && index[j] === cidx) { ids[j] = id; queue[tail++] = j; } }
++      }
++    }
++
++    const next = raw.length - 1;
++    // 大分量保留；碎屑并入最近同色大分量（或丢弃）
++    const large = [];
++    const finalOf = new Int32Array(next + 1);
++    let count = 0;
++    for (let t = 1; t <= next; t++) {
++      if (raw[t].area >= min) { finalOf[t] = ++count; large.push(t); }
++    }
++    const remap = new Int32Array(next + 1);
++    for (let t = 1; t <= next; t++) {
++      if (raw[t].area >= min) { remap[t] = finalOf[t]; continue; }
++      let best = -1, bestD = Infinity;
++      for (const L of large) {
++        if (raw[L].cidx !== raw[t].cidx) continue;
++        const d = centerDist2(raw[t].bbox, raw[L].bbox);
++        if (d < bestD) { bestD = d; best = L; }
++      }
++      remap[t] = best >= 0 ? finalOf[best] : 0;
++    }
++
++    // 最终 comps（0-indexed，comps[i] 对应区域 id i+1），碎屑并入其目标大分量
++    const comps = [];
++    for (let f = 1; f <= count; f++) {
++      const t = large[f - 1];   // large 按 tempId 升序，finalOf[t] == f
++      comps.push({ cidx: raw[t].cidx, area: raw[t].area, bbox: raw[t].bbox.slice() });
++    }
++    for (let t = 1; t <= next; t++) {
++      if (raw[t].area >= min) continue;
++      const f = remap[t];
++      if (!f) continue;
++      const c = comps[f - 1];
++      c.area += raw[t].area;
++      const b = raw[t].bbox;
++      if (b[0] < c.bbox[0]) c.bbox[0] = b[0];
++      if (b[1] < c.bbox[1]) c.bbox[1] = b[1];
++      if (b[2] > c.bbox[2]) c.bbox[2] = b[2];
++      if (b[3] > c.bbox[3]) c.bbox[3] = b[3];
++    }
++    for (let i = 0; i < n; i++) {
++      if (ids[i]) ids[i] = remap[ids[i]];
++    }
++    return { ids, comps };
++  }
++
++  /* ================= kind / 层级 ================= */
++
++  /**
++   * 推断区域 kind。
++   * @param comp { area, bbox:[x0,y0,x1,y1] }
++   * @param ctx  { textArea=0, maxArea=comp.area, center=[512,512] }
++   * @returns 'text' | 'stroke' | 'frame' | 'fill'
++   */
++  function kindOf(comp, ctx) {
++    ctx = ctx || {};
++    const textArea = ctx.textArea || 0;
++    const maxArea = ctx.maxArea != null ? ctx.maxArea : comp.area;
++    const center = ctx.center || [RES >> 1, RES >> 1];
++    const b = comp.bbox;
++    // 1) 文字 entry 覆盖像素 → text
++    if (textArea > 0) return 'text';
++    // 2) 描边：bbox 极扁（短边/长边 < 0.12）且面积较小（非最大区域）
++    const w = b[2] - b[0], h = b[3] - b[1];
++    const long = Math.max(w, h), short = Math.min(w, h);
++    if (long > 0 && short / long < STROKE_ASPECT && comp.area < maxArea) return 'stroke';
++    // 3) 外框：面积占比最大且含中心
++    if (comp.area === maxArea &&
++        center[0] >= b[0] && center[0] <= b[2] &&
++        center[1] >= b[1] && center[1] <= b[3]) return 'frame';
++    // 4) 其余
++    return 'fill';
++  }
++
++  /**
++   * 最近父区：region B 的 bbox 被 region A 完全包含 → B.parentId = A.id。
++   * @param idx  子区在 comps 中的下标（0-based）
++   * @param comps 区域数组（0-based，comps[i].bbox）
++   * @returns 最近（最小 bbox 面积）完全包含者的 id（1-based），无则 null
++   */
++  function parentOf(idx, comps) {
++    const me = comps[idx];
++    if (!me) return null;
++    const x0 = me.bbox[0], y0 = me.bbox[1], x1 = me.bbox[2], y1 = me.bbox[3];
++    let best = null, bestArea = Infinity;
++    for (let i = 0; i < comps.length; i++) {
++      if (i === idx) continue;
++      const b = comps[i].bbox;
++      const contains = b[0] <= x0 && b[1] <= y0 && b[2] >= x1 && b[3] >= y1;
++      const strictlyLarger = b[0] < x0 || b[1] < y0 || b[2] > x1 || b[3] > y1;
++      if (!contains || !strictlyLarger) continue;
++      const a = (b[2] - b[0]) * (b[3] - b[1]);
++      if (a < bestArea) { bestArea = a; best = i; }
++    }
++    return best === null ? null : best + 1;
++  }
++
++  // z 序：描边/文字在填充之上
++  function zOf(kind) {
++    return (kind === 'stroke' || kind === 'text') ? 1 : 0;
++  }
++
++  const KIND_LABELS = { fill: '填充', stroke: '描边', text: '文字', frame: '外框' };
++  function defaultName(kind, id) {
++    return (KIND_LABELS[kind] || '区域') + ' ' + id;
++  }
++
++  function toHex(rgb) {
++    if (!rgb) return '#000000';
++    const hex = v => (v < 0 ? 0 : v > 255 ? 255 : v).toString(16).padStart(2, '0');
++    return '#' + hex(rgb[0]) + hex(rgb[1]) + hex(rgb[2]);
++  }
++
++  /* ================= 栅格化（仅 build 使用，浏览器专属） ================= */
++
++  // 文字 entry 覆盖掩膜（与 albedo.rasterize 同仿射/同字体）
++  function rasterTextCoverage(entries, base, N) {
++    const c = document.createElement('canvas');
++    c.width = N; c.height = N;
++    const ctx = c.getContext('2d', { willReadFrequently: true });
++    ctx.clearRect(0, 0, N, N);
++    ctx.fillStyle = '#000';
++    for (const e of entries) {
++      if (e.kind !== 'text') continue;
++      ctx.save();
++      ctx.setTransform(base.a, base.b, base.c, base.d, base.e, base.f);
++      if (e.m) ctx.transform(e.m[0], e.m[1], e.m[2], e.m[3], e.m[4], e.m[5]);
++      ctx.font = `${e.weight !== 'normal' ? e.weight + ' ' : ''}${e.size}px ${e.family}`;
++      ctx.textAlign = e.anchor === 'middle' ? 'center' : e.anchor === 'end' ? 'right' : 'left';
++      ctx.fillText(e.text, e.x, e.y);
++      ctx.restore();
++    }
++    const img = ctx.getImageData(0, 0, N, N).data;
++    const mask = new Uint8Array(N * N);
++    for (let i = 0, j = 3; i < N * N; i++, j += 4) mask[i] = img[j] > ALPHA_MIN ? 1 : 0;
++    return mask;
++  }
++
++  /* ================= 主入口 ================= */
++
++  /**
++   * 构建区域图（换图时调用一次，浏览器专属）
++   * @param parsed svg-parser.parse 输出（entries）
++   * @param geom   contours 几何（只用 allBBox 取景）
++   * @returns { res, ids:Int32Array, regions, count, fit, viewBox }
++   */
++  function build(parsed, geom) {
++    const vb = (geom && geom.allBBox && NS.sdf.bboxToViewBox(geom.allBBox))
++      || (parsed && parsed.viewBox)
++      || { x: 0, y: 0, w: 240, h: 240 };
++    const pad = Math.max(8, Math.round(RES * PAD));
++    const fit = NS.sdf.fitTransform(vb, RES, RES, pad);
++    const albedo = NS.albedo.rasterize(parsed.entries, fit, RES);
++    const n = RES * RES;
++
++    const coverage = new Uint8Array(n);
++    for (let i = 0, j = 3; i < n; i++, j += 4) coverage[i] = albedo[j] > ALPHA_MIN ? 1 : 0;
++
++    const q = quantize(albedo, MAX_COLORS);
++    const cc = components(q.index, coverage, RES, RES, MIN_AREA);
++    const ids = cc.ids;
++    const comps = cc.comps;
++    const count = comps.length;
++
++    // 文字覆盖 → 每区域 textArea
++    const textMask = rasterTextCoverage(parsed.entries, fit, RES);
++    const textArea = new Int32Array(count);
++    for (let i = 0; i < n; i++) {
++      const id = ids[i];
++      if (id && textMask[i]) textArea[id - 1]++;
++    }
++
++    let maxArea = 0;
++    for (const c of comps) if (c.area > maxArea) maxArea = c.area;
++    const center = [RES >> 1, RES >> 1];
++
++    const regions = comps.map((c, i) => {
++      const kind = kindOf(c, { textArea: textArea[i], maxArea, center });
++      return {
++        id: i + 1,
++        name: defaultName(kind, i + 1),
++        kind,
++        color: toHex(q.palette[c.cidx - 1]),
++        colorOverride: null,
++        material: 0,
++        heightOffset: 0,
++        visible: true,
++        locked: false,
++        z: zOf(kind),
++        bbox: c.bbox,
++        areaPx: c.area,
++        parentId: parentOf(i, comps),
++      };
++    });
++
++    return { res: RES, ids, regions, count, fit, viewBox: vb };
++  }
++
++  /* ================= 区域图 → 贴图 / 拾取 ================= */
++
++  // 区域图 UV → 区域 id（越界返回 0）
++  function regionAt(rg, u, v) {
++    if (!rg || !rg.ids) return 0;
++    const res = rg.res;
++    const x = Math.floor(u * res);
++    const y = Math.floor(v * res);
++    if (!(x >= 0 && y >= 0 && x < res && y < res)) return 0;
++    return rg.ids[y * res + x];
++  }
++
++  // id 贴图：R+G = id（16bit），B = 材质槽（0..6），A = id ? 255 : 0
++  function idPixels(rg) {
++    const n = rg.res * rg.res;
++    const px = new Uint8Array(n * 4);
++    for (let i = 0; i < n; i++) {
++      const id = rg.ids[i];
++      const r = id ? rg.regions[id - 1] : null;
++      const o = i * 4;
++      px[o] = id & 255;
++      px[o + 1] = (id >> 8) & 255;
++      px[o + 2] = r ? r.material : 0;
++      px[o + 3] = id ? 255 : 0;
++    }
++    return { pixels: px, res: rg.res };
++  }
++
++  // 颜色覆盖贴图：A=255 表示该区域 colorOverride 已设（RGB=覆盖色），否则全 0
++  function colorOverridePixels(rg) {
++    const n = rg.res * rg.res;
++    const px = new Uint8Array(n * 4);
++    for (let i = 0; i < n; i++) {
++      const id = rg.ids[i];
++      const r = id ? rg.regions[id - 1] : null;
++      const o = i * 4;
++      if (r && r.colorOverride) {
++        const c = NS.regionFill.hexToRgb(r.colorOverride);
++        px[o] = c[0]; px[o + 1] = c[1]; px[o + 2] = c[2]; px[o + 3] = 255;
++      }
++    }
++    return { pixels: px, res: rg.res };
++  }
++
++  NS.regionize = {
++    build, regionAt, idPixels, colorOverridePixels,
++    RES, MIN_AREA, MAX_COLORS,
++    _test: { quantize, components, kindOf, parentOf, regionAt, idPixels, colorOverridePixels },
++  };
++})();
+diff --git a/test-region.cjs b/test-region.cjs
+new file mode 100644
+index 0000000..2108109
+--- /dev/null
++++ b/test-region.cjs
+@@ -0,0 +1,266 @@
++/*!
++ * test-region.cjs — 彩色区域图（js/regionize.js）无浏览器自测
++ * 覆盖：量化≤12 色（中位切分精确/上限钳制/透明 index=0）、
++ *       连通域（同色不相邻不并、异色相邻不并、同色相邻连通、bbox、碎屑并入最近同色大分量/丢弃）、
++ *       kindOf（文字/描边/外框/填充）、parentOf（包含层级/相同 bbox 不互父）、
++ *       regionAt 边界越界、idPixels 的 id/材质槽/alpha 编码、
++ *       colorOverridePixels 只在 colorOverride 处 A=255。
++ * build() 依赖 albedo.rasterize 的 canvas，Node 无 document，不在此测（test.html 验证）。
++ * 运行：node test-region.cjs   （退出码 0 = 全绿）
++ */
++'use strict';
++const fs = require('fs');
++const path = require('path');
++require('./test-shims.cjs');   // window / Path2D / DOMParser 垫片
++
++for (const f of ['matrix', 'parse-svg-path', 'svg-path-contours', 'svg-parser', 'sdf', 'region-fill', 'regionize']) {
++  const code = fs.readFileSync(path.join(__dirname, 'js', f + '.js'), 'utf8');
++  require('vm').runInThisContext(code, { filename: f + '.js' });
++}
++const B = globalThis.Badge;
++const T = B.regionize._test;
++
++/* ---------- 断言 ---------- */
++let passed = 0, failed = 0;
++const failures = [];
++function assert(cond, msg) {
++  if (cond) { passed++; } else { failed++; failures.push(msg); console.log('    ✘ ' + msg); }
++}
++function assertNear(a, b, tol, msg) {
++  assert(Math.abs(a - b) <= tol, `${msg}（期望 ${b}±${tol}，实际 ${a}）`);
++}
++async function test(name, fn) {
++  process.stdout.write('  · ' + name + ' ... ');
++  const before = failures.length;
++  try { await fn(); }
++  catch (e) { failed++; failures.push(name + ' 抛异常: ' + e.message); console.log('\n    ✘ 抛异常: ' + e.message); return; }
++  if (failures.length === before) console.log('✔');
++}
++
++/* 工具：在小 grid 上铺一个矩形块（含边框） */
++function fillBlock(index, coverage, w, x0, y0, x1, y1, c) {
++  for (let y = y0; y <= y1; y++) {
++    for (let x = x0; x <= x1; x++) {
++      const i = y * w + x;
++      index[i] = c; coverage[i] = 1;
++    }
++  }
++}
++
++(async () => {
++  /* ---------- 导出契约 ---------- */
++
++  await test('导出契约：regionize 命名空间 + _test 七函数', () => {
++    assert(typeof B.regionize.build === 'function', 'build');
++    assert(typeof B.regionize.regionAt === 'function', 'regionAt');
++    assert(typeof B.regionize.idPixels === 'function', 'idPixels');
++    assert(typeof B.regionize.colorOverridePixels === 'function', 'colorOverridePixels');
++    for (const k of ['quantize', 'components', 'kindOf', 'parentOf', 'regionAt', 'idPixels', 'colorOverridePixels']) {
++      assert(typeof T[k] === 'function', `_test.${k}`);
++    }
++  });
++
++  /* ---------- 颜色量化 ---------- */
++
++  await test('quantize 红蓝两色（等量）+ 透明背景 → 2 代表色、透明 index=0', () => {
++    const w = 4, h = 4;
++    const albedo = new Uint8Array(w * h * 4);
++    const put = (x, y, r, g, b, a) => { const o = (y * w + x) * 4; albedo[o] = r; albedo[o + 1] = g; albedo[o + 2] = b; albedo[o + 3] = a; };
++    for (let y = 0; y < 2; y++) for (let x = 0; x < 2; x++) put(x, y, 255, 0, 0, 255);  // 红（左上 2×2）
++    for (let y = 0; y < 2; y++) for (let x = 2; x < 4; x++) put(x, y, 0, 0, 255, 255);  // 蓝（右上 2×2）
++    const q = T.quantize(albedo, 12);
++    assert(q.palette.length === 2, `两纯色应聚为 2 桶（实际 ${q.palette.length}）`);
++    assert(q.palette.length <= 12, 'palette ≤ 12');
++    assert(q.index.length === w * h, 'index 长度 = 像素数');
++    assert(q.index[3 * 4 + 2] === 0, '透明像素 index=0');
++    let ok = true;
++    for (let i = 0; i < w * h; i++) {
++      const o = i * 4;
++      if (albedo[o + 3] > 20) {
++        const c = q.palette[q.index[i] - 1];
++        if (!c || c[0] !== albedo[o] || c[1] !== albedo[o + 1] || c[2] !== albedo[o + 2]) ok = false;
++      } else if (q.index[i] !== 0) ok = false;
++    }
++    assert(ok, '每像素代表色 == 原色（纯色精确聚类），透明 == 0');
++  });
++
++  await test('quantize 上限钳制：20 色限 12 桶 → palette 恰为 12', () => {
++    const n = 20;
++    const albedo = new Uint8Array(n * 4);
++    for (let i = 0; i < n; i++) {
++      const v = i * 13;   // 0..247，20 个不同灰度
++      const o = i * 4;
++      albedo[o] = v; albedo[o + 1] = v; albedo[o + 2] = v; albedo[o + 3] = 255;
++    }
++    const q = T.quantize(albedo, 12);
++    assert(q.palette.length === 12, `20 色上限 12 → 12 桶（实际 ${q.palette.length}）`);
++  });
++
++  /* ---------- 连通域 ---------- */
++
++  await test('components 同色不相邻 → 不并（2 分量）', () => {
++    const w = 8, h = 8;
++    const index = new Int8Array(w * h);
++    const coverage = new Uint8Array(w * h);
++    fillBlock(index, coverage, w, 0, 0, 1, 1, 1);   // 左上
++    fillBlock(index, coverage, w, 6, 6, 7, 7, 1);   // 右下，同色但不相邻
++    const cc = T.components(index, coverage, w, h, 1);
++    assert(cc.comps.length === 2, `同色不相邻 → 2 分量（实际 ${cc.comps.length}）`);
++    assert(cc.comps[0].cidx === 1 && cc.comps[1].cidx === 1, '两分量同代表色');
++    const idA = cc.ids[0], idB = cc.ids[6 * 8 + 6];
++    assert(idA !== idB && idA > 0 && idB > 0, '两分量 id 不同且非零');
++  });
++
++  await test('components 异色相邻 → 不并（2 分量）', () => {
++    const w = 4, h = 4;
++    const index = new Int8Array(w * h);
++    const coverage = new Uint8Array(w * h);
++    fillBlock(index, coverage, w, 0, 0, 1, 3, 1);   // 左两列色 1
++    fillBlock(index, coverage, w, 2, 0, 3, 3, 2);   // 右两列色 2（相邻）
++    const cc = T.components(index, coverage, w, h, 1);
++    assert(cc.comps.length === 2, `异色相邻 → 不并（实际 ${cc.comps.length}）`);
++  });
++
++  await test('components 同色相邻 → 连通（1 分量）', () => {
++    const w = 4, h = 2;
++    const index = new Int8Array(w * h);
++    const coverage = new Uint8Array(w * h);
++    fillBlock(index, coverage, w, 0, 0, 3, 1, 1);
++    const cc = T.components(index, coverage, w, h, 1);
++    assert(cc.comps.length === 1, `同色相邻 → 1 分量（实际 ${cc.comps.length}）`);
++    assert(cc.comps[0].area === 8, '面积 8');
++  });
++
++  await test('components bbox 正确', () => {
++    const w = 8, h = 8;
++    const index = new Int8Array(w * h);
++    const coverage = new Uint8Array(w * h);
++    fillBlock(index, coverage, w, 2, 3, 5, 4, 1);
++    const cc = T.components(index, coverage, w, h, 1);
++    assert(cc.comps.length === 1, '单分量');
++    const b = cc.comps[0].bbox;
++    assert(b[0] === 2 && b[1] === 3 && b[2] === 5 && b[3] === 4, `bbox=[2,3,5,4]（实际 [${b}]）`);
++    assert(cc.comps[0].area === 8, '面积 = 4×2 = 8');
++  });
++
++  await test('components 碎屑并入【最近】同色大分量', () => {
++    const w = 20, h = 20;
++    const index = new Int8Array(w * h);
++    const coverage = new Uint8Array(w * h);
++    fillBlock(index, coverage, w, 0, 0, 3, 3, 1);   // 大分量 A（16px）
++    fillBlock(index, coverage, w, 0, 15, 3, 18, 1); // 大分量 B（16px）
++    index[4] = 1; coverage[4] = 1;                  // 碎屑 1px 靠近 A（(4,0)）
++    const cc = T.components(index, coverage, w, h, 4);
++    assert(cc.comps.length === 2, `碎屑并入最近大分量 → 2 分量（实际 ${cc.comps.length}）`);
++    const idA = cc.ids[0], idDebris = cc.ids[4], idB = cc.ids[15 * 20];
++    assert(idA === idDebris && idA !== idB, '碎屑并入 A 而非 B');
++    assert(cc.comps[0].area === 17 && cc.comps[1].area === 16, `A 面积 17、B 面积 16（实际 ${cc.comps[0].area},${cc.comps[1].area}）`);
++    const b = cc.comps[0].bbox;
++    assert(b[0] === 0 && b[1] === 0 && b[2] === 4 && b[3] === 3, `bbox 并集 [0,0,4,3]（实际 [${b}]）`);
++  });
++
++  await test('components 碎屑无同色大分量 → 丢弃', () => {
++    const w = 4, h = 4;
++    const index = new Int8Array(w * h);
++    const coverage = new Uint8Array(w * h);
++    index[0] = 1; coverage[0] = 1;   // 孤立 1px，area < minArea 且无同色大分量
++    const cc = T.components(index, coverage, w, h, 4);
++    assert(cc.comps.length === 0, `碎屑丢弃 → 0 分量（实际 ${cc.comps.length}）`);
++    assert(cc.ids[0] === 0, '丢弃像素 id=0');
++  });
++
++  /* ---------- kind / 层级 ---------- */
++
++  await test('kindOf 文字 / 描边 / 外框 / 填充', () => {
++    assert(T.kindOf({ area: 100, bbox: [0, 0, 10, 10] }, { textArea: 5, maxArea: 1000, center: [500, 500] }) === 'text', '含文字覆盖 → text');
++    assert(T.kindOf({ area: 100, bbox: [0, 0, 100, 1] }, { maxArea: 10000, center: [500, 500] }) === 'stroke', '极扁 + 面积较小 → stroke');
++    assert(T.kindOf({ area: 10000, bbox: [0, 0, 1000, 1000] }, { maxArea: 10000, center: [500, 500] }) === 'frame', '面积最大 + 含中心 → frame');
++    assert(T.kindOf({ area: 300, bbox: [100, 100, 200, 200] }, { maxArea: 10000, center: [500, 500] }) === 'fill', '中等色块 → fill');
++    assert(T.kindOf({ area: 10000, bbox: [0, 0, 100, 100] }, { maxArea: 10000, center: [500, 500] }) === 'fill', '面积最大但不含中心 → fill（非 frame）');
++    assert(T.kindOf({ area: 100, bbox: [0, 0, 100, 1] }, { maxArea: 100, center: [500, 500] }) === 'fill', '极扁但面积非较小（=最大）→ fill');
++  });
++
++  await test('parentOf 完全包含 → 最近父区 id；相同 bbox 不互父', () => {
++    const comps = [
++      { cidx: 1, area: 10000, bbox: [0, 0, 100, 100] },   // 外框 id1
++      { cidx: 2, area: 100, bbox: [10, 10, 90, 90] },     // 内区 id2
++      { cidx: 3, area: 50, bbox: [20, 20, 40, 40] },      // 最内 id3
++      { cidx: 4, area: 10, bbox: [200, 200, 210, 210] },  // 独立 id4
++    ];
++    assert(T.parentOf(0, comps) === null, '外框无父');
++    assert(T.parentOf(1, comps) === 1, '内区父 = 外框(id1)');
++    assert(T.parentOf(2, comps) === 2, '最内区父 = 内区(id2，最近)');
++    assert(T.parentOf(3, comps) === null, '独立区无父');
++    const same = [{ bbox: [0, 0, 10, 10] }, { bbox: [0, 0, 10, 10] }];
++    assert(T.parentOf(0, same) === null && T.parentOf(1, same) === null, '相同 bbox 不互为父');
++  });
++
++  /* ---------- 拾取 / 贴图 ---------- */
++
++  await test('regionAt 边界与越界', () => {
++    const rg = { res: 4, ids: new Int32Array(16) };
++    rg.ids[0] = 5;   // (0,0)
++    rg.ids[3] = 7;   // (3,0)
++    assert(T.regionAt(rg, 0.1, 0.1) === 5, '左上角像素 id=5');
++    assert(T.regionAt(rg, 0.9, 0.1) === 7, '右上角像素 id=7');
++    assert(T.regionAt(rg, 0.5, 0.5) === 0, '空像素 id=0');
++    assert(T.regionAt(rg, -0.1, 0.5) === 0, 'u<0 越界 → 0');
++    assert(T.regionAt(rg, 1.0, 0.5) === 0, 'u≥1 越界 → 0');
++    assert(T.regionAt(rg, 0.5, 1.0) === 0, 'v≥1 越界 → 0');
++    assert(T.regionAt(null, 0.5, 0.5) === 0, '空 rg → 0');
++  });
++
++  await test('idPixels：R+G 16bit id、B 材质槽、A 掩膜', () => {
++    const rg = {
++      res: 2,
++      ids: new Int32Array([1, 0, 300, 2]),
++      regions: [
++        { id: 1, material: 0 },
++        { id: 2, material: 5 },
++      ],
++    };
++    const out = T.idPixels(rg);
++    assert(out.res === 2 && out.pixels.length === 16, '输出契约（res=2，16 字节）');
++    // (0,0) id=1, material=0
++    assert(out.pixels[0] === 1 && out.pixels[1] === 0, 'id=1 → R=1,G=0');
++    assert(out.pixels[2] === 0 && out.pixels[3] === 255, '材质槽 0 + A=255');
++    // (1,0) 透明
++    assert(out.pixels[4] === 0 && out.pixels[5] === 0 && out.pixels[6] === 0 && out.pixels[7] === 0, '透明像素全 0');
++    // (0,1) id=300（16bit 拆分）
++    assert(out.pixels[8] === (300 & 255) && out.pixels[9] === (300 >> 8), 'id=300 → R=低字节,G=高字节');
++    assert(out.pixels[8] === 44 && out.pixels[9] === 1, '300 = 44 + 1×256');
++    assert(out.pixels[10] === 0 && out.pixels[11] === 255, '无对应 region → 材质 0 + A=255');
++    // (1,1) id=2, material=5
++    assert(out.pixels[12] === 2 && out.pixels[14] === 5 && out.pixels[15] === 255, 'id=2, material=5, A=255');
++  });
++
++  await test('colorOverridePixels：仅 colorOverride 处 A=255 且颜色正确', () => {
++    const rg = {
++      res: 2,
++      ids: new Int32Array([1, 0, 1, 2]),
++      regions: [
++        { id: 1, colorOverride: '#ff0000' },
++        { id: 2, colorOverride: null },
++      ],
++    };
++    const out = T.colorOverridePixels(rg);
++    assert(out.res === 2 && out.pixels.length === 16, '输出契约');
++    // (0,0) id=1 override 红
++    assert(out.pixels[0] === 255 && out.pixels[1] === 0 && out.pixels[2] === 0 && out.pixels[3] === 255, 'id1 override 红 + A=255');
++    // (1,0) 透明
++    assert(out.pixels[4] === 0 && out.pixels[5] === 0 && out.pixels[6] === 0 && out.pixels[7] === 0, '透明像素全 0');
++    // (0,1) id=1 再次 override
++    assert(out.pixels[8] === 255 && out.pixels[9] === 0 && out.pixels[10] === 0 && out.pixels[11] === 255, 'id1 再采样 override 红');
++    // (1,1) id=2 无 override
++    assert(out.pixels[12] === 0 && out.pixels[13] === 0 && out.pixels[14] === 0 && out.pixels[15] === 0, 'id2 无 override → 全 0');
++  });
++
++  /* ---------- 汇总 ---------- */
++  console.log('');
++  if (failed) {
++    console.log(`✘ ${passed} 通过，${failed} 失败`);
++    process.exitCode = 1;
++  } else {
++    console.log(`✔ 全部 ${passed} 项通过`);
++  }
++})();
+

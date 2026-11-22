@@ -1,0 +1,394 @@
+c488c40 feat(region): per-region material/color/height in fragment shader
+
+=== diff -U12 ===
+
+diff --git a/index.html b/index.html
+index f7992fe..df3daa4 100644
+--- a/index.html
++++ b/index.html
+@@ -27,24 +27,40 @@ uniform sampler2D uAlbedoTex;
+  * 与 uAlbedoTex 同为独立 sampler（避免预乘 alpha 在区域边界产生暗边） */
+ uniform sampler2D uPaintTex;
+ /* 区域 id 贴图（R+G = 区域 id 16bit，B = 材质槽，A = id 掩码）与颜色覆盖贴图
+  * （RGB = 覆盖色，A = 是否覆盖）：与 uPaintTex 同为独立 sampler，避免预乘破坏数据通道。
+  * 本任务只声明，不采样（采样逻辑属 T4） */
+ uniform sampler2D uIdTex;
+ uniform sampler2D uRegionColorTex;
+ uniform float uPaintOn;
+ /* 图案层 UV(suv) → 填色贴图 UV 的仿射（区域图固定内容取景，SDF 取景随底座变化） */
+ uniform vec2 uPaintUvScale;
+ uniform vec2 uPaintUvOffset;
+ 
++/* 逐区域材质 LUT / 高度 / 选中描边（P1 区域级编辑）：
++ * uMatLutBase[8] = 每槽材质基色 RGB（槽 0 inherit 占位、1..6 六种预设、7 备用）
++ * uMatLutP0 = [metallic, roughness, shininess, ior]
++ * uMatLutP1 = [ambient, diffuse, specular, holoOn]
++ * uMatLutP2 = [hueSpeed, holoStrength, 0, 0]
++ * uRegionHeight[128] = 区域 id → 高度偏移（id 图 NEAREST 采样保证字节精确） */
++uniform vec4 uMatLutBase[8];
++uniform vec4 uMatLutP0[8];
++uniform vec4 uMatLutP1[8];
++uniform vec4 uMatLutP2[8];
++uniform float uRegionHeight[128];
++uniform vec2 uRegionUvScale;
++uniform vec2 uRegionUvOffset;
++uniform float uSelectedId;
++uniform float uHoverId;
++
+ /* 视图变换：屏幕坐标映射回 SDF 纹理坐标（缩放/平移） */
+ uniform vec2 uViewScale;
+ uniform vec2 uViewOffset;
+ 
+ /* SDF 参数 */
+ uniform float uMaskRange;
+ uniform float uOuterRange;
+ uniform float uSdfSize;
+ uniform float uEps;
+ uniform float uAaPx;
+ 
+ /* 立体分层参数（px@2048 基准，按分辨率缩放） */
+@@ -153,24 +169,34 @@ float baseSolidDist(vec4 t) {
+ }
+ float baseStrokeDist(vec4 t) {
+   return ((t.b * 65280.0 + t.a * 255.0) / 65535.0 - 0.5) * 2.0 * uBaseOuterRange;
+ }
+ 
+ /* 徽章 UV → 图层内容 UV（正向变换的逆：平移 → 缩放 → 反向旋转）。
+  * 两个图层各自调用，天然支持独立位移 / 缩放 / 旋转，且零 SDF 重算 */
+ vec2 layerUv(vec2 b, vec2 off, float scale, vec2 rot) {
+   vec2 p = (b - 0.5 - off) / max(scale, 0.02);
+   return vec2(p.x * rot.x + p.y * rot.y, -p.x * rot.y + p.y * rot.x) + 0.5;
+ }
+ 
++/* 区域 id 解码（P1 区域级编辑）：uIdTex 的 R+G 存区域 id（16bit，NEAREST 采样保证
++ * 字节精确，否则区域边界插值破坏 id 判等与材质 LUT 索引），B 存材质槽（0..6），
++ * A 存 id 掩码。regionIdUv(ruv) 读区域图 UV；regionIdAt(puv) 读图案层内容 UV。
++ * 注意：必须声明在 heightAt 之前，heightAt 会调用 regionIdAt 叠加区域高度。 */
++float regionIdUv(vec2 ruv) {
++  vec4 id = texture2D(uIdTex, ruv);
++  return floor(id.r * 255.0 + 0.5) + floor(id.g * 255.0 + 0.5) * 256.0;
++}
++float regionIdAt(vec2 puv) { return regionIdUv(puv * uRegionUvScale + uRegionUvOffset); }
++
+ float texHeight(vec2 uv, float m);
+ 
+ /* 底座高度贡献：边界倒角（底座外缘齐平）+ 边框浮雕（环带凸起）；
+  * 底色为 0 高度平面（浮雕只作用于边框场正值区，fill 区不抬起） */
+ float baseHeightAt(vec2 buv) {
+   vec4 tb = texture2D(uBaseSdfTex, buv);
+   float bs = baseSolidDist(tb);
+   float h = 0.0;
+   float uu = max(bs, 0.0) / max(uChamferWidth, 0.5);
+   float pk = clamp(uChamferFalloff, 0.05, 0.95);
+   h += uChamferHeight * smoothstep(0.0, pk, uu) * (1.0 - smoothstep(pk, 1.0, uu));
+   float bst = max(baseStrokeDist(tb), 0.0);
+@@ -189,24 +215,26 @@ float heightAt(vec2 puv) {
+   vec4 t = texture2D(uSdfTex, puv);
+   float m = maskDist(t);
+   float h = uBaseHeight;
+   if (m <= 0.0) return h;
+   float o = max(outerDist(t), 0.0);
+   float rStart = uChamferWidth * 0.6;
+   float hAbove = uReliefHeight * (1.0 - smoothstep(rStart, rStart + uReliefSoft, m));
+   float uu = o / max(uChamferWidth, 0.5);
+   float pk = clamp(uChamferFalloff, 0.05, 0.95);
+   hAbove += uChamferHeight * smoothstep(0.0, pk, uu) * (1.0 - smoothstep(pk, 1.0, uu));
+   hAbove += texHeight(puv, m);
+   hAbove = min(hAbove, uSlopeCap * m);
++  float rid = regionIdAt(puv);
++  hAbove += uRegionHeight[int(clamp(rid, 0.0, 127.0))];
+   return h + hAbove;
+ }
+ 
+ /* 程序化纹路（高度扰动）：0.0 无 / 1.0 同心圆 / 2.0 竖向拉丝 / 3.0 斜向拉丝。
+  * uv 为图案层采样坐标（puv）：纹路跟随图案位置/缩放/旋转；圆纹半径随图层缩放。
+  * P0-6：竖向拉丝固定竖向（不受角度影响），斜向拉丝才用 uTexAngle。 */
+ float texHeight(vec2 uv, float m) {
+   if (uTexType < 0.5) return 0.0;
+   float scope = mix(
+     smoothstep(uChamferWidth * 0.6, uChamferWidth * 0.6 + uReliefSoft, m),
+     step(0.5, m),
+     uTexScope);
+@@ -280,24 +308,35 @@ Mat matBase() {
+  * 黑白线稿/描边仍用材质基色（金属），实现 P0-1 导入保色又不丢失金属线。 */
+ Mat matShapeShade(vec4 albedo) {
+   Mat mt = matShape();
+   if (uAlbedoOn > 0.5) {
+     vec3 c = albedo.rgb;
+     float chroma = max(max(abs(c.r - c.g), abs(c.g - c.b)), abs(c.b - c.r));
+     float isColored = step(0.05, chroma) * albedo.a;
+     mt.baseColor = mix(mt.baseColor, c, isColored);
+   }
+   return mt;
+ }
+ 
++/* 逐区域材质（P1 区域级编辑）：槽 0 = inherit 走全局标量 uniform 现有路径，
++ * 保证零区域编辑时观感与改动前完全一致；槽 1..6 = 从 uMatLut* 索引六种预设参数
++ * （值来自 NS.materials.PRESETS，LUT 打包见 shader.js syncUniforms）。 */
++Mat matRegion(float slot) {
++  if (slot < 0.5) return matShape();
++  int s = int(slot);
++  return Mat(uMatLutBase[s].rgb, uMatLutP1[s].x, uMatLutP1[s].y, uMatLutP1[s].z,
++             uMatLutP0[s].z, uMatLutP0[s].x, uMatLutP0[s].y, uMatLutP0[s].w,
++             uMatLutP1[s].w, uMatLutP2[s].x, uMatLutP2[s].y, uLineMetalFill);
++}
++
+ /* 简化 Blinn-Phong + 菲涅尔 + 全息色散（光照 uniform 全局共享，材质经 mt 传入） */
+ vec3 shade(vec3 N, Mat mt) {
+   vec3 V = vec3(0.0, 0.0, 1.0);
+   float NdotV = max(N.z, 0.0);
+ 
+   vec3 col = mt.baseColor * mt.ambient * uAmbientLight;
+   float kd = mt.diffuse * (1.0 - mt.metallic);
+   float ndl = max(dot(N, uLightDir), 0.0);
+   float ndf = max(dot(N, uFillDir), 0.0);
+   col += mt.baseColor * kd * (ndl * uLightColor * uLightIntensity + ndf * uFillIntensity * 0.75);
+ 
+   vec3 Hv = normalize(uLightDir + V);
+@@ -411,32 +450,57 @@ void main() {
+ 
+   /* 填色区原本在 SDF 之外（alpha = 0），用 paintA 补充图案层覆盖 */
+   float alpha = max(aInk, paintA);
+   if (alpha <= 0.0) { gl_FragColor = vec4(0.0); return; }
+ 
+   vec2 ex = vec2(uEps / uSdfSize, 0.0);
+   vec2 ey = vec2(0.0, uEps / uSdfSize);
+   vec3 N = normalize(vec3(
+     -(heightAt(puv + ex) - heightAt(puv - ex)),
+     -(heightAt(puv + ey) - heightAt(puv - ey)),
+     uEps * 2.0 / uDepthScale));
+ 
++  /* 区域 id（图案层内容 UV → 区域图 UV）：材质选择与选中描边复用同一采样结果 */
++  float rid = regionIdAt(puv);
++
+   vec3 col;
+   if (uUnlit > 0.5) {
+     /* 线稿预览：关闭光照，直接输出导入原色 / 填色平涂（无 albedo 时用中性深灰） */
+     col = mix(uAlbedoOn > 0.5 ? albedo.rgb : vec3(0.12), paint.rgb, paintCov);
+   } else {
+-    col = shade(N, matShapeShade(albedo));
++    float slot = floor(texture2D(uIdTex, puv * uRegionUvScale + uRegionUvOffset).b * 255.0 + 0.5);
++    Mat mt = matRegion(slot);
++    vec4 rc = texture2D(uRegionColorTex, puv * uRegionUvScale + uRegionUvOffset);
++    if (rc.a > 0.5) {
++      mt.baseColor = rc.rgb;
++    } else if (slot < 0.5 && uAlbedoOn > 0.5) {
++      vec3 c = albedo.rgb;
++      float chroma = max(max(abs(c.r - c.g), abs(c.g - c.b)), abs(c.b - c.r));
++      mt.baseColor = mix(mt.baseColor, c, step(0.05, chroma) * albedo.a);
++    }
++    col = shade(N, mt);
+     col = mix(col, paint.rgb, paintCov);
+   }
++
++  /* 选中/悬浮区域描边（仅对真实区域 id>0 生效，避免无选中时误给 id=0 的背景/抗锯齿边加描边） */
++  float sel = (uSelectedId > 0.5 && rid == uSelectedId) ? 1.0 : 0.0;
++  float hov = (uHoverId > 0.5 && rid == uHoverId) ? 1.0 : 0.0;
++  if (sel > 0.5 || hov > 0.5) {
++    vec2 e0 = vec2(1.0) / 1024.0;
++    float nSum = regionIdAt(puv + vec2(e0.x, 0.0)) + regionIdAt(puv - vec2(e0.x, 0.0))
++               + regionIdAt(puv + vec2(0.0, e0.y)) + regionIdAt(puv - vec2(0.0, e0.y));
++    float edge = (abs(nSum - rid * 4.0) > 0.5) ? 1.0 : 0.0;
++    col = mix(col, vec3(1.0, 0.45, 0.15), sel * 0.18);
++    col = mix(col, vec3(1.0, 0.45, 0.15), (sel * 0.8 + hov * 0.5) * edge);
++  }
+   /* 滤镜按预乘 alpha 合成：输出必须预乘，否则 alpha≈0 的边缘会把原色直接叠加成亮斑 */
+   gl_FragColor = vec4(col * alpha, alpha);
+ }
+ </script>
+ </head>
+ <body>
+ <div class="app">
+   <header class="topbar">
+     <button class="btn ghost nav-back" id="btn-back" title="返回砺安平台">‹ 返回砺安平台</button>
+     <div class="brand">徽章渲染工作台<span class="brand-sub">砺安 · 徽章伪 3D</span></div>
+     <div class="spacer"></div>
+     <div class="progress" id="export-progress"><i id="export-progress-bar"></i></div>
+diff --git a/js/exporter.js b/js/exporter.js
+index d21be35..bfb555f 100644
+--- a/js/exporter.js
++++ b/js/exporter.js
+@@ -212,27 +212,27 @@
+             scaleMode: PIXI.SCALE_MODES.LINEAR,
+             mipmap: PIXI.MIPMAP_MODES.ON,
+             alphaMode: PIXI.ALPHA_MODES.NPM,
+           });
+         }
+       }
+       exportFilter.uniforms.uPaintTex = exportPaintTexture || PIXI.Texture.WHITE;
+       /* 区域 id 贴图 + 颜色覆盖贴图（P1 区域级编辑）：与 SDF 分辨率无关，独立 sampler + NPM 直通 */
+       if (exportRegionIdTexture) { exportRegionIdTexture.destroy(true); exportRegionIdTexture = null; }
+       if (exportRegionColorTexture) { exportRegionColorTexture.destroy(true); exportRegionColorTexture = null; }
+       if (state.regionGraph) {
+         const idOut = NS.regionize.idPixels(state.regionGraph);
+-        exportRegionIdTexture = PIXI.Texture.fromBuffer(idOut.pixels, idOut.res, idOut.res, { scaleMode: PIXI.SCALE_MODES.LINEAR, mipmap: PIXI.MIPMAP_MODES.ON, alphaMode: PIXI.ALPHA_MODES.NPM });
++        exportRegionIdTexture = PIXI.Texture.fromBuffer(idOut.pixels, idOut.res, idOut.res, { scaleMode: PIXI.SCALE_MODES.NEAREST, mipmap: PIXI.MIPMAP_MODES.OFF, alphaMode: PIXI.ALPHA_MODES.NPM });
+         const cOut = NS.regionize.colorOverridePixels(state.regionGraph);
+-        exportRegionColorTexture = PIXI.Texture.fromBuffer(cOut.pixels, cOut.res, cOut.res, { scaleMode: PIXI.SCALE_MODES.LINEAR, mipmap: PIXI.MIPMAP_MODES.ON, alphaMode: PIXI.ALPHA_MODES.NPM });
++        exportRegionColorTexture = PIXI.Texture.fromBuffer(cOut.pixels, cOut.res, cOut.res, { scaleMode: PIXI.SCALE_MODES.NEAREST, mipmap: PIXI.MIPMAP_MODES.OFF, alphaMode: PIXI.ALPHA_MODES.NPM });
+       }
+       exportFilter.uniforms.uIdTex = exportRegionIdTexture || PIXI.Texture.WHITE;
+       exportFilter.uniforms.uRegionColorTex = exportRegionColorTexture || PIXI.Texture.WHITE;
+       const baseTex = exportBaseTexture || PIXI.Texture.WHITE;
+       exportBaseFilter.uniforms.uBaseSdfTex = baseTex;
+       exportFilter.uniforms.uBaseSdfTex = baseTex;
+ 
+       [exportSprite, exportBaseSprite].forEach(s => {
+         s.width = res;
+         s.height = res;
+       });
+       /* 图层显隐跟随（所见即所得） */
+diff --git a/js/renderer.js b/js/renderer.js
+index 5ecf24b..9b22d55 100644
+--- a/js/renderer.js
++++ b/js/renderer.js
+@@ -316,34 +316,34 @@
+         alphaMode: PIXI.ALPHA_MODES.NPM,
+       });
+     }
+     if (filter) filter.uniforms.uPaintTex = paintTexture || PIXI.Texture.WHITE;
+   }
+ 
+   /* 区域 id 贴图 + 颜色覆盖贴图（P1 区域级编辑）：idOut/colorOut = { pixels, res } 或 null。
+    * 与 setPaint 同构：独立 sampler + NPM 直通，避免预乘破坏 id（R+G 16bit）/ 覆盖色数据通道。 */
+   function setRegionTextures(idOut, colorOut) {
+     if (regionIdTexture) { regionIdTexture.destroy(true); regionIdTexture = null; }
+     if (idOut && idOut.pixels) {
+       regionIdTexture = PIXI.Texture.fromBuffer(idOut.pixels, idOut.res, idOut.res, {
+-        scaleMode: PIXI.SCALE_MODES.LINEAR,
+-        mipmap: PIXI.MIPMAP_MODES.ON,
++        scaleMode: PIXI.SCALE_MODES.NEAREST,
++        mipmap: PIXI.MIPMAP_MODES.OFF,
+         alphaMode: PIXI.ALPHA_MODES.NPM,
+       });
+     }
+     if (regionColorTexture) { regionColorTexture.destroy(true); regionColorTexture = null; }
+     if (colorOut && colorOut.pixels) {
+       regionColorTexture = PIXI.Texture.fromBuffer(colorOut.pixels, colorOut.res, colorOut.res, {
+-        scaleMode: PIXI.SCALE_MODES.LINEAR,
+-        mipmap: PIXI.MIPMAP_MODES.ON,
++        scaleMode: PIXI.SCALE_MODES.NEAREST,
++        mipmap: PIXI.MIPMAP_MODES.OFF,
+         alphaMode: PIXI.ALPHA_MODES.NPM,
+       });
+     }
+     if (filter) {
+       filter.uniforms.uIdTex = regionIdTexture || PIXI.Texture.WHITE;
+       filter.uniforms.uRegionColorTex = regionColorTexture || PIXI.Texture.WHITE;
+     }
+   }
+ 
+   /* 屏幕坐标 → 徽章 UV（相机变换后的 0..1 空间；图层变换由 main 继续做逆变换） */
+   function screenToSdfUv(clientX, clientY) {
+     if (!app || !sdfInfo) return null;
+diff --git a/js/shader.js b/js/shader.js
+index a7a83b0..dc2a600 100644
+--- a/js/shader.js
++++ b/js/shader.js
+@@ -75,24 +75,36 @@ void main(void) {
+       uLightIntensity: 1.4, uAmbientLight: 0.4, uFillIntensity: 0.5,
+       uDebug: 0,
+       /* 底座图层（uBaseSdfTex 纹理同 uSdfTex 模式：Filter 构造时注入占位） */
+       uBaseEnabled: 0,
+       uBaseMaskRange: 1, uBaseOuterRange: 1,
+       uBaseFillColor: [0.5, 0.38, 0.84],
+       uBmBaseColor: [1, 1, 1], uBmAmbient: 0.2, uBmDiffuse: 0.5, uBmSpecular: 0.65,
+       uBmShininess: 42, uBmMetallic: 0.9, uBmRoughness: 0.2, uBmIor: 1.0,
+       uBmHoloOn: 0, uBmHueSpeed: 0, uBmHoloStrength: 0,
+       /* 区域填色（uPaintTex 纹理在 renderer/exporter 构造时注入占位）：
+        * 开关 + 图案层 UV → 填色贴图 UV 的仿射（区域图固定内容取景） */
+       uPaintOn: 0, uPaintUvScale: [1, 1], uPaintUvOffset: [0, 0],
++      /* 逐区域材质 LUT / 高度 / 选中描边（P1 区域级编辑）：
++       * PixiJS 7 的数组 uniform（uniform vec4 x[N] / uniform float y[N]）走
++       * gl.uniform4fv/uniform1fv，只接受扁平序列——嵌套 JS 数组会被 ToNumber 转 NaN，
++       * 故这里一律用扁平 Float32Array。uMatLut* = 8×vec4（槽 0 inherit 占位 +
++       * 1..6 六种材质预设 + 7 备用）；uRegionHeight = 128×float（按区域 id 索引）。 */
++      uRegionUvScale: [1, 1], uRegionUvOffset: [0, 0],
++      uSelectedId: 0, uHoverId: 0,
++      uMatLutBase: new Float32Array(8 * 4),
++      uMatLutP0: new Float32Array(8 * 4),
++      uMatLutP1: new Float32Array(8 * 4),
++      uMatLutP2: new Float32Array(8 * 4),
++      uRegionHeight: new Float32Array(128),
+       /* 线稿材质增强：按墨线典型半宽自动判定（实心 → uLineMode = 0，走原路径） */
+       uLineMode: 0, uSlopeCap: 8, uLineMetalFill: 0,
+       /* 图层调试视图：0 = 正常，1 = 只底色，2 = 只底座边框，3 = 只图案 */
+       uBaseDebug: 0,
+     };
+   }
+ 
+   /**
+    * 将 state 同步到 uniform 纯对象（参数均以 2048px 为基准，按当前 SDF 分辨率缩放）
+    * @param target 纯对象（PixiJS Filter 的 uniforms 对象）
+    * @param st     全局状态
+    * @param sdf    sdf.generate 输出
+@@ -200,24 +212,68 @@ void main(void) {
+     u.uUnlit = st.unlit ? 1 : 0;
+     u.uBaseDebug = st.baseDebug || 0;
+ 
+     /* 区域填色：填充色贴图已上传（fill.on）才启用；仿射把当前 SDF 取景映射到
+      * 区域图固定取景（底座开关/倍率改变 SDF 取景时仍能对齐） */
+     u.uPaintOn = (st.fill && st.fill.on && st.region) ? 1 : 0;
+     if (st.region && sdf.fit && NS.regionFill) {
+       const tr = NS.regionFill.uvTransform(sdf, st.region);
+       u.uPaintUvScale = tr.scale;
+       u.uPaintUvOffset = tr.offset;
+     }
+ 
++    /* 逐区域材质 / 颜色 / 高度 / 选中描边（P1 区域级编辑）：
++     * id 图与颜色覆盖图固定 1024² 内容取景，仿射把图案层内容 UV 映射到区域图 UV。
++     * 材质 LUT 值全部来自 NS.materials.PRESETS（不硬编码新数值）；
++     * 槽 0 = inherit（片元 slot<0.5 走 matShape 全局路径，不读 LUT），1..6 = 六种预设。 */
++    if (st.regionGraph && sdf.fit && NS.regionFill) {
++      const tr = NS.regionFill.uvTransform(sdf, st.regionGraph);
++      u.uRegionUvScale = tr.scale;
++      u.uRegionUvOffset = tr.offset;
++    }
++    const KEYS = NS.materials.KEYS;
++    /* 原地 mutate 扁平数组元素（避免整体重赋值导致 PixiJS 同步签名不一致） */
++    for (let i = 0; i < 8; i++) {
++      u.uMatLutBase[i * 4] = 0; u.uMatLutBase[i * 4 + 1] = 0;
++      u.uMatLutBase[i * 4 + 2] = 0; u.uMatLutBase[i * 4 + 3] = 0;
++      u.uMatLutP0[i * 4] = 0; u.uMatLutP0[i * 4 + 1] = 0;
++      u.uMatLutP0[i * 4 + 2] = 0; u.uMatLutP0[i * 4 + 3] = 0;
++      u.uMatLutP1[i * 4] = 0; u.uMatLutP1[i * 4 + 1] = 0;
++      u.uMatLutP1[i * 4 + 2] = 0; u.uMatLutP1[i * 4 + 3] = 0;
++      u.uMatLutP2[i * 4] = 0; u.uMatLutP2[i * 4 + 1] = 0;
++      u.uMatLutP2[i * 4 + 2] = 0; u.uMatLutP2[i * 4 + 3] = 0;
++    }
++    for (let i = 0; i < KEYS.length; i++) {
++      const m = NS.materials.PRESETS[KEYS[i]];
++      const b = m.baseColor;
++      const k = (i + 1) * 4;
++      u.uMatLutBase[k] = b[0] / 255; u.uMatLutBase[k + 1] = b[1] / 255;
++      u.uMatLutBase[k + 2] = b[2] / 255; u.uMatLutBase[k + 3] = 0;
++      u.uMatLutP0[k] = m.metallic; u.uMatLutP0[k + 1] = m.roughness;
++      u.uMatLutP0[k + 2] = m.shininess; u.uMatLutP0[k + 3] = m.ior;
++      u.uMatLutP1[k] = m.ambient; u.uMatLutP1[k + 1] = m.diffuse;
++      u.uMatLutP1[k + 2] = m.specular; u.uMatLutP1[k + 3] = m.hologram ? 1 : 0;
++      u.uMatLutP2[k] = m.hueShiftSpeed; u.uMatLutP2[k + 1] = m.hologramStrength;
++      u.uMatLutP2[k + 2] = 0; u.uMatLutP2[k + 3] = 0;
++    }
++    u.uRegionHeight.fill(0);
++    if (st.regionGraph) {
++      for (const r of st.regionGraph.regions) {
++        if (r.id < 128) u.uRegionHeight[r.id] = r.heightOffset * s;
++      }
++    }
++    const sel = st.selection || { ids: new Set(), hover: 0 };
++    u.uSelectedId = (sel.ids && sel.ids.size === 1) ? Array.from(sel.ids)[0] : 0;
++    u.uHoverId = sel.hover || 0;
++
+     /* 线稿材质增强：墨线典型半宽（归一化到 2048 基准）越小 → 越接近线稿。
+      * 细线无法在「3D 浮雕高度」与「金属高光」之间两全：高度一旦接近线宽，
+      * 法线就接近水平，金属只剩环境色（发黑）。故线稿模式下：
+      *  - 图案高度按 uSlopeCap × 到边界距离收敛（边界高度为 0，无断崖）
+      *  - 宽化高光 + 斜面金属补光，让每条线都能看到材质 */
+     const la = st.lineArt || { enabled: true, boost: 1, relief: 0.35 };
+     const stats = sdf.inkStats;
+     const hw2048 = stats ? stats.typicalHalfWidth * (2048 / sdf.res) : 2048;
+     const thin = 1 - smooth(6, 30, hw2048);
+     const mode = la.enabled ? Math.min(1, Math.max(0, thin * la.boost)) : 0;
+     u.uLineMode = mode;
+     u.uSlopeCap = 8 + (0.22 + 0.5 * la.relief - 8) * mode;
+
