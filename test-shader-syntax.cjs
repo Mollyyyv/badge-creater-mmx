@@ -112,8 +112,11 @@ const vecSlots = decls.filter(d => d.type !== 'sampler2D').reduce((a, d) => a + 
 const samplerCount = decls.filter(d => d.type === 'sampler2D').reduce((a, d) => a + d.count, 0);
 ok(vecSlots < 200, `uniform 向量数 ${vecSlots} < 200（为 Pixi 内建 uniform 留余量）`);
 /* WebGL1 只保证 8 个纹理单元；超过 8 会让低端设备链接失败（表现为「画布无可见图元」）。
- * 文本层已合成成单张图，这里守住「不回到逐层 sampler」的底线 */
-ok(samplerCount <= 10, `纹理单元 ${samplerCount} ≤ 10（文本层合成成单张，不再逐层占单元）`);
+ * 文本层已合成成单张图、并去掉未使用的 uSampler，稳定在 9 个（= 历史可用版本的用量） */
+ok(samplerCount <= 9, `纹理单元 ${samplerCount} ≤ 9（历史可用版本的用量，不再增长）`);
+/* 未使用的 uSampler 不声明：省 1 个纹理单元，且 PixiJS 对缺失 location 的赋值是空操作 */
+ok(!/uniform\s+sampler2D\s+uSampler\s*;/.test(src), '未声明未使用的 uSampler');
+ok(!/texture2D\s*\(\s*uSampler/.test(body), '代码中也没有采样 uSampler');
 
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

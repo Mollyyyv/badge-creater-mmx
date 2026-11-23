@@ -9,12 +9,13 @@
 precision mediump float;
 
 /* 徽章伪3D 片元着色器：距离场解码 → 高度场 → 邻域差分法线 → Blinn-Phong 光照 */
-/* 输入纹理（uSampler）为 SDF 距离场：R+G = 主体距离（16bit），B+A = 外轮廓距离（16bit） */
 /* 仅正视图：只做缩放/平移，不做侧向几何与旋转预览 */
+/* 注意：本片元**不声明 uSampler**（PixiJS 会无条件赋 uniform，但程序里没有该 location
+ * 时它不会被同步，无副作用）。精灵一律是纯白贴图，所有数据都走下面的独立 sampler；
+ * 不声明可以省下 1 个纹理单元——WebGL1 只保证 8 个，纹理单元越少越不容易链接失败。 */
 
 varying vec2 vTextureCoord;
-uniform sampler2D uSampler;
-/* SDF 距离场单独采样：不走 uSampler。
+/* SDF 距离场单独采样。
  * 原因：精灵贴图会经 Pixi 预乘 alpha，而本纹理 A 通道是数据（外轮廓距离低字节），
  * 预乘会破坏 rgb，产生同心环状伪影。独立 sampler 直接读取原始字节。 */
 uniform sampler2D uSdfTex;
