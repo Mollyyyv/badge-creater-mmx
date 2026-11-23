@@ -22,6 +22,7 @@
   let textSprite = null;   // 文本层（uPass = 2）
   let textFilter = null;   // 文本层 Pass
   let textPassError = null; // 文本 Pass 初始化失败原因（null = 正常）
+  let contextLost = false;  // WebGL 上下文是否已丢失（丢失时编译日志为空、画布无图元）
   let textTexture = null;  // 文本层合成图（单张 RGBA，uTextTex）
   let sdfInfo = null;
   let baseSdfInfo = null;
@@ -142,6 +143,19 @@
 
     const view = app.view;
     view.style.cursor = 'grab';
+    /* WebGL 上下文丢失：此时所有 compile/link 都会「失败」且日志为空，
+     * 画布也会变成无可见图元。明确报出来，避免被误判成着色器语法错误。 */
+    view.addEventListener('webglcontextlost', e => {
+      e.preventDefault();
+      contextLost = true;
+      if (NS.ui && NS.ui.appendLog) NS.ui.appendLog('WebGL 上下文丢失（GPU 重置或资源超限）：请刷新页面重试');
+      if (NS.ui) NS.ui.toast('WebGL 上下文丢失，画布已停止渲染。请刷新页面重试。', true);
+    }, false);
+    view.addEventListener('webglcontextrestored', () => {
+      contextLost = false;
+      if (NS.ui && NS.ui.appendLog) NS.ui.appendLog('WebGL 上下文已恢复');
+      if (NS.ui) NS.ui.toast('WebGL 上下文已恢复', 'ok');
+    }, false);
     const idleCursor = () => {
       if (spaceDown) return 'grab';
       return fillMode ? 'crosshair' : 'grab';
@@ -541,12 +555,15 @@
           fragVecs: gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS),
           vertVecs: gl.getParameter(gl.MAX_VERTEX_UNIFORM_VECTORS),
           webgl2: !!(window.WebGL2RenderingContext && gl instanceof window.WebGL2RenderingContext),
-          contextLost: !!(gl.isContextLost && gl.isContextLost()),
+          contextLost: contextLost || !!(gl.isContextLost && gl.isContextLost()),
         };
       }
     } catch (e) { /* 忽略 */ }
     return {
-      shaderLog: NS.shader.selfCheck(),
+      /* 上下文丢失时编译日志为空、所有 compile 都「失败」，先报真实原因再报日志 */
+      shaderLog: (caps && caps.contextLost)
+        ? 'WebGL 上下文已丢失（不是着色器语法问题）：请刷新页面'
+        : NS.shader.selfCheck(),
       caps,
       textPass: textPassError ? ('失败：' + textPassError.message) : '正常',
       visible: readStats(),
@@ -619,6 +636,7 @@
     get textUniforms() { return textFilter ? textFilter.uniforms : textUniforms; },
     set textVisible(v) { setTextVisible(v); },
     get gl() { return app ? app.renderer.gl : null; },
+    get contextLost() { return contextLost; },
     get zoom() { return zoom; },
     get pixelSize() { return displaySize(); },
     get layerRoot() { return layerRoot; },

@@ -996,6 +996,14 @@
     try {
       const stats = NS.renderer.readStats();
       if (!stats || stats.visible === 0) {
+        /* 先区分「上下文丢失」与「着色器真的编译失败」——前者编译日志为空，
+         * 以前会被笼统显示成「顶点着色器 编译失败」，误导排查方向 */
+        const lost = NS.renderer.contextLost || (NS.renderer.diagnose && NS.renderer.diagnose().caps || {}).contextLost;
+        if (lost) {
+          NS.ui.toast('WebGL 上下文已丢失（GPU 重置或资源超限），画布停止渲染。请刷新页面。', true);
+          NS.ui.setStatus('渲染失败：WebGL 上下文丢失');
+          return;
+        }
         const glErr = NS.shader.selfCheck();
         NS.ui.toast('渲染自检失败：画布无可见图元。' + (glErr || '着色器编译/链接正常'), true);
         NS.ui.setStatus('渲染自检失败：' + (glErr || '画布无可见图元'));
