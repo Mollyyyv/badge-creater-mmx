@@ -14,7 +14,13 @@ function makeCtx(res) {
   const st = { x: 0, y: 0, ops: [] };
   Object.assign(st, {
     save() {}, restore() {}, translate(x, y) { st.x = x; st.y = y; }, rotate() {},
-    clearRect() {}, measureText(s) { return { width: s.length * 0.05 * res }; },
+    clearRect() {},
+    /* 忠实的字宽模型：宽度 ∝ 当前字号（与浏览器同量纲），能暴露 UV/像素混用 */
+    measureText(s) {
+      const m = /([\d.]+)\s*px/.exec(st.font || '');
+      const px = m ? parseFloat(m[1]) : 1;
+      return { width: Array.from(s).length * px * 0.6 };
+    },
     strokeText() {}, fillText(ch) { glyphDraws++; st.ops.push([ch, st.x, st.y]); },
     createLinearGradient() { return { addColorStop() {} }; },
     getImageData() {

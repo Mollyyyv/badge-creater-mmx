@@ -16,7 +16,13 @@ function makeCtx(res, opts) {
   st.translate = (x, y) => { st.x = x; st.y = y; };
   st.rotate = r => { st.rot = r; };
   st.clearRect = () => {};
-  st.measureText = s => ({ width: s.length * 0.04 * res });
+  /* 忠实的字宽模型：宽度 ∝ 当前字号（与浏览器 measureText 同量纲）。
+   * 旧桩返回固定的 0.04*res，与「字号单位」脱钩，掩盖了 UV/像素混用的 bug。 */
+  st.measureText = s => {
+    const m = /([\d.]+)\s*px/.exec(st.font || '');
+    const px = m ? parseFloat(m[1]) : 1;
+    return { width: Array.from(s).length * px * 0.6 };
+  };
   st.strokeText = (ch) => { strokeTextCalls++; st.ops.push({ op: 'stroke', ch, x: st.x, y: st.y, rot: st.rot }); };
   st.fillText = (ch) => { fillTextCalls++; st.ops.push({ op: 'fill', ch, x: st.x, y: st.y, rot: st.rot }); };
   st.createLinearGradient = () => ({ addColorStop() {} });

@@ -60,12 +60,15 @@
 
   /**
    * 布局级计算（不产生像素）：路径采样 → layoutOnPath。
-   * measure 需要一个 canvas 量字宽，这里用 1×1 离屏 canvas（创建开销很小）。
+   * **单位铁律**：layoutOnPath 全程在 UV（0..1）里工作——路径长度 s 是 UV、字形位置是 UV，
+   * 因此传进去的字号 / 字距 / 最小字号都必须是 UV，measure 的量字宽也必须换算成 UV。
+   * （旧实现把 px 的字宽和 UV 的路径长直接比大小 → 字永远「装不下」→ 全部被丢弃 → 画布空白。）
    * @returns { layer, res, pathPts, glyphs, shrunkFontSize, overflowed }
    */
   function layoutOf(layer, res) {
     res = res || 1024;
-    const scale = px => (px || 0) * res / BASE;   // px@2048 → 位图像素
+    /* px@2048 → UV（相对 2048 基准徽章域） */
+    const uv = px => (px || 0) / BASE;
     const probe = document.createElement('canvas');
     probe.width = probe.height = 1;
     const pctx = probe.getContext('2d');
@@ -73,18 +76,23 @@
     const layout = NS.textLayout.layoutOnPath(pathPts, layer.content, {
       font: layer.font || 'sans-serif',
       weight: layer.weight || 'normal',
-      fontSize: scale(layer.fontSize),
-      letterSpacing: scale(layer.letterSpacing),
+      fontSize: uv(layer.fontSize),
+      letterSpacing: uv(layer.letterSpacing),
       distribution: layer.distribution,
       orientation: layer.orientation,
       autoFlip: layer.autoFlip,
       overflow: layer.overflow,
       autoShrink: {
         on: !!(layer.autoShrink && layer.autoShrink.on),
-        minFontSize: scale(layer.autoShrink ? layer.autoShrink.minFontSize : 0),
+        minFontSize: uv(layer.autoShrink ? layer.autoShrink.minFontSize : 0),
       },
       lineHeight: layer.lineHeight,
-      measure: (ch, fontStr) => { pctx.font = fontStr; return pctx.measureText(ch).width; },
+      /* 量字宽：用「该层字号换算成位图像素」量，再除以 res 换算回 UV。
+       * 直接自己拼字体串，不解析 layoutOnPath 传来的 fontStr（避免单位串味） */
+      measure: (ch) => {
+        pctx.font = `${layer.weight || 'normal'} ${(layer.fontSize || 0) * res / BASE}px ${layer.font || 'sans-serif'}`;
+        return pctx.measureText(ch).width / res;
+      },
     });
     return {
       layer, res, pathPts,
@@ -124,20 +132,20 @@
     }
 
     for (const g of lay.glyphs) {
+      const fontPx = g.fontSize * res;   // g.fontSize 是 UV，绘制时换算成位图像素
       ctx.save();
-      /* T.rg = 字心编码：供着色器做「字面微浮雕」法线（不依赖 dFdx） */
       ctx.translate(g.x * res, g.y * res);
       ctx.rotate(g.angle);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.font = `${layer.weight || 'normal'} ${g.fontSize}px ${layer.font || 'sans-serif'}`;
+      ctx.font = `${layer.weight || 'normal'} ${fontPx}px ${layer.font || 'sans-serif'}`;
       if (layer.stroke && layer.stroke.width > 0) {
         ctx.lineJoin = 'round';
         ctx.lineWidth = scale(layer.stroke.width);
         ctx.strokeStyle = layer.stroke.color || '#000000';
         ctx.strokeText(g.ch, 0, 0);
       }
-      ctx.fillStyle = fillStyleFor(ctx, layer, g.fontSize);
+      ctx.fillStyle = fillStyleFor(ctx, layer, fontPx);
       ctx.fillText(g.ch, 0, 0);
       ctx.restore();
     }

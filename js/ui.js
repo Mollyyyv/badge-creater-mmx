@@ -470,9 +470,11 @@
     const counts = stats && stats.bake[l.id] != null ? ` · 重烘 ${stats.bake[l.id]} 次` : '';
     /* 最近一次提交的可读提示常驻在状态行首行（toast 会消失） */
     const last = state.textCommitMessage ? state.textCommitMessage + '\n' : '';
+    /* shrunkFontSize 现在是 UV 单位（布局全程 UV），换算回 px@2048 供展示 */
+    const fsPx = (baked && baked.shrunkFontSize) ? Math.round(baked.shrunkFontSize * 2048) : l.fontSize;
     $('text-status').textContent = last
       + `${l.name || l.id} · ${l.layoutMode === 'arc' ? '弧排' : l.layoutMode === 'straight' ? '直排' : '贝塞尔'}`
-      + ` · 字号 ${(baked && baked.shrunkFontSize) ? Math.round(baked.shrunkFontSize * 2048 / (baked.res || 1024)) : l.fontSize}px@2048`
+      + ` · 字号 ${fsPx}px@2048`
       + overflow + counts + (layers.length >= 6 ? ' · 已达 6 层上限' : '');
   }
 
