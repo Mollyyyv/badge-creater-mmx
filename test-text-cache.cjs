@@ -125,7 +125,7 @@ ok(none.length === 0 && uu.uTextOn === 0, '无可见层 → uTextOn = 0（Pass �
 const A = state.textLayers.find(l => l.id === 't1');
 A.visible = true;
 A.material = 3;
-A.heightOffset = 0.15;
+A.heightOffset = 0.5;   // v2：归一化 0..1
 const atlas = NS.textBake.composite(state.textLayers, state.textBaked, RES);
 ok(atlas.res === RES && atlas.pixels.length === RES * RES * 4, '合成图尺寸 = res²×4');
 ok(atlas.count === 3, '三个可见层都参与合成');
@@ -146,8 +146,8 @@ for (const l of state.textLayers.slice().sort((a, b) => (a.z || 0) - (b.z || 0))
 }
 ok(!!topLayer, '定位到该像素的最上层贡献者');
 ok(atlas.pixels[px + 1] === (topLayer.material || 0), `G = 最上层材质槽（${atlas.pixels[px + 1]} vs ${topLayer.material}）`);
-ok(Math.abs(atlas.pixels[px + 2] - Math.round(((topLayer.heightOffset || 0) / 0.3) * 255)) <= 1,
-  `B = 最上层高度编码（${atlas.pixels[px + 2]}）`);
+ok(Math.abs(atlas.pixels[px + 2] - Math.round((topLayer.heightOffset || 0) * 255)) <= 1,
+  `B = 最上层归一化高度×255（${atlas.pixels[px + 2]}）`);
 /* 材质槽变化 → 合成签名变化（但仍可用同一份像素重建） */
 const sigA = atlas.sig;
 A.material = 4;

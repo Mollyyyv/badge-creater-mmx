@@ -375,6 +375,7 @@
       ? Object.assign(NS.textLayers.deserialize([preset])[0], { id })
       : NS.textLayers.defaultLayer(id);
     layer.z = 10 + state.textLayers.length;
+    NS.textLayers.clampLayer(layer);   // 预设/克隆进层前先按契约夹紧
     state.textLayers.push(layer);
     state.textSelection = layer.id;
     refreshTextLayer(layer.id, true);
@@ -432,6 +433,9 @@
       l[key] = Object.assign({}, l[key] || {}, val || {});
     } else if (key in l) l[key] = val;
     else return l;
+
+    /* 单一约束点：任何入口写入后都按契约 v2 夹紧（越界 clamp、内容截断、角度归一化） */
+    NS.textLayers.clampLayer(l);
 
     if (key === 'visible' || key === 'z' || key === 'material') {
       /* 纯 uniform / 排序：不碰像素与布局 */

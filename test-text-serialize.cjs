@@ -16,7 +16,8 @@ if (!L) { console.error('FAIL: NS.textLayers 未导出'); process.exit(1); }
 /* ---------- 1. 默认层 ---------- */
 const d = L.defaultLayer('t1');
 ok(d.id === 't1' && d.visible === true, '默认层 id / 可见性');
-ok(typeof d.content === 'string' && d.anchor && d.anchor.mode === 'polar', '默认层含 content / polar 锚点');
+ok(typeof d.content === 'string' && d.anchor && d.anchor.mode === 'center', '默认层含 content / center 锚点');
+ok(d._v === 2 && d.arcRadius === 0.33, '默认层为契约 v2（带 arcRadius=0.33）');
 ok(d.layoutMode === 'arc' && d.orientation === 'faceCenter' && d.autoFlip === true, '默认层弧排 + 朝内 + 自动翻转');
 ok(d.autoShrink && d.autoShrink.on === true && d.overflow === 'shrink', '默认层 autoShrink / overflow 默认值');
 

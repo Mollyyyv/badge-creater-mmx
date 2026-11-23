@@ -28,7 +28,9 @@
     if (layer.layoutMode === 'straight') {
       return rotatePath(NS.textLayout.linePath(c.cx - 0.4, c.cy, c.cx + 0.4, c.cy, 128), c, layer.rotation || 0);
     }
-    const R = (layer.anchor && layer.anchor.radius != null) ? layer.anchor.radius : 0.42;
+    /* 弧排：圆心 = 排版中心（anchor），半径 = arcRadius（v2 拆分的独立字段）。
+     * v1 曾把 anchor.radius 同时当位置半径与弧半径，导致弧线越过画布；这里只认 arcRadius。 */
+    const R = (typeof layer.arcRadius === 'number') ? layer.arcRadius : 0.33;
     const arc = NS.textLayout.arcPath(R, layer.startAngle, layer.endAngle, 256, [c.cx, c.cy]);
     return rotatePath(arc, c, layer.rotation || 0);
   }
@@ -226,7 +228,8 @@
     for (const l of list) {
       const src = baked[l.id].pixels;
       const slot = Math.max(0, Math.min(255, Math.round(l.material || 0)));
-      const hb = Math.max(0, Math.min(255, Math.round(((l.heightOffset || 0) / 0.3) * 255)));
+      /* v2：heightOffset 已是归一化 0..1（旧 v1 的 px/0.3 换算在迁移里做过） */
+      const hb = Math.max(0, Math.min(255, Math.round((l.heightOffset || 0) * 255)));
       let touched = false;
       for (let i = 0, n = res * res; i < n; i++) {
         const o = i * 4;

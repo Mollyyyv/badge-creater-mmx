@@ -349,9 +349,11 @@
     letterSpacing: { label: '字距', min: -20, max: 60, step: 1 },
     rotation: { label: '整体旋转 °', min: -180, max: 180, step: 1 },
     lineHeight: { label: '行高', min: 0.8, max: 2.4, step: 0.05 },
-    startAngle: { label: '起始角 °', min: -360, max: 360, step: 1 },
-    endAngle: { label: '结束角 °', min: -360, max: 360, step: 1 },
-    heightOffset: { label: '字面高度', min: 0, max: 0.3, step: 0.005 },
+    /* 角度约定：0° = 正上方，角度增大 = 顺时针 */
+    startAngle: { label: '起始角 °（0=正上）', min: -360, max: 360, step: 1 },
+    endAngle: { label: '结束角 °（0=正上）', min: -360, max: 360, step: 1 },
+    arcRadius: { label: '弧半径', min: 0.15, max: 0.48, step: 0.005 },
+    heightOffset: { label: '字面高度', min: 0, max: 1, step: 0.01 },
     minFontSize: { label: '最小字号', min: 6, max: 120, step: 1 },
   };
   const TEXT_ANCHOR_SLIDERS = {
@@ -436,7 +438,8 @@
     if (textSliders.lineHeight) textSliders.lineHeight.set(l.lineHeight || 1.2);
     if (textSliders.startAngle) textSliders.startAngle.set(l.startAngle);
     if (textSliders.endAngle) textSliders.endAngle.set(l.endAngle);
-    if (textSliders.heightOffset) textSliders.heightOffset.set(l.heightOffset || 0.06);
+    if (textSliders.heightOffset) textSliders.heightOffset.set(l.heightOffset == null ? 0.2 : l.heightOffset);
+    if (textSliders.arcRadius) textSliders.arcRadius.set(l.arcRadius == null ? 0.33 : l.arcRadius);
     if (textSliders.minFontSize) textSliders.minFontSize.set((l.autoShrink && l.autoShrink.minFontSize) || 20);
 
     /* 锚点滑块：按 mode 显示对应两项；center 模式无参数 */
@@ -455,6 +458,7 @@
     const isArc = (l.layoutMode || 'arc') === 'arc';
     if (textSliders.startAngle) textSliders.startAngle.row.style.display = isArc ? '' : 'none';
     if (textSliders.endAngle) textSliders.endAngle.row.style.display = isArc ? '' : 'none';
+    if (textSliders.arcRadius) textSliders.arcRadius.row.style.display = isArc ? '' : 'none';
     if (textSliders.lineHeight) textSliders.lineHeight.row.style.display = isArc ? 'none' : '';
 
     const baked = state.textBaked && state.textBaked[l.id];
@@ -540,7 +544,7 @@
 
     /* 参数滑块 */
     const pWrap = $('text-param-sliders');
-    for (const k of ['fontSize', 'letterSpacing', 'rotation', 'startAngle', 'endAngle', 'lineHeight', 'heightOffset']) {
+    for (const k of ['fontSize', 'letterSpacing', 'rotation', 'startAngle', 'endAngle', 'arcRadius', 'lineHeight', 'heightOffset']) {
       const v = 0;
       textSliders[k] = makeSlider(pWrap, { ...TEXT_SLIDERS[k], value: v }, null, val => setP(k, val));
     }

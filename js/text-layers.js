@@ -18,18 +18,20 @@
 
   function defaultLayer(id) {
     return {
+      _v: 2,                        // 契约版本（v1 → v2 迁移见 migrateV1toV2）
       id: id || ('t' + Date.now().toString(36)),
       name: '文本图层',
       visible: true,
       z: 10,
       /* 材质槽：0 = 跟随全局图案材质，1..6 = NS.materials.KEYS（复用 uRegionLut） */
       material: 0,
-      heightOffset: 0.06,          // px@2048，参与 matRegion 高度体系
-      content: '',                 // 不设字数上限
-      /* 锚点：三种 mode，统一由 resolveAnchor 解析为画布中心 {cx, cy} */
-      anchor: { mode: 'polar', radius: 0.42, angleDeg: 0 },
+      heightOffset: 0.2,           // 归一化 0..1（字面斜面强度权重）
+      content: '',                 // 不设字数上限，但 UI 硬限 200 码点
+      /* 锚点：只管「排版中心位置」；弧线半径是独立字段 arcRadius（v2 拆分） */
+      anchor: { mode: 'center' },
+      arcRadius: 0.33,             // 弧排半径（UV），0.15..0.48
       layoutMode: 'arc',           // 'straight' | 'arc' | 'bezier'
-      startAngle: -150, endAngle: -30,
+      startAngle: -60, endAngle: 60,  // 0° = 正上，角度增大 = 顺时针
       path: null,                  // layoutMode = bezier 时：{ points: [[x,y]×4] }（画布 UV）
       distribution: 'evenAngle',   // 'evenAngle' | 'evenArc' | 'justify'
       orientation: 'faceCenter',   // 'faceCenter' | 'faceOut' | 'tangent'
@@ -52,7 +54,7 @@
   function createPresets() {
     const arcTop = defaultLayer('preset-arc-top');
     arcTop.name = '上弧标题（朝内）';
-    arcTop.startAngle = -150; arcTop.endAngle = -30;
+    arcTop.startAngle = -60; arcTop.endAngle = 60;   // 0°=正上、顺时针 → 顶部扇区
     arcTop.orientation = 'faceCenter'; arcTop.autoFlip = true;
     arcTop.content = 'TOP ARC TEXT';
 
@@ -81,7 +83,7 @@
 
     const lower = defaultLayer('preset-arc-lower');
     lower.name = '下弧环字';
-    lower.startAngle = 20; lower.endAngle = 160;
+    lower.startAngle = 120; lower.endAngle = 240;   // 180°=正下
     lower.orientation = 'faceOut'; lower.autoFlip = true;
     lower.content = 'CLASSIC ARC';
 
@@ -98,17 +100,127 @@
 
   function clone(l) { return JSON.parse(JSON.stringify(l)); }
 
+  /* ---------- 契约 v2：约束夹紧 + v1 → v2 迁移 ---------- */
+
+  const num = (v, d) => (typeof v === 'number' && isFinite(v)) ? v : d;
+  function clamp(v, lo, hi, d) {
+    const n = num(v, d);
+    return n < lo ? lo : (n > hi ? hi : n);
+  }
+  /* 角度归一化到 (-180, 180] */
+  function normDeg(v) {
+    let r = num(v, 0) % 360;
+    r = ((r + 180) % 360 + 360) % 360 - 180;
+    return r === -180 ? 180 : r;
+  }
+  const HEX = /^#[0-9a-fA-F]{6}$/;
+  const hex = (v, d) => (typeof v === 'string' && HEX.test(v)) ? v.toLowerCase() : d;
+  const CONTENT_MAX = 200;
+
+  /* 按总册 §3.2 约束表逐字段夹紧；未知字段不受影响（仍在对象上） */
+  function clampLayer(l) {
+    l.fontSize = clamp(l.fontSize, 8, 400, 64);
+    l.letterSpacing = clamp(l.letterSpacing, -20, 60, 0);
+    l.rotation = normDeg(l.rotation);
+    l.arcRadius = clamp(l.arcRadius, 0.15, 0.48, 0.33);
+    l.heightOffset = clamp(l.heightOffset, 0, 1, 0.2);
+    l.lineHeight = clamp(l.lineHeight, 0.8, 2.4, 1.2);
+    l.z = num(l.z, 10);
+
+    /* 角度区间：单段不超过整圈 */
+    l.startAngle = clamp(l.startAngle, -360, 360, -60);
+    l.endAngle = clamp(l.endAngle, -360, 360, 60);
+    if (Math.abs(l.endAngle - l.startAngle) > 360) {
+      l.endAngle = l.startAngle + (l.endAngle >= l.startAngle ? 360 : -360);
+    }
+
+    /* 锚点：按 mode 夹紧各自字段 */
+    const a = l.anchor = Object.assign({ mode: 'center' }, l.anchor || {});
+    if (a.mode === 'percent') {
+      a.x = clamp(a.x, -0.5, 1.5, 0.5);
+      a.y = clamp(a.y, -0.5, 1.5, 0.5);
+      delete a.radius; delete a.angleDeg;
+    } else if (a.mode === 'polar') {
+      a.radius = clamp(a.radius, 0, 0.49, 0.42);
+      a.angleDeg = normDeg(a.angleDeg);
+      delete a.x; delete a.y;
+    } else {
+      a.mode = 'center';
+      delete a.radius; delete a.angleDeg; delete a.x; delete a.y;
+    }
+
+    /* 描边 / 阴影 / 填充 */
+    const st = l.stroke = Object.assign({}, l.stroke || {});
+    st.width = clamp(st.width, 0, 24, 0);
+    st.color = hex(st.color, '#000000');
+    const sh = l.shadow = Object.assign({}, l.shadow || {});
+    sh.blur = clamp(sh.blur, 0, 40, 0);
+    sh.dx = clamp(sh.dx, -40, 40, 0);
+    sh.dy = clamp(sh.dy, -40, 40, 0);
+    sh.color = hex(sh.color, '#000000');
+    sh.alpha = clamp(sh.alpha, 0, 1, 0.35);
+    const f = l.fill = Object.assign({}, l.fill || {});
+    if (f.type === 'gradient') {
+      f.type = 'gradient';
+      f.from = hex(f.from, '#ffcc66');
+      f.to = hex(f.to, '#b8860b');
+      f.angle = clamp(f.angle, -180, 180, 0);
+    } else {
+      l.fill = { type: 'solid', color: hex(f.color, '#ffffff') };
+    }
+
+    /* autoShrink：最低字号不得大于当前字号 */
+    const as = l.autoShrink = Object.assign({}, l.autoShrink || {});
+    as.on = as.on !== false;
+    as.minFontSize = clamp(as.minFontSize, 6, Math.min(l.fontSize, 120), 20);
+
+    /* 内容：200 码点上限（按码点，中文算 1） */
+    const chars = Array.from(String(l.content == null ? '' : l.content));
+    l.content = chars.length > CONTENT_MAX ? chars.slice(0, CONTENT_MAX).join('') : chars.join('');
+
+    if (typeof l.font !== 'string' || !l.font) l.font = 'sans-serif';
+    if (typeof l.weight !== 'string' || !l.weight) l.weight = 'normal';
+    if (typeof l.name !== 'string') l.name = '文本图层';
+    l.visible = l.visible !== false;
+    l.material = Math.round(clamp(l.material, 0, 6, 0));
+    return l;
+  }
+
+  /* v1 → v2：拆 arcRadius、锚点归位、heightOffset 归一化。仅在 _v < 2 时执行（幂等） */
+  function migrateV1toV2(o) {
+    if (o._v >= 2) return o;
+    const isArc = (o.layoutMode || 'arc') === 'arc';
+    if (o.arcRadius == null) {
+      if (isArc) {
+        const r = o.anchor && typeof o.anchor.radius === 'number' ? o.anchor.radius : 0.42;
+        o.arcRadius = clamp(r, 0.15, 0.48, 0.33);
+        /* v1 把锚点同时当弧心，位置语义错乱 → 归到画布中心（弧排的正常形态） */
+        o.anchor = { mode: 'center' };
+      } else {
+        o.arcRadius = 0.33;
+      }
+    }
+    /* v1 heightOffset 值域是 0..0.3（UI 滑块），v2 归一化到 0..1 */
+    const h = o.heightOffset;
+    o.heightOffset = (typeof h === 'number' && h <= 0.3) ? clamp(h / 0.3, 0, 1, 0.2) : clamp(h, 0, 1, 0.2);
+    o._v = 2;
+    return o;
+  }
+
   /* 序列化：深拷贝（不做字段裁剪，未知字段原样带上 → 1:1 往返） */
   function serialize(layers) {
     return (layers || []).map(l => clone(l));
   }
 
-  /* 反序列化：缺省字段用默认层补齐（未知字段保留），非法输入返回空数组 */
+  /* 反序列化：迁移（v1→v2）+ 缺省字段补齐 + 约束夹紧；未知字段保留；非法输入返回空数组 */
   function deserialize(json) {
     let arr;
     try { arr = typeof json === 'string' ? JSON.parse(json) : json; } catch (err) { return []; }
     if (!Array.isArray(arr)) return [];
-    return arr.map(o => Object.assign(defaultLayer(o && o.id), o || {}));
+    return arr.map(o => {
+      const merged = Object.assign(defaultLayer(o && o.id), migrateV1toV2(Object.assign({}, o || {})));
+      return clampLayer(merged);
+    });
   }
 
   /* 锚点统一解析：三种 mode 收敛为画布中心 {cx, cy}（UV 0..1）
@@ -136,6 +248,7 @@
 
   NS.textLayers = {
     defaultLayer, createPresets, serialize, deserialize, resolveAnchor, isDirtyShape,
-    SHAPE_KEYS,
+    clampLayer, migrateV1toV2,
+    SHAPE_KEYS, CONTENT_MAX,
   };
 })();

@@ -62,11 +62,11 @@ const arcPts = T.buildPath(arcLayer);
 ok(arcPts.length === 256, '弧排路径 256 采样点');
 const ys = arcPts.map(p => p.y);
 ok(Math.min(...ys) < 0.25, `弧排路径最高点在锚点上方（min y = ${Math.min(...ys).toFixed(3)}）`);
-/* 弧排首点 = 锚点 + 极角(startAngle)·半径（与 arcPath 角度约定一致：0° 正上、顺时针为正） */
-/* 弧排首点 = 圆心 + 极角(startAngle)·半径（与 arcPath 角度约定一致：0° 正上、顺时针为正） */
+/* 弧排首点 = 排版中心 + 极角(startAngle)·弧半径（半径来自 arcRadius，不再复用 anchor.radius） */
 const ang0 = arcLayer.startAngle * Math.PI / 180;
-ok(Math.abs(arcPts[0].x - (0.5 + Math.sin(ang0) * 0.42)) < 1e-9 &&
-   Math.abs(arcPts[0].y - (0.5 - Math.cos(ang0) * 0.42)) < 1e-9, '弧排首点符合极角约定');
+const R0 = arcLayer.arcRadius;
+ok(Math.abs(arcPts[0].x - (0.5 + Math.sin(ang0) * R0)) < 1e-9 &&
+   Math.abs(arcPts[0].y - (0.5 - Math.cos(ang0) * R0)) < 1e-9, '弧排首点符合极角约定');
 const strLayer = { ...L.defaultLayer('s'), content: 'HI', layoutMode: 'straight', anchor: { mode: 'center' } };
 const strPts = T.buildPath(strLayer);
 ok(Math.abs(strPts[0].y - 0.5) < 1e-9 && strPts[0].x < 0.5, '直排路径水平居中');
