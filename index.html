@@ -827,7 +827,8 @@ void main() {
           </div>
           <div class="ctrl-row">
             <span class="lbl">内容</span>
-            <input type="text" id="text-content" spellcheck="false" style="flex:1" placeholder="输入文字（不设字数上限）">
+            <input type="text" id="text-content" spellcheck="false" style="flex:1" placeholder="输入文字后按 Enter 或「应用」">
+            <button class="btn" id="btn-text-apply" title="应用内容（Enter 等效）">应用</button>
           </div>
           <div class="ctrl-row">
             <span class="lbl">名称</span>
@@ -1075,6 +1076,7 @@ void main() {
 <script src="js/base-sdf.js"></script>
 <script src="js/text-layout.js"></script>
 <script src="js/text-layers.js"></script>
+<script src="js/text-commit.js"></script>
 <script src="js/text-bake.js"></script>
 <script src="js/region-fill.js"></script>
 <script src="js/regionize.js"></script>

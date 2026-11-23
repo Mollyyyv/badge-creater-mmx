@@ -84,6 +84,7 @@
       textPrevLayer: {},    /* id → 上次布局所用的图层快照（形状级比较基准） */
       textBakeVersion: {}, /* id → 每次重光栅化 +1（合成图签名，避免重复合成/重传） */
       textAtlas: null,     /* 合成图 { pixels, res, count, sig }（单张纹理的数据源） */
+      textCommitMessage: '', /* 最近一次内容提交的可读提示（面板状态行常驻显示） */
       shaderTextSlots: [],  /* 当前参与显示的层（按 z 升序，最多 6 层） */
     };
   }
@@ -417,6 +418,40 @@
   function selectTextLayer(id) {
     state.textSelection = id || null;
     NS.ui.updateTextPanel();
+  }
+
+  /* 内容提交（G1）：校验/截断 → 写字段 → 夹紧 → 重烘该层 → 合成 → 可读提示。
+   * 提示同时进 toast 与面板状态行（toast 会消失，状态行常驻）。 */
+  function commitTextContent(id, text) {
+    const l = findTextLayer(id);
+    if (!l) return { ok: false, message: '未选中文本图层' };
+    const draft = NS.textCommit.input(NS.textCommit.create(id, l.content), text);
+    const res = NS.textCommit.commit(draft, { layoutMode: l.layoutMode, fontSize: l.fontSize });
+    if (!res.ok) {
+      NS.ui.toast(res.message, 'warn');
+      NS.ui.setTextStatus(res.message);
+      return res;
+    }
+    const before = l.content;
+    l.content = res.content;
+    NS.textLayers.clampLayer(l);
+    state.textCommitMessage = res.message;
+    if (l.content !== before || !state.textBaked[id]) refreshTextLayer(id, false);
+    syncTextPass();
+    sync();
+    NS.ui.updateTextPanel();
+    /* 内容生效后的可见性兜底：内容非空但层被隐藏 → 自动设为可见（A4） */
+    if (l.visible === false && l.content) {
+      l.visible = true;
+      syncTextPass();
+      sync();
+      NS.ui.updateTextPanel();
+      NS.ui.toast(res.message + ' · 已自动设为可见', 'ok');
+    } else {
+      NS.ui.toast(res.message, res.truncated ? 'warn' : 'ok');
+    }
+    NS.ui.setTextStatus(res.message);
+    return res;
   }
 
   /* 设置某层参数：写字段 → 按变更层级走两级缓存 → 同步文本 Pass */
@@ -1342,6 +1377,7 @@
     onMoveTextLayer(id, delta) { moveTextLayer(id, delta); },
     onSelectTextLayer(id) { selectTextLayer(id); },
     onSetTextParam(id, key, val) { return setTextParam(id, key, val); },
+    onCommitTextContent(id, text) { return commitTextContent(id, text); },
     onTextStats() { return textStats(); },
 
     /* ---- 快照 ---- */

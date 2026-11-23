@@ -343,6 +343,7 @@
 
   let textSliders = {};        // 通用参数滑块（旋转 / 字号 / 字距 / 行高 / 角度 / 半径 / x / y …）
   let textAnchorSliders = {};  // 锚点滑块（按 mode 显隐）
+  let textDraft = null;        // 内容草稿（状态机在 js/text-commit.js）；换层/换内容时重置
 
   const TEXT_SLIDERS = {
     fontSize: { label: '字号', min: 8, max: 400, step: 1 },
@@ -407,6 +408,8 @@
     }
 
     if (document.activeElement !== $('text-content')) $('text-content').value = l.content || '';
+    /* 草稿必须与当前层对齐：换层后残留的旧草稿会被提交到新层 */
+    if (!textDraft || textDraft.id !== l.id) textDraft = NS.textCommit.create(l.id, l.content || '');
     if (document.activeElement !== $('text-name')) $('text-name').value = l.name || '';
     $('text-visible').checked = l.visible !== false;
     const mode = (l.anchor && l.anchor.mode) || 'polar';
@@ -465,9 +468,19 @@
     const stats = handlers.onTextStats ? handlers.onTextStats() : null;
     const overflow = baked && baked.overflowed ? ' · ⚠ 文本溢出' : '';
     const counts = stats && stats.bake[l.id] != null ? ` · 重烘 ${stats.bake[l.id]} 次` : '';
-    $('text-status').textContent = `${l.name || l.id} · ${l.layoutMode === 'arc' ? '弧排' : l.layoutMode === 'straight' ? '直排' : '贝塞尔'}`
+    /* 最近一次提交的可读提示常驻在状态行首行（toast 会消失） */
+    const last = state.textCommitMessage ? state.textCommitMessage + '\n' : '';
+    $('text-status').textContent = last
+      + `${l.name || l.id} · ${l.layoutMode === 'arc' ? '弧排' : l.layoutMode === 'straight' ? '直排' : '贝塞尔'}`
       + ` · 字号 ${(baked && baked.shrunkFontSize) ? Math.round(baked.shrunkFontSize * 2048 / (baked.res || 1024)) : l.fontSize}px@2048`
       + overflow + counts + (layers.length >= 6 ? ' · 已达 6 层上限' : '');
+  }
+
+  /* 内容提交结果的常驻提示（main 提交后调用；toast 之外的持久反馈） */
+  function setTextStatus(msg) {
+    if (!state) return;
+    state.textCommitMessage = msg || '';
+    updateTextPanel();
   }
 
   function initTextPanel() {
@@ -488,7 +501,44 @@
     $('btn-text-down').addEventListener('click', () => { if (state.textSelection) handlers.onMoveTextLayer(state.textSelection, -1); });
 
     const setP = (key, val) => { if (state.textSelection) handlers.onSetTextParam(state.textSelection, key, val); };
-    $('text-content').addEventListener('input', e => setP('content', e.target.value));
+
+    /* ---- 内容：草稿 → 提交（Enter / 「应用」/ 失焦；IME 组合期不提交） ----
+     * 状态机在 js/text-commit.js（纯函数，已单测），这里只做 DOM 事件与光标保持。 */
+    const contentEl = $('text-content');
+    const C = NS.textCommit;
+    const ensureDraft = () => {
+      const l = currentTextLayer();
+      if (!textDraft || textDraft.id !== (l ? l.id : null)) {
+        textDraft = C.create(l ? l.id : null, l ? l.content : '');
+      }
+      return textDraft;
+    };
+    const doCommit = (trigger) => {
+      const l = currentTextLayer();
+      if (!l) return;
+      const d = ensureDraft();
+      if (!C.canCommit(d, trigger)) return;
+      const res = handlers.onCommitTextContent(d.id, d.content);
+      const nl = currentTextLayer();
+      textDraft = C.create(nl ? nl.id : null, nl ? nl.content : '');
+      if (res && res.ok && nl && contentEl.value !== nl.content) contentEl.value = nl.content;
+    };
+    contentEl.addEventListener('input', e => {
+      textDraft = C.input(ensureDraft(), e.target.value);
+    });
+    contentEl.addEventListener('compositionstart', () => { textDraft = C.compositionStart(ensureDraft()); });
+    contentEl.addEventListener('compositionend', e => {
+      textDraft = C.compositionEnd(ensureDraft(), e.target.value);
+    });
+    contentEl.addEventListener('keydown', e => {
+      if (e.key !== 'Enter') return;
+      if (e.isComposing || (textDraft && textDraft.composing)) return;   // 选词确认键不当作提交
+      e.preventDefault();
+      doCommit('enter');
+    });
+    contentEl.addEventListener('blur', () => doCommit('blur'));
+    $('btn-text-apply').addEventListener('click', () => doCommit('button'));
+
     $('text-name').addEventListener('change', e => setP('name', e.target.value));
     $('text-visible').addEventListener('change', e => setP('visible', e.target.checked));
     $('sel-text-anchor').addEventListener('change', e => {
@@ -1567,7 +1617,7 @@
     init, setState, resetAll, toast, setStatus, setProgress, setExporting, setZoomLabel,
     setFileInfo, setFileInfoCleared, setThumb, updateMat, updateTexVisibility,
     updateBase, updateBaseMat, updateBaseFill, updateFill, updateRegionInspector, updateLineArt,
-    updateTransforms, updateLayerBar, updateTextPanel,
+    updateTransforms, updateLayerBar, updateTextPanel, setTextStatus,
     renderSnapshots, renderSnapshotDetail, openSnapshotNameModal, appendLog,
   };
 })();
