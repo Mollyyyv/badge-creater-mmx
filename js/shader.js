@@ -65,10 +65,6 @@ void main(void) {
       uBaseClip: 0, uUnlit: 0,
       /* 裁切基准（A 块）：0 = 底座外侧（默认，与改动前逐像素一致）/ 1 = 边框里侧 / 2 = 不裁切 */
       uClipMode: 0, uBaseInnerRange: 1,
-      /* 文本图层（uPass=2）：最多 6 层，每层 vec4 状态 + 一张烘焙位图（纹理由 renderer/exporter 注入）。
-       * uTextA[k] = [可见, 材质槽, 高度偏移 px@2048, alpha 归一化除数]；uTextB 保留 */
-      uTextA: [[0, 0, 0, 1], [0, 0, 0, 1], [0, 0, 0, 1], [0, 0, 0, 1], [0, 0, 0, 1], [0, 0, 0, 1]],
-      uTextB: [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]],
       uBaseColor: [1, 1, 1], uAmbient: 0.2, uDiffuse: 0.5, uSpecular: 0.65,
       uShininess: 42, uMetallic: 0.9, uRoughness: 0.2, uIor: 1.0,
       uHoloOn: 0, uHueSpeed: 0, uHoloStrength: 0, uTime: 0,
@@ -102,6 +98,9 @@ void main(void) {
       uLineMode: 0, uSlopeCap: 8, uLineMetalFill: 0,
       /* 图层调试视图：0 = 正常，1 = 只底色，2 = 只底座边框，3 = 只图案 */
       uBaseDebug: 0,
+      /* 文本图层（uPass = 2）：所有可见层在 CPU 侧合成成**一张** RGBA 图（1 个 sampler），
+       * 纹理由 renderer / exporter 注入；uTextOn = 合成图是否就绪 */
+      uTextOn: 0,
     };
   }
 
@@ -261,27 +260,21 @@ void main(void) {
   }
 
   /**
-   * 把文本图层栈同步到 uniform 数组 uTextA[6]（按 z 升序、最多 6 层）。
+   * 文本图层：返回参与显示的层（按 z 升序），并把「是否有文本」写进 uTextOn。
+   * 像素合成由 text-bake.composite 在 CPU 侧完成（材质槽 / 高度已烘进 RGBA 通道），
+   * 着色器只需一个 sampler，纹理单元从 15 降到 10（WebGL1 下限 8）。
    * @param u      目标 uniform 对象
-   * @param layers 文本图层数组（每个含 visible / material / heightOffset）
-   * @param baked  { id → { alphaMax } } 已烘焙位图元数据（缺失则 alpha 除数取 1）
-   * @returns 参与显示的层（按 z 升序，最多 6 层），供 renderer/exporter 按序绑定纹理
+   * @param layers 文本图层数组
+   * @param baked  { id → { pixels } } 已烘焙位图
+   * @returns 参与显示的层（按 z 升序）
    */
   function syncTextLayers(u, layers, baked) {
-    const out = [];
     const list = (layers || [])
-      .filter(l => l && l.visible !== false)
+      .filter(l => l && l.visible !== false && baked && baked[l.id] && baked[l.id].pixels)
       .slice()
       .sort((a, b) => (a.z || 0) - (b.z || 0));
-    for (let k = 0; k < 6; k++) {
-      const l = list[k];
-      if (!l) { u.uTextA[k] = [0, 0, 0, 1]; continue; }
-      const meta = (baked && baked[l.id]) || null;
-      if (!meta || !(meta.alphaMax > 0)) { u.uTextA[k] = [0, 0, 0, 1]; continue; }
-      u.uTextA[k] = [1, l.material || 0, l.heightOffset || 0, meta.alphaMax / 255];
-      out.push(l);
-    }
-    return out;
+    if (u) u.uTextOn = list.length ? 1 : 0;
+    return list;
   }
 
   /* GLSL smoothstep 的 JS 等价（用于 uniform 侧一次性计算） */
@@ -309,6 +302,8 @@ void main(void) {
         const log = (gl.getShaderInfoLog(sh) || '').trim();
         if (!ok) {
           console.error('[徽章工作台] ' + label + ' 编译失败：\n' + log);
+          /* 同步写进「渲染自检日志」面板：普通用户看不到 devtools，日志必须可见 */
+          if (NS.ui && NS.ui.appendLog) NS.ui.appendLog(label + ' 编译失败：' + log);
           return { sh, err: label + ' 编译失败：' + log };
         }
         if (log) console.log('[徽章工作台] ' + label + ' 编译日志：' + log);
@@ -332,11 +327,18 @@ void main(void) {
 
       if (!linked) {
         console.error('[徽章工作台] 着色器链接失败：\n' + plog);
+        if (NS.ui && NS.ui.appendLog) NS.ui.appendLog('着色器链接失败：' + plog);
         return '着色器链接失败：' + plog;
       }
+      /* 把真实的设备能力写进日志：纹理单元 / uniform 向量 / 是否 WebGL2。
+       * 这类问题（纹理单元不足 → 链接失败）以前只体现为「画布无可见图元」，很难定位 */
       let budget = '';
       try {
-        budget = ` · 片元 uniform 向量上限 ${gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS)}`;
+        budget = ` · 纹理单元 ${gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS)}`
+          + ` · 片元 uniform 向量 ${gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS)}`
+          + ` · 顶点 uniform 向量 ${gl.getParameter(gl.MAX_VERTEX_UNIFORM_VECTORS)}`
+          + ` · ${(window.WebGL2RenderingContext && gl instanceof window.WebGL2RenderingContext) ? 'WebGL2' : 'WebGL1'}`;
+        if (NS.ui && NS.ui.appendLog) NS.ui.appendLog('GPU 能力' + budget);
       } catch (e) { /* 忽略 */ }
       console.log('[徽章工作台] 着色器编译/链接成功（顶点 + 片元）' + budget);
       return null;

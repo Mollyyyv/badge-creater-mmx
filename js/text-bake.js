@@ -195,8 +195,60 @@
     return { out: renderGlyphs(lay, res), rasterized: true };
   }
 
+  /* 合成签名：图层的烘焙版本 + 叠放 + 材质 → 决定是否需要重新合成（避免每次 sync 都跑一遍） */
+  function atlasSig(list, versionOf) {
+    return list.map(l => `${l.id}:${versionOf(l.id)}:${l.z || 0}:${l.material || 0}:${(l.heightOffset || 0).toFixed(3)}`).join('|');
+  }
+
+  /**
+   * 把所有可见文本层合成到**一张** RGBA 图（着色器只需 1 个 sampler）：
+   *   R = 字面遮罩（自下而上 over 合成）  G = 最上层贡献像素的材质槽（0..6）
+   *   B = 该层字面高度（0..0.3 → 0..255） A = 有无文本（0/255）
+   * 每层材质不同，故材质信息必须随像素一起带出来；合成后仍能按像素选材质槽。
+   * @param layers    文本图层数组
+   * @param baked     { id → { pixels, res, coverage } }
+   * @param res       合成图边长（需与烘焙图一致）
+   * @param versionOf 取该层烘焙版本号的回调（缺省用 coverage + alphaMax 近似）
+   * @returns { pixels, res, count, sig }
+   */
+  function composite(layers, baked, res, versionOf) {
+    res = res || 1024;
+    const ver = versionOf || (id => {
+      const b = baked[id];
+      return b ? `${b.coverage || 0}:${b.alphaMax || 0}` : '0';
+    });
+    const list = (layers || [])
+      .filter(l => l && l.visible !== false && baked[l.id] && baked[l.id].pixels && baked[l.id].res === res)
+      .slice()
+      .sort((a, b) => (a.z || 0) - (b.z || 0));
+    const out = new Uint8ClampedArray(res * res * 4);
+    let count = 0;
+    for (const l of list) {
+      const src = baked[l.id].pixels;
+      const slot = Math.max(0, Math.min(255, Math.round(l.material || 0)));
+      const hb = Math.max(0, Math.min(255, Math.round(((l.heightOffset || 0) / 0.3) * 255)));
+      let touched = false;
+      for (let i = 0, n = res * res; i < n; i++) {
+        const o = i * 4;
+        const sa = src[o + 3];
+        if (sa === 0) continue;
+        touched = true;
+        const sA = sa / 255;
+        const dA = out[o] / 255;
+        /* src over dst：当前层在上，底层保留 (1 − sA) */
+        const nA = sA + dA * (1 - sA);
+        out[o] = nA * 255;
+        out[o + 1] = slot;    // 材质槽取最上层的贡献
+        out[o + 2] = hb;      // 该层字面高度
+        out[o + 3] = 255;
+      }
+      if (touched) count++;
+    }
+    return { pixels: out, res, count, sig: atlasSig(list, ver) };
+  }
+
   NS.textBake = {
-    bake, layoutOf, renderGlyphs, apply, buildPath, glyphSig,
-    _test: { buildPath, rotatePath, glyphSig, BASE },
+    bake, layoutOf, renderGlyphs, apply, buildPath, glyphSig, composite, atlasSig,
+    _test: { buildPath, rotatePath, glyphSig, BASE, atlasSig },
   };
 })();

@@ -21,7 +21,8 @@
   let baseFilter = null;   // 底板层
   let textSprite = null;   // 文本层（uPass = 2）
   let textFilter = null;   // 文本层 Pass
-  let textTextures = [];   // 最多 6 张烘焙位图（uTextTex[6]）
+  let textPassError = null; // 文本 Pass 初始化失败原因（null = 正常）
+  let textTexture = null;  // 文本层合成图（单张 RGBA，uTextTex）
   let sdfInfo = null;
   let baseSdfInfo = null;
   let sdfTexture = null;
@@ -93,7 +94,7 @@
       u.uIdTex = PIXI.Texture.WHITE;
       u.uRegionColorTex = PIXI.Texture.WHITE;
       u.uRegionLut = PIXI.Texture.WHITE;
-      u.uTextTex = [0, 1, 2, 3, 4, 5].map(() => PIXI.Texture.WHITE);
+      u.uTextTex = PIXI.Texture.WHITE;
     });
 
     const frag = NS.shader.stripPrecisionLine(NS.shader.readFragmentSrc());
@@ -101,8 +102,18 @@
     baseFilter.resolution = 0;
     filter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, uniforms);
     filter.resolution = 0;
-    textFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, textUniforms);
-    textFilter.resolution = 0;
+    /* 文本 Pass 用同一份片元源码（uPass=2 分流），但它多一组文本采样逻辑。
+     * 单独 try/catch：即使它编译/链接失败，图案 + 底板仍可用，
+     * 不能因为第三类图层让整个工作台变成空画布 */
+    try {
+      textFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, textUniforms);
+      textFilter.resolution = 0;
+    } catch (err) {
+      textFilter = null;
+      textPassError = err;
+      console.error('[徽章工作台] 文本层 Pass 初始化失败：', err);
+      if (NS.ui && NS.ui.appendLog) NS.ui.appendLog('文本层 Pass 初始化失败（图案/底板不受影响）：' + err.message);
+    }
 
     baseSprite = new PIXI.Sprite(PIXI.Texture.WHITE);
     baseSprite.position.set(0, 0);
@@ -114,15 +125,16 @@
     patternSprite.filters = [filter];
     patternSprite.visible = false;
 
-    textSprite = new PIXI.Sprite(PIXI.Texture.WHITE);
-    textSprite.position.set(0, 0);
-    textSprite.filters = [textFilter];
-    textSprite.visible = false;
-
     layerRoot = new PIXI.Container();
     layerRoot.addChild(baseSprite);
     layerRoot.addChild(patternSprite);
-    layerRoot.addChild(textSprite);
+    if (textFilter) {
+      textSprite = new PIXI.Sprite(PIXI.Texture.WHITE);
+      textSprite.position.set(0, 0);
+      textSprite.filters = [textFilter];
+      textSprite.visible = false;
+      layerRoot.addChild(textSprite);
+    }
     app.stage.addChild(layerRoot);
 
     sizeSprites();
@@ -275,30 +287,39 @@
   function applyVisibility() {
     if (patternSprite) patternSprite.visible = showPattern && !!sdfInfo;
     if (baseSprite) baseSprite.visible = showBase && !!baseSdfInfo;
-    /* 文本层：有可见文本层才绘制（无文本层时 Pass 完全不出现，渲染与改动前一致） */
+    /* 文本层：合成图就绪（uTextOn）且顶层开关打开才绘制；
+     * 无文本层时该 Pass 完全不出现，渲染与改动前一致 */
     if (textSprite) {
       const u = textFilter ? textFilter.uniforms : textUniforms;
-      const anyOn = Array.isArray(u.uTextA) && u.uTextA.some(v => v && v[0] > 0.5);
-      textSprite.visible = showText !== false && anyOn;
+      textSprite.visible = showText !== false && !!(u.uTextOn > 0.5);
     }
   }
 
-  /* 文本层显隐（顶层开关；层内可见性由 uTextA[k].x 决定） */
+  /* 文本层显隐（顶层开关；层内可见性由合成图是否有该层像素决定） */
   let showText = true;
   function setTextVisible(v) {
     showText = !!v;
     applyVisibility();
   }
 
-  /* 绑定最多 6 张烘焙位图（uTextTex[6]）；缺失位置用占位白纹理（配合 uTextA.x=0 不绘制） */
-  function setTextTextures(textures) {
-    const list = Array.isArray(textures) ? textures : [];
-    textTextures.forEach(t => { if (t && t !== PIXI.Texture.WHITE) t.destroy(true); });
-    textTextures = [];
-    for (let k = 0; k < 6; k++) {
-      textTextures.push(list[k] || PIXI.Texture.WHITE);
+  /* 绑定文本层合成图（单张 RGBA：R=遮罩、G=材质槽、B=高度、A=有无）。
+   * bytes 与上次相同则复用同一纹理，避免每次 sync 重传；空则回落到占位白纹理 + uTextOn=0 */
+  function setTextTexture(out) {
+    if (!out || !out.pixels) {
+      if (textTexture && textTexture !== PIXI.Texture.WHITE) { textTexture.destroy(true); }
+      textTexture = null;
+      if (textFilter) textFilter.uniforms.uTextTex = PIXI.Texture.WHITE;
+      applyVisibility();
+      return;
     }
-    if (textFilter) textFilter.uniforms.uTextTex = textTextures;
+    if (textTexture === out) return;   /* 同一个对象（未变）直接复用 */
+    if (textTexture && textTexture !== PIXI.Texture.WHITE) textTexture.destroy(true);
+    textTexture = PIXI.Texture.fromBuffer(out.pixels, out.res, out.res, {
+      scaleMode: PIXI.SCALE_MODES.LINEAR,
+      mipmap: PIXI.MIPMAP_MODES.ON,
+      alphaMode: PIXI.ALPHA_MODES.NPM,
+    });
+    if (textFilter) textFilter.uniforms.uTextTex = textTexture;
     applyVisibility();
   }
 
@@ -371,20 +392,6 @@
     const itex = baseInnerTexture || PIXI.Texture.WHITE;
     if (filter) filter.uniforms.uBaseInnerTex = itex;
     if (baseFilter) baseFilter.uniforms.uBaseInnerTex = itex;
-  }
-
-  /* 单张文本烘焙位图 → 纹理（NPM 直通：A 通道是字面遮罩，不能预乘）。
-   * reuse 传入时复用旧纹理并就地替换底层资源，避免每次改动都新建实例。 */
-  function createTextTexture(pixels, res, reuse) {
-    res = res || 1024;
-    if (reuse && reuse.baseTexture) {
-      /* PixiJS 7：Texture.fromBuffer 每次返回新纹理，这里直接销毁重建，由调用方缓存 */
-    }
-    return PIXI.Texture.fromBuffer(pixels, res, res, {
-      scaleMode: PIXI.SCALE_MODES.LINEAR,
-      mipmap: PIXI.MIPMAP_MODES.ON,
-      alphaMode: PIXI.ALPHA_MODES.NPM,
-    });
   }
 
   /* 区域填色贴图：out = { pixels, res } 或 null（无填色 → 占位白纹理 + uPaintOn=0） */
@@ -525,7 +532,25 @@
 
   /* 自动诊断：返回着色器自检结果（裸 GL 编译日志）与基础状态 */
   function diagnose() {
-    return { shaderLog: NS.shader.selfCheck() };
+    const gl = app ? app.renderer.gl : null;
+    let caps = null;
+    try {
+      if (gl) {
+        caps = {
+          textureUnits: gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS),
+          fragVecs: gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS),
+          vertVecs: gl.getParameter(gl.MAX_VERTEX_UNIFORM_VECTORS),
+          webgl2: !!(window.WebGL2RenderingContext && gl instanceof window.WebGL2RenderingContext),
+          contextLost: !!(gl.isContextLost && gl.isContextLost()),
+        };
+      }
+    } catch (e) { /* 忽略 */ }
+    return {
+      shaderLog: NS.shader.selfCheck(),
+      caps,
+      textPass: textPassError ? ('失败：' + textPassError.message) : '正常',
+      visible: readStats(),
+    };
   }
 
   /* 裁剪画布到非透明内容包围盒，供快照缩略图更聚焦 */
@@ -585,7 +610,7 @@
 
   NS.renderer = {
     init, setSdf, setBaseSdf, setBaseInner, setPaint, setRegionTextures, clearSdf, fit, zoomBy, updateAa, viewCenter,
-    setTextTextures, createTextTexture, setTextVisible,    readStats, diagnose, captureThumbnail, screenToSdfUv, setFillMode,
+    setTextTexture, setTextVisible,    readStats, diagnose, captureThumbnail, screenToSdfUv, setFillMode,
     setLayerVisibility, extentOf,
     get aaPx() { return aaPx; },
     get sdfVisible() { return !!((patternSprite && patternSprite.visible) || (baseSprite && baseSprite.visible)); },

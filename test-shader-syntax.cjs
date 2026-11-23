@@ -84,7 +84,7 @@ for (const id of identifiers) {
 ok(unknown.length === 0, '所有 u* uniform 均已声明' + (unknown.length ? '：' + unknown.join(', ') : ''));
 
 const uniformDecls = new Set(Array.from(src.matchAll(/^\s*uniform\s+\w+\s+([A-Za-z_][A-Za-z0-9_]*)/gm), x => x[1]));
-ok(uniformDecls.has('uTextTex') && uniformDecls.has('uTextA') && uniformDecls.has('uTextB'), '文本层 uniform 已声明（数组形式）');
+ok(uniformDecls.has('uTextTex') && uniformDecls.has('uTextOn'), '文本层 uniform 已声明（单张合成图 + 开关）');
 ok(uniformDecls.has('uClipMode') && uniformDecls.has('uBaseInnerRange') && uniformDecls.has('uBaseInnerTex'), '裁切基准 uniform 已声明');
 
 /* ---------- 4. 与 shader.js createUniforms 三方一致 ---------- */
@@ -100,8 +100,8 @@ const missingInJs = Array.from(uniformDecls)
 
 /* ---------- 5. WebGL1 红线 ---------- */
 ok(!/\bdFdx\s*\(|\bdFdy\s*\(|\bfwidth\s*\(/.test(body), '未使用 dFdx/dFdy/fwidth（无需派生病扩展）');
-ok(!/texture2D\s*\(\s*uTextTex\s*\[\s*(?!k\b)[A-Za-z_]\w*\s*\]/.test(body),
-  'sampler 数组只用 const 循环变量索引（GLSL ES 1.00 约束）');
+ok(!/uniform\s+sampler2D\s+\w+\s*\[/.test(src), '无 sampler 数组（避开 ANGLE 对数组索引的限制）');
+ok(!/\buTextA\b|\buTextB\b/.test(src), '无逐层 uniform 数组（材质信息已烘进合成图 G 通道）');
 ok(/^\s*precision\s+mediump\s+float\s*;/.test(src.split('\n').find(l => l.trim())), '首行 precision mediump float');
 
 /* ---------- 6. uniform 预算（移动端常见 MAX_FRAGMENT_UNIFORM_VECTORS = 224） ---------- */
@@ -111,7 +111,9 @@ const decls = Array.from(src.matchAll(/^\s*uniform\s+(\w+)(?:\s*\[(\d+)\])?\s+(\
 const vecSlots = decls.filter(d => d.type !== 'sampler2D').reduce((a, d) => a + d.count, 0);
 const samplerCount = decls.filter(d => d.type === 'sampler2D').reduce((a, d) => a + d.count, 0);
 ok(vecSlots < 200, `uniform 向量数 ${vecSlots} < 200（为 Pixi 内建 uniform 留余量）`);
-ok(samplerCount < 16, `纹理单元 ${samplerCount} < 16（WebGL1 最低保证 8，桌面通常 16）`);
+/* WebGL1 只保证 8 个纹理单元；超过 8 会让低端设备链接失败（表现为「画布无可见图元」）。
+ * 文本层已合成成单张图，这里守住「不回到逐层 sampler」的底线 */
+ok(samplerCount <= 10, `纹理单元 ${samplerCount} ≤ 10（文本层合成成单张，不再逐层占单元）`);
 
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

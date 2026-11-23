@@ -108,19 +108,57 @@ const json = JSON.stringify(NS.textLayers.serialize(state.textLayers));
 const back = NS.textLayers.deserialize(json);
 ok(JSON.stringify(back) === JSON.stringify(state.textLayers), 'JSON 往返 1:1（含未知字段保留）');
 
-/* 叠放顺序：着色器槽位按 z 升序；隐藏层不占槽位；最多 6 层 */
-const uu = { uTextA: [], uTextB: [] };
+/* 叠放顺序：参与层按 z 升序；隐藏层不参与；uTextOn 反映「是否有文本」 */
+const uu = { uTextOn: 0 };
 const baked = {};
 for (const l of state.textLayers) baked[l.id] = state.textBaked[l.id];
 const slots = NS.shader.syncTextLayers(uu, state.textLayers, baked);
-ok(JSON.stringify(slots.map(l => l.id)) === JSON.stringify(['t1', 't2', 't3']), '槽位按 z 升序');
-ok(Array.isArray(uu.uTextA[0]) && uu.uTextA[0].length === 4 && uu.uTextA[0][0] === 1, 'uTextA[0] = [可见, 材质槽, 高度, alphaMax]');
+ok(JSON.stringify(slots.map(l => l.id)) === JSON.stringify(['t1', 't2', 't3']), '参与层按 z 升序');
+ok(uu.uTextOn === 1, 'uTextOn = 1（有可见文本）');
 setTextParam('t1', 'visible', false);
 const slots2 = NS.shader.syncTextLayers(uu, state.textLayers, baked);
-ok(JSON.stringify(slots2.map(l => l.id)) === JSON.stringify(['t2', 't3']), '隐藏层自动让出槽位');
-const many = state.textLayers.concat(state.textLayers, state.textLayers).map((l, i) => Object.assign({}, l, { id: 'x' + i, z: i, visible: true }));
-const bm = {}; many.forEach(l => { bm[l.id] = { alphaMax: 255 }; });
-ok(NS.shader.syncTextLayers(uu, many, bm).length === 6, '超过 6 层只取前 6（着色器槽位上限）');
+ok(JSON.stringify(slots2.map(l => l.id)) === JSON.stringify(['t2', 't3']), '隐藏层不参与合成');
+const none = NS.shader.syncTextLayers(uu, [{ id: 'zz', visible: false }], { zz: { pixels: new Uint8ClampedArray(4) } });
+ok(none.length === 0 && uu.uTextOn === 0, '无可见层 → uTextOn = 0（Pass 不绘制）');
+
+/* ---------- 合成图：单张 RGBA 承载遮罩 + 材质槽 + 高度 ---------- */
+const A = state.textLayers.find(l => l.id === 't1');
+A.visible = true;
+A.material = 3;
+A.heightOffset = 0.15;
+const atlas = NS.textBake.composite(state.textLayers, state.textBaked, RES);
+ok(atlas.res === RES && atlas.pixels.length === RES * RES * 4, '合成图尺寸 = res²×4');
+ok(atlas.count === 3, '三个可见层都参与合成');
+/* 找任意一个被绘制的像素，检查 G = 材质槽、B = 高度编码、R = 遮罩 */
+let probe = -1;
+for (let i = 0; i < RES * RES; i++) {
+  if (atlas.pixels[i * 4] > 0) { probe = i; break; }
+}
+ok(probe >= 0, '合成图存在字面像素');
+const px = probe * 4;
+ok(atlas.pixels[px] > 0 && atlas.pixels[px + 3] === 255, 'R = 遮罩 > 0，A = 255（有文本）');
+/* 该像素可能来自更上层（t2/t3），其高度与材质覆盖 t1；用「最上层贡献」的层校验 */
+let topLayer = null;
+for (const l of state.textLayers.slice().sort((a, b) => (a.z || 0) - (b.z || 0))) {
+  if (l.visible === false) continue;
+  const b = state.textBaked[l.id];
+  if (b && b.pixels[probe * 4 + 3] > 0) topLayer = l;
+}
+ok(!!topLayer, '定位到该像素的最上层贡献者');
+ok(atlas.pixels[px + 1] === (topLayer.material || 0), `G = 最上层材质槽（${atlas.pixels[px + 1]} vs ${topLayer.material}）`);
+ok(Math.abs(atlas.pixels[px + 2] - Math.round(((topLayer.heightOffset || 0) / 0.3) * 255)) <= 1,
+  `B = 最上层高度编码（${atlas.pixels[px + 2]}）`);
+/* 材质槽变化 → 合成签名变化（但仍可用同一份像素重建） */
+const sigA = atlas.sig;
+A.material = 4;
+const atlas2 = NS.textBake.composite(state.textLayers, state.textBaked, RES);
+ok(atlas2.sig !== sigA, '材质槽变化 → 合成签名变化');
+/* 空图层集 → 空合成图 */
+const emptyAtlas = NS.textBake.composite([], {}, RES);
+ok(emptyAtlas.count === 0, '空图层集合成 0 层');
+let anyAlpha = false;
+for (let i = 0; i < RES * RES; i++) if (emptyAtlas.pixels[i * 4] > 0) { anyAlpha = true; break; }
+ok(!anyAlpha, '空合成图全透明');
 
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

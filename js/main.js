@@ -82,7 +82,8 @@
       textSelection: null,
       textBaked: {},        /* id → { pixels, res, coverage, alphaMax, glyphs }（像素缓存） */
       textPrevLayer: {},    /* id → 上次布局所用的图层快照（形状级比较基准） */
-      textTexCache: {},     /* id → { bytes, tex }（纹理缓存，避免逐帧重传） */
+      textBakeVersion: {}, /* id → 每次重光栅化 +1（合成图签名，避免重复合成/重传） */
+      textAtlas: null,     /* 合成图 { pixels, res, count, sig }（单张纹理的数据源） */
       shaderTextSlots: [],  /* 当前参与显示的层（按 z 升序，最多 6 层） */
     };
   }
@@ -238,7 +239,8 @@
       state.textVisible = p.textVisible !== false;
       state.textBaked = {};
       state.textPrevLayer = {};
-      state.textTexCache = {};
+      state.textBakeVersion = {};
+      state.textAtlas = null;
       state.textSelection = state.textLayers.length ? state.textLayers[state.textLayers.length - 1].id : null;
       for (const l of state.textLayers) refreshTextLayer(l.id, true);
       syncTextPass();
@@ -292,7 +294,7 @@
 
   /* ================= 文本图层（独立第三类图层，uPass = 2） ================= */
 
-  const TEXT_MAX = 6;            // 着色器固定 6 层（uTextTex / uTextA 数组长度）
+  const TEXT_MAX = 6;            // 文本图层数量上限（合成图只有一个 sampler，层数由合成容量约束）
   const TEXT_BAKE_RES = 1024;    // 单层烘焙位图分辨率（覆盖 UV 0..1 全域）
   const textStatsCount = { bake: {}, layout: {} };  // 诊断：每层重光栅化 / 重布局次数
 
@@ -306,26 +308,27 @@
     return 't' + k;
   }
 
-  /* 构建单层位图 → PIXI 纹理（NPM 直通；字节与上次完全相同则复用纹理，零上传） */
-  function textTextureFor(id) {
-    const b = state.textBaked[id];
-    if (!b || !b.pixels) return null;
-    const cache = state.textTexCache;
-    let ent = cache[id];
-    if (!ent) ent = cache[id] = { bytes: null, tex: null };
-    if (ent.bytes === b.pixels && ent.tex) return ent.tex;
-    ent.bytes = b.pixels;
-    ent.tex = NS.renderer.createTextTexture(b.pixels, b.res, ent.tex);
-    return ent.tex;
-  }
-
-  /* 把文本层栈同步到文本 Pass：uTextA[6] + 每槽位一张烘焙纹理（无纹理的槽位 uTextA.x=0） */
+  /* 把文本层栈同步到文本 Pass：CPU 合成一张 RGBA（R=遮罩/G=材质槽/B=高度/A=有无）
+   * → 单张纹理 + uTextOn。合成结果按签名缓存，布局级改动也会因签名变化而重合成。
+   * 若合成图的像素数组与上次是同一个（签名未变），直接复用纹理，零上传。 */
   function syncTextPass() {
     if (!NS.renderer || !NS.renderer.textUniforms) return;
     const u = NS.renderer.textUniforms;
     const slots = NS.shader.syncTextLayers(u, state.textLayers, state.textBaked);
     state.shaderTextSlots = slots;
-    NS.renderer.setTextTextures(slots.map(l => textTextureFor(l.id)));
+    if (!slots.length) {
+      state.textAtlas = null;
+      NS.renderer.setTextTexture(null);
+      return;
+    }
+    const out = NS.textBake.composite(state.textLayers, state.textBaked, TEXT_BAKE_RES, id => state.textBakeVersion[id] || 0);
+    const prev = state.textAtlas;
+    if (prev && prev.sig === out.sig && prev.pixels === out.pixels) {
+      NS.renderer.setTextTexture(prev);   // 同一份数据：纹理对象不变，跳过重传
+      return;
+    }
+    state.textAtlas = out;
+    NS.renderer.setTextTexture(out);
   }
 
   /* 两级缓存核心（约束 4）：只重算该层；
@@ -344,7 +347,11 @@
       state.textBaked[id] = res.out;
       state.textPrevLayer[id] = JSON.parse(JSON.stringify(l));
       textStatsCount.layout[id] = (textStatsCount.layout[id] || 0) + 1;
-      if (res.rasterized) textStatsCount.bake[id] = (textStatsCount.bake[id] || 0) + 1;
+      if (res.rasterized) {
+        textStatsCount.bake[id] = (textStatsCount.bake[id] || 0) + 1;
+        state.textBakeVersion[id] = (state.textBakeVersion[id] || 0) + 1;
+        state.textAtlas = null;   // 像素变了 → 合成图必须重算
+      }
       return res.out;
     } catch (err) {
       console.warn('[文本图层] 烘焙失败：', err);
@@ -383,7 +390,8 @@
     state.textLayers.splice(i, 1);
     delete state.textBaked[id];
     delete state.textPrevLayer[id];
-    delete state.textTexCache[id];
+    delete state.textBakeVersion[id];
+    state.textAtlas = null;
     if (state.textSelection === id) {
       state.textSelection = state.textLayers.length
         ? state.textLayers[Math.min(i, state.textLayers.length - 1)].id : null;
@@ -1138,7 +1146,8 @@
       const regionGraph = state.regionGraph, selection = state.selection, regionHistory = state.regionHistory;
       /* 文本图层是用户设计选择（与图案/底板位置同属），重置时保留并重新绑定 Pass */
       const textLayers = state.textLayers, textSelection = state.textSelection;
-      const textBaked = state.textBaked, textPrevLayer = state.textPrevLayer, textTexCache = state.textTexCache;
+      const textBaked = state.textBaked, textPrevLayer = state.textPrevLayer;
+      const textBakeVersion = state.textBakeVersion, textAtlas = state.textAtlas;
       const textVisible = state.textVisible;
       state = defaultState();
       NS.ui.setState(state);
@@ -1165,7 +1174,8 @@
       state.textSelection = textSelection;
       state.textBaked = textBaked;
       state.textPrevLayer = textPrevLayer;
-      state.textTexCache = textTexCache;
+      state.textBakeVersion = textBakeVersion;
+      state.textAtlas = textAtlas;
       state.textVisible = textVisible;
       syncTextPass();
       NS.renderer.setFillMode(state.fill.tool !== 'off');
@@ -1413,14 +1423,21 @@
     },
 
     onRunSelfCheck() {
-      const glErr = NS.shader.selfCheck();
+      const d = NS.renderer.diagnose();
       const stats = NS.renderer.readStats();
       const parts = [];
-      parts.push(glErr ? '着色器自检失败：' + glErr : '着色器编译/链接正常');
+      parts.push(d.shaderLog ? '着色器自检失败：' + d.shaderLog : '着色器编译/链接正常');
       parts.push(stats ? `可见像素 ${stats.visible}` : '画布统计不可用（渲染未就绪）');
+      if (d.textPass) parts.push('文本 Pass ' + d.textPass);
+      if (d.caps) {
+        parts.push(`GPU：纹理单元 ${d.caps.textureUnits}`
+          + ` · 片元 vector ${d.caps.fragVecs}`
+          + ` · ${d.caps.webgl2 ? 'WebGL2' : 'WebGL1'}`
+          + (d.caps.contextLost ? ' · 上下文已丢失' : ''));
+      }
       const msg = parts.join(' · ');
       NS.ui.appendLog(msg);
-      NS.ui.toast(glErr ? '自检未通过：' + glErr : '渲染自检通过', glErr ? 'err' : 'ok');
+      NS.ui.toast(d.shaderLog ? '自检未通过：' + d.shaderLog : '渲染自检通过', d.shaderLog ? 'err' : 'ok');
     },
 
     onZoom: {
