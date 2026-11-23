@@ -255,7 +255,10 @@
       }
       if (touched) count++;
     }
-    return { pixels: out, res, count, sig: atlasSig(list, ver) };
+    /* 覆盖像素数：面板展示 + 区分「数据空」与「渲染坏」的第一手信号 */
+    let alphaCount = 0;
+    for (let i = 0, n = res * res; i < n; i++) if (out[i * 4] > 0) alphaCount++;
+    return { pixels: out, res, count, alphaCount, sig: atlasSig(list, ver) };
   }
 
   NS.textBake = {

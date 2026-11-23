@@ -135,6 +135,7 @@ A.heightOffset = 0.5;   // v2：归一化 0..1
 const atlas = NS.textBake.composite(state.textLayers, state.textBaked, RES);
 ok(atlas.res === RES && atlas.pixels.length === RES * RES * 4, '合成图尺寸 = res²×4');
 ok(atlas.count === 3, '三个可见层都参与合成');
+ok(atlas.alphaCount > 0, `合成图有可见像素（alphaCount=${atlas.alphaCount}）`);
 /* 找任意一个被绘制的像素，检查 G = 材质槽、B = 高度编码、R = 遮罩 */
 let probe = -1;
 for (let i = 0; i < RES * RES; i++) {

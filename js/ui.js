@@ -472,10 +472,13 @@
     const last = state.textCommitMessage ? state.textCommitMessage + '\n' : '';
     /* shrunkFontSize 现在是 UV 单位（布局全程 UV），换算回 px@2048 供展示 */
     const fsPx = (baked && baked.shrunkFontSize) ? Math.round(baked.shrunkFontSize * 2048) : l.fontSize;
+    /* 合成图状态：层数 + 覆盖像素（0 说明"文字没画出来"，可直接区分数据问题与渲染问题） */
+    const at = state.textAtlas;
+    const atlasInfo = at ? ` · 合成 ${at.count} 层/${at.alphaCount} 像素` : ' · 合成图未生成';
     $('text-status').textContent = last
       + `${l.name || l.id} · ${l.layoutMode === 'arc' ? '弧排' : l.layoutMode === 'straight' ? '直排' : '贝塞尔'}`
       + ` · 字号 ${fsPx}px@2048`
-      + overflow + counts + (layers.length >= 6 ? ' · 已达 6 层上限' : '');
+      + overflow + atlasInfo + counts + (layers.length >= 6 ? ' · 已达 6 层上限' : '');
   }
 
   /* 内容提交结果的常驻提示（main 提交后调用；toast 之外的持久反馈） */
