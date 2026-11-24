@@ -57,8 +57,9 @@ const cfg = { shape: 'circle', radiusScale: 1, borderWidth: 158 };
   ok(out.inner.pixels.length === N * N * 4, 'inner.pixels 尺寸 = N²×4');
   ok(out.inner.range === out.maskRange, 'inner.range = maskRange（与固体场同钳制带）');
 
-  /* 内接形半径 = R − bw（px@2048）；扫正上方一列找符号翻转处 */
-  const RinPx = R - bw; // 174
+  /* 内接形半径 = R − bw（px@2048）。Rpx 以纹理像素给出：506；bw=158×N/2048=79；
+   * 内接半径纹理像素 427 → px@2048 854。扫正上方一列找符号翻转处 */
+  const RinPx = shapeOut.badgeRadiusPx * 2 - cfg.borderWidth; // 854
   const col = N / 2;
   let edgeY = -1;
   for (let y = 0; y < N / 2; y++) {
@@ -70,7 +71,7 @@ const cfg = { shape: 'circle', radiusScale: 1, borderWidth: 158 };
 
   /* 关键点语义：圆心在内接形内、边框环中线在内接形外 */
   ok(decodeField(out.inner.pixels, (N / 2) * N + N / 2, out.inner.range) > 0, '圆心处 inner > 0（在边框里侧之内）');
-  const ringY = Math.round(N / 2 - (R - bw / 2) * N / 2048);
+  const ringY = Math.round(N / 2 - (shapeOut.badgeRadiusPx - (cfg.borderWidth * N / 2048) / 2));
   ok(decodeField(out.inner.pixels, ringY * N + N / 2, out.inner.range) < 0, '边框环中线处 inner < 0（按里侧裁切）');
 
   /* 外侧 / 里侧基准的包含关系 */
