@@ -111,7 +111,7 @@
 
 **步骤**
 1. `bakeBox(box, res)`：`layoutInRect/layoutOnPath` → `warpGlyphs`（P0 先恒等）→ 逐字 `rotate/scale/fillText` → `getImageData` → R=A=alpha，G/B=0。
-2. `boxRes(box, atlasRes)`：`clamp(ceil(max(w,h)*atlasRes),128,512)`（预览）。
+2. `boxSize(box, atlasRes)`：`R=min(atlasRes, 512/max(w,h))`；`bw=ceil(w*R)`, `bh=ceil(h*R)`（宽高比=rect）。
 3. `compositeAtlas(layers, boxBaked, res, {excludeBoxId,onlyLayerId})`：02 §5.2 的 AABB 循环 + over；G/B 写框常量。
 4. `main.js`：`state.boxBaked/boxPrev/boxVersion`；`refreshBox(boxId,force)`；`rebuildAtlas()`；`TEXT_MAX=8`。
 5. `refreshBox` 用 `boxShapeSig` 判脏；`transform` 变化只 `rebuildAtlas`，不重烘。

@@ -102,7 +102,7 @@ ctx.translate(g.x * res, g.y * res);
 if (g.angle) ctx.rotate(g.angle);          // 顺时针，弧度
 if (g.scaleY != null && g.scaleY !== 1) ctx.scale(1, g.scaleY);
 ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-ctx.font = `${weight} ${g.fontSize * res}px ${font}`;
+ctx.font = `${weight} ${g.fontSize * bw}px ${font}`;   // layoutInRect 的 fontSize 已按框宽归一
 if (stroke.width) ctx.strokeText(g.ch, 0, 0);
 ctx.fillText(g.ch, 0, 0);
 ctx.restore();

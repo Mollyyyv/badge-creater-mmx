@@ -129,10 +129,10 @@
 
 | 项 | 预览 | 导出 |
 | --- | --- | --- |
-| 边长 | `clamp(ceil(max(w,h)*1024), 128, 512)` | `clamp(ceil(max(w,h)*exportRes), 256, 2048)` |
+| 像素尺寸 | `R=min(1024, 512/max(w,h))`；`bw=ceil(w*R)`, `bh=ceil(h*R)`（宽高比 = rect） | `R=min(exportRes, 2048/max(w,h))`；`bw=ceil(w*R)`, `bh=ceil(h*R)` |
 | 通道 | R=A=遮罩；G/B 写 0（合成时按常量写） | 同左 |
-| 缓存 | `state.boxBaked[boxId] = {pixels,res,sig,coverage,alphaMax,shrunkFontSize,overflowed}` | 导出时临时，用完释放 |
-| 上限 | 24 框 × 512²×4 ≈ 25MB，LRU 32MB | 单框 ≤16MB，顺序处理 |
+| 缓存 | `state.boxBaked[boxId] = {pixels,w,h,sig,coverage,alphaMax,shrunkFontSize,overflowed}` | 导出时临时，用完释放 |
+| 上限 | 24 框 × 平均 256×256×4 ≈ 6–25MB，LRU 32MB | 单框 ≤16MB，顺序处理 |
 | 脏标记 | `boxShapeSig`：content/font/weight/fontSize/letterSpacing/lineHeight/align/valign/autoShrink/overflow/fill/stroke/shadow/layout/rect.w/h | 变了才重烘 |
 
 ### 4.2 烘焙流程
@@ -140,11 +140,11 @@
 ```
 bakeBox(box, res):
   1. lay = box.layout.kind in (straight|arc|bezier) ? layoutInRect/layoutOnPath : layoutInRect
-  2. 画布 res×res，ctx 清空，设置 shadow/stroke/fill
-  3. 逐字 translate(x*res,y*res) rotate(angle) scale(1,scaleY) fillText/strokeText
-      // 7 种形状的 angle/scaleY 由 text-warp.warpGlyph 在布局后、绘制前给出（见 04）
+  2. 画布 bw×bh（宽高比 = rect），ctx 清空，设置 shadow/stroke/fill
+  3. 逐字 translate(g.x*bw, g.y*bh) rotate(angle) scale(1,scaleY) fillText/strokeText
+      // 字号：fontPx = g.fontSize * bw（layoutInRect 已按框宽归一）
   4. 无位图重采样（N13）；G/B 清零由合成阶段按框常量写入
-  5. getImageData → R=A=alpha（G/B 清零），算 coverage/alphaMax
+  5. getImageData(0,0,bw,bh) → R=A=alpha（G/B 清零），算 coverage/alphaMax
   6. 返回 {pixels,res,sig,coverage,alphaMax,shrunkFontSize}
 ```
 
@@ -324,8 +324,8 @@ uBoxInv = [ct/w, -st/h, 0,
 | 文本层数 | 8 | UI/缩略图/历史可控；atlas 合并后无 shader 槽位限制 |
 | 单层框数 | 12 | 12 框 @1024 合成 ≈6–8ms |
 | 全局框数 | 24 | 24 × 512² ×4 ≈25MB |
-| 单框预览位图 | 128–512 | `clamp(ceil(maxSidePx@1024),128,512)` |
-| 单框导出位图 | 256–2048 | 按导出 res |
+| 单框预览位图 | 长边 128–512，宽高比 = rect | `R=min(1024,512/max(w,h))` |
+| 单框导出位图 | 长边 256–2048，宽高比 = rect | `R=min(exportRes,2048/max(w,h))` |
 | 单框重烘 | ≤6ms | 中文 30 字 @512 |
 | 单次合成 | ≤8ms | 12 框 bbox 循环 |
 | 拖拽 | ≥50fps | GPU 预览，目标 60 |

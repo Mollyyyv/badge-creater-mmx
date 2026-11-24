@@ -202,8 +202,192 @@
     return inward;
   }
 
+  /**
+   * 框内多行排版（v3）：矩形内换行 → autoShrink → 水平/垂直对齐。
+   * 纯函数：字宽通过注入的 measure(ch, fontSizePx) 获得（Node 用桩）。
+   * @param box     TextBoxV3（rect/content/fontSize/letterSpacing/lineHeight/align/valign/autoShrink/overflow）
+   * @param measure (ch, fontSizePx) => widthPx；缺省按 CJK 1em / ASCII 0.6em 估
+   * @returns { glyphs:[{ch,x,y,angle,scaleY,fontSize,advance}], lines, lineWidths, maxW,
+   *            shrunkFontSize, overflowed, contentW, contentH }
+   *   x/y 为框局部 UV（0..1，左上原点）；fontSize 为「框宽比例」= px@2048/(2048*rect.w)，
+   *   光栅化时 fontPx = glyph.fontSize * bitmapWidth（框位图宽高比 = rect 宽高比）。
+   */
+  function layoutInRect(box, measure) {
+    box = box || {};
+    const B = 2048;
+    const rect = box.rect || { w: 0.2, h: 0.12 };
+    const W = Math.max(1, (rect.w || 0) * B);
+    const H = Math.max(1, (rect.h || 0) * B);
+    const text = String(box.content == null ? '' : box.content);
+    const baseFont = clampNum(box.fontSize, 8, 400, 64);
+    const lineHeight = clampNum(box.lineHeight, 0.8, 2.4, 1.2);
+    const spacing = clampNum(box.letterSpacing, -20, 60, 0);
+    const overflow = ['shrink', 'wrap', 'clip', 'allow'].includes(box.overflow) ? box.overflow : 'wrap';
+    const sh = box.autoShrink || {};
+    const minFont = sh.on !== false ? clampNum(sh.minFontSize, 6, baseFont, 20) : 0;
+    const align = ['left', 'center', 'right', 'justify'].includes(box.align) ? box.align : 'center';
+    const valign = ['top', 'middle', 'bottom'].includes(box.valign) ? box.valign : 'middle';
+    const ms = typeof measure === 'function' ? measure : (ch, px) => (ch.codePointAt(0) >= 0x2E80 ? 1 : 0.6) * px;
+    const measureAt = (ch, fontPx) => Math.max(0, Number(ms(ch, fontPx)) || 0);
+    const allowWrap = overflow !== 'shrink';
+
+    if (!text) {
+      return {
+        glyphs: [], lines: 0, lineWidths: [], maxW: 0, shrunkFontSize: baseFont,
+        overflowed: false, contentW: 0, contentH: 0,
+      };
+    }
+
+    /* 把一段文本切成 token：拉丁连续字母数字为一个 token，其余每字一个 token */
+    function tokenize(para, fontPx) {
+      const out = [];
+      const chars = Array.from(para);
+      for (let i = 0; i < chars.length; i++) {
+        const ch = chars[i];
+        if (ch === ' ') { out.push({ chars: [' '], w: measureAt(' ', fontPx), space: true }); continue; }
+        const code = ch.codePointAt(0);
+        const latin = /[A-Za-z0-9]/.test(ch) || (code < 0x2E80 && /[A-Za-z0-9]/.test(ch));
+        if (latin) {
+          let j = i; const arr = [];
+          while (j < chars.length && (/[A-Za-z0-9]/.test(chars[j]))) { arr.push(chars[j]); j++; }
+          const w = arr.reduce((s, c) => s + measureAt(c, fontPx), 0) + spacing * Math.max(0, arr.length - 1);
+          out.push({ chars: arr, w, space: false });
+          i = j - 1;
+        } else {
+          out.push({ chars: [ch], w: measureAt(ch, fontPx), space: false });
+        }
+      }
+      return out;
+    }
+
+    function lineWidth(tokens) {
+      if (!tokens.length) return 0;
+      let w = 0;
+      for (const t of tokens) w += t.w;
+      return w + spacing * Math.max(0, tokens.length - 1);
+    }
+
+    function build(fontPx) {
+      const lines = [];
+      for (const para of text.split('\n')) {
+        const tokens = tokenize(para, fontPx);
+        if (!tokens.length) { lines.push([]); continue; }
+        let cur = [], curW = 0;
+        const flush = () => {
+          while (cur.length && cur[cur.length - 1].space) cur.pop();
+          lines.push(cur);
+          cur = []; curW = 0;
+        };
+        for (const tk of tokens) {
+          if (tk.space && !cur.length) continue;
+          const add = (cur.length ? spacing : 0) + tk.w;
+          if (allowWrap && cur.length && curW + add > W + 1e-9) {
+            flush();
+            if (tk.space) continue;
+            if (tk.w > W + 1e-9) {
+              for (const ch of tk.chars) {
+                const cw = measureAt(ch, fontPx);
+                const a2 = (cur.length ? spacing : 0) + cw;
+                if (cur.length && curW + a2 > W + 1e-9) flush();
+                cur.push({ chars: [ch], w: cw, space: false });
+                curW += (cur.length > 1 ? spacing : 0) + cw;
+              }
+            } else {
+              cur.push(tk); curW = tk.w;
+            }
+          } else if (allowWrap && !cur.length && tk.w > W + 1e-9) {
+            for (const ch of tk.chars) {
+              const cw = measureAt(ch, fontPx);
+              const a2 = (cur.length ? spacing : 0) + cw;
+              if (cur.length && curW + a2 > W + 1e-9) flush();
+              cur.push({ chars: [ch], w: cw, space: false });
+              curW += (cur.length > 1 ? spacing : 0) + cw;
+            }
+          } else {
+            cur.push(tk); curW += add;
+          }
+        }
+        flush();
+      }
+      const widths = lines.map(lineWidth);
+      return { lines, widths, maxW: widths.length ? Math.max(...widths) : 0 };
+    }
+
+    let font = baseFont;
+    let built = build(font);
+    let lineH = font * lineHeight;
+    let totalH = built.lines.length * lineH;
+    let overflowed = false;
+    let guard = 0;
+    while (guard++ < 4 && (totalH > H + 1e-9 || built.maxW > W + 1e-9)) {
+      if (!(sh.on !== false) && overflow !== 'shrink') break;
+      const kw = built.maxW > W + 1e-9 ? W / built.maxW : 1;
+      const kh = totalH > H + 1e-9 ? H / totalH : 1;
+      const k = Math.min(kw, kh, 1);
+      const next = Math.max(minFont, Math.floor(font * k));
+      if (!(next >= 1) || next >= font) break;
+      font = next;
+      built = build(font);
+      lineH = font * lineHeight;
+      totalH = built.lines.length * lineH;
+      overflowed = true;
+    }
+    if (totalH > H + 1e-9 || built.maxW > W + 1e-9) overflowed = true;
+
+    const blockH = built.lines.length * lineH;
+    let top = valign === 'top' ? 0 : (valign === 'bottom' ? H - blockH : (H - blockH) / 2);
+
+    const glyphs = [];
+    for (let li = 0; li < built.lines.length; li++) {
+      const tokens = built.lines[li];
+      if (!tokens.length) continue;
+      const lw = built.widths[li];
+      let x0 = 0;
+      if (align === 'center') x0 = (W - lw) / 2;
+      else if (align === 'right') x0 = W - lw;
+      const gapExtra = (align === 'justify' && li < built.lines.length - 1 && tokens.length > 1)
+        ? (W - lw) / (tokens.length - 1) : 0;
+      let cursor = x0;
+      const nChars = tokens.reduce((s, t) => s + t.chars.length, 0);
+      let charIndex = 0;
+      for (let ti = 0; ti < tokens.length; ti++) {
+        const tk = tokens[ti];
+        for (const ch of tk.chars) {
+          const cw = measureAt(ch, font);
+          const cx = cursor + cw / 2;
+          const cy = top + li * lineH + lineH / 2;
+          const gx = cx / W, gy = cy / H;
+          if (gy >= -1e-9 && gy <= 1 + 1e-9) {
+            glyphs.push({
+              ch, x: gx, y: gy, angle: 0, scaleY: 1,
+              fontSize: font / (B * Math.max(rect.w || 0, 1e-9)),
+              advance: cw,
+            });
+          } else {
+            overflowed = true;
+          }
+          cursor += cw;
+          if (charIndex < nChars - 1) cursor += spacing;
+          charIndex++;
+        }
+        if (ti < tokens.length - 1) cursor += gapExtra;
+      }
+    }
+
+    return {
+      glyphs, lines: built.lines.length, lineWidths: built.widths, maxW: built.maxW,
+      shrunkFontSize: font, overflowed,
+      contentW: built.maxW, contentH: blockH,
+    };
+  }
+
+  function clampNum(v, lo, hi, d) {
+    const n = (typeof v === 'number' && isFinite(v)) ? v : d;
+    return n < lo ? lo : (n > hi ? hi : n);
+  }
+
   NS.textLayout = {
-    arcPath, linePath, bezierPath, sampleAt, layoutOnPath, orientationAngle,
-    _test: { arcPath, linePath, bezierPath },
+    arcPath, linePath, bezierPath, sampleAt, layoutInRect, layoutOnPath, orientationAngle,
+    _test: { arcPath, linePath, bezierPath, layoutInRect },
   };
 })();
