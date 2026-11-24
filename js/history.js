@@ -76,6 +76,17 @@
       return true;
     }
 
+    /* 直接用调用方持有的 before 快照入栈（用于「预览已写模型、提交才入历史」的编辑会话）。
+     * 与 begin/commit 的区别：不在调用时 capture 之前的状态，避免 before==after 而丢步。 */
+    function record(label, before) {
+      const after = capture();
+      if (equal(before, after)) return false;
+      undoStack.push({ id: ++seq, label: String(label || '操作'), t: Date.now(), before, after });
+      redoStack = [];
+      trim();
+      return true;
+    }
+
     function undo() {
       if (pending) { commit(); return false; }   // 先落盘，不连撤半截事务
       const entry = undoStack.pop();
@@ -99,7 +110,7 @@
     }
 
     return {
-      begin, commit, cancel, undo, redo, clear,
+      begin, commit, cancel, undo, redo, clear, record,
       canUndo: () => undoStack.length > 0,
       canRedo: () => redoStack.length > 0,
       size: () => undoStack.length,

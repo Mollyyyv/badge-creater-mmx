@@ -119,5 +119,15 @@ const z = make();
 ok(z.h.undo() === false, '空栈 undo 返回 false');
 ok(z.h.redo() === false, '空栈 redo 返回 false');
 
+/* ---------- 11. record：调用方持有 before（预览先写模型、提交才入栈） ---------- */
+({ h, state } = make());
+const before = JSON.parse(JSON.stringify(state));
+state.n = 7;                       // 模拟预览已写模型
+h.record('改文字', before);
+ok(h.size() === 1 && h.canUndo() === true, 'record 直接入栈');
+h.undo();
+ok(state.n === 0, 'record 撤销回到 before');
+ok(h.record('无变化', JSON.parse(JSON.stringify(state))) === false, 'record no-op 不入栈');
+
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

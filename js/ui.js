@@ -464,7 +464,17 @@
     if (warpNum && document.activeElement !== warpNum) warpNum.value = warp;
     $('sel-text-overflow').value = l.overflow || 'shrink';
     $('sel-text-material').value = String(bx.material || 0);
-    $('sel-text-font').value = bx.font || 'sans-serif';
+    const fontSel = $('sel-text-font');
+    if (fontSel) {
+      const want = bx.font || 'sans-serif';
+      if (!Array.from(fontSel.options).some(o => o.value === want)) {
+        const o = el('option');
+        o.value = want;
+        o.textContent = '自定义：' + want;
+        fontSel.appendChild(o);
+      }
+      fontSel.value = want;
+    }
     $('sel-text-weight').value = bx.weight || 'bold';
     const fill = bx.fill || { type: 'solid', color: '#ffcc66' };
     $('sel-text-filltype').value = fill.type || 'solid';
@@ -536,6 +546,22 @@
   }
 
   function initTextPanel() {
+    /* 字体注册表：4 组 optgroup；value 写 CSS 栈，与 box.font 直接一致 */
+    const fontSel = $('sel-text-font');
+    if (fontSel && NS.fonts) {
+      fontSel.innerHTML = '';
+      for (const g of NS.fonts.groups()) {
+        const og = el('optgroup');
+        og.label = g.label;
+        for (const f of g.items) {
+          const o = el('option');
+          o.value = f.stack;
+          o.textContent = f.label;
+          og.appendChild(o);
+        }
+        fontSel.appendChild(og);
+      }
+    }
     /* 模板按钮 */
     const presetWrap = $('text-presets');
     presetWrap.innerHTML = '';
@@ -581,30 +607,70 @@
       if (!l) return;
       const d = ensureDraft();
       if (!C.canCommit(d, trigger)) return;
-      const res = handlers.onCommitTextContent(d.id, d.content);
+      const b = currentTextBox() || (l.boxes && l.boxes[0]);
+      if (!b) return;
+      const res = handlers.onCommitTextEdit ? handlers.onCommitTextEdit(l.id, b.id, d.content)
+        : handlers.onCommitTextContent(d.id, d.content);
       const nl = currentTextLayer();
       const nb = currentTextBox();
       textDraft = C.create(nl ? nl.id : null, nb ? nb.content : (nl ? nl.content : ''));
       textDraft.boxId = nb && nb.id;
       if (res && res.ok && nb && contentEl.value !== nb.content) contentEl.value = nb.content;
     };
+
+    /* 实时预览：80ms 防抖，不写历史；IME 组合期不排程 */
+    let previewTimer = null;
+    const clearPreview = () => { if (previewTimer) { clearTimeout(previewTimer); previewTimer = null; } };
+    const previewNow = () => {
+      const l = currentTextLayer();
+      const b = currentTextBox();
+      if (!l || !b) return;
+      handlers.onPreviewTextContent(l.id, textDraft ? textDraft.content : contentEl.value);
+    };
+    const schedulePreview = () => {
+      clearPreview();
+      previewTimer = setTimeout(() => { previewTimer = null; previewNow(); }, 80);
+    };
+
+    contentEl.addEventListener('focus', () => {
+      const l = currentTextLayer();
+      const b = currentTextBox();
+      if (l && b && handlers.onBeginTextEdit) handlers.onBeginTextEdit(l.id, b.id);
+    });
     contentEl.addEventListener('input', e => {
       const bid = currentTextBox();
       textDraft = C.input(ensureDraft(), e.target.value);
       textDraft.boxId = bid && bid.id;
+      if (!textDraft.composing) schedulePreview();
     });
-    contentEl.addEventListener('compositionstart', () => { textDraft = C.compositionStart(ensureDraft()); });
+    contentEl.addEventListener('compositionstart', () => {
+      clearPreview();
+      textDraft = C.compositionStart(ensureDraft());
+    });
     contentEl.addEventListener('compositionend', e => {
       textDraft = C.compositionEnd(ensureDraft(), e.target.value);
+      schedulePreview();
     });
     contentEl.addEventListener('keydown', e => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        clearPreview();
+        const l = currentTextLayer();
+        const b = currentTextBox();
+        if (l && b && handlers.onCancelTextEdit) handlers.onCancelTextEdit(l.id, b.id);
+        textDraft = C.create(l ? l.id : null, b ? b.content || '' : '');
+        if (b) textDraft.boxId = b.id;
+        contentEl.blur();
+        return;
+      }
       if (e.key !== 'Enter') return;
       if (e.shiftKey) return;   // Shift+Enter 在 textarea 内换行
       if (e.isComposing || (textDraft && textDraft.composing)) return;   // 选词确认键不当作提交
       e.preventDefault();
+      clearPreview();
       doCommit('enter');
     });
-    contentEl.addEventListener('blur', () => doCommit('blur'));
+    contentEl.addEventListener('blur', () => { clearPreview(); doCommit('blur'); });
     $('btn-text-apply').addEventListener('click', () => doCommit('button'));
 
     /* 框 / 层属性分段 */
@@ -692,8 +758,11 @@
     $('text-autoflip').addEventListener('change', e => setP('autoFlip', e.target.checked));
     $('sel-text-overflow').addEventListener('change', e => setP('overflow', e.target.value));
     $('sel-text-material').addEventListener('change', e => setP('material', +e.target.value));
-    $('sel-text-font').addEventListener('change', e => setP('font', e.target.value));
     $('sel-text-weight').addEventListener('change', e => setP('weight', e.target.value));
+    $('sel-text-font').addEventListener('change', e => {
+      if (handlers.onSetTextFont) handlers.onSetTextFont(state.textSelection, e.target.value);
+      else setP('font', e.target.value);
+    });
     $('sel-text-filltype').addEventListener('change', e => {
       const type = e.target.value;
       const cur = currentTextLayer();
@@ -746,11 +815,7 @@
     if (NS.layerStack) NS.layerStack.render();
   }
 
-  function updateLayerBar() {    const seg = $('layer-mode-seg');
-    if (!seg) return;
-    for (const b of seg.querySelectorAll('button')) {
-      b.classList.toggle('active', b.dataset.mode === state.layerMode);
-    }
+  function updateLayerBar() {
     $('chk-pattern-visible').checked = state.patternVisible !== false;
     $('chk-base-visible').checked = state.baseVisible !== false;
     if ($('chk-text-visible')) $('chk-text-visible').checked = state.textVisible !== false;
@@ -1292,10 +1357,7 @@
     if (expand) expand.addEventListener('click', () => setCollapsed(false));
     if (btn) btn.addEventListener('click', () => setCollapsed(!ui.collapsed));
 
-    /* 属性页把「文本框属性」置顶（源文件/素材在后），选中框后可立即调参 */
-    const paneParams = $('pane-params');
-    const textSec = document.querySelector('details[data-panel="text"]');
-    if (paneParams && textSec) paneParams.prepend(textSec);
+    /* 属性页把「文本框属性」置顶的逻辑已废弃：文本参数改由图层页「参数调试」承载 */
 
     window.addEventListener('keydown', e => {
       const t = e.target;
@@ -1316,6 +1378,104 @@
     apply();
   }
 
+  /* ---------- 图层参数调试抽屉 ----------
+   * 把「素材与参数」里的图层卡迁到图层页抽屉：只移动 DOM 节点，不改控件 id，
+   * 因此 js/ui.js 里既有的初始化与事件绑定全部继续有效。 */
+
+  const LAYER_PARAM_PANELS = { base: ['base'], pattern: ['shape', 'region', 'mat', 'tex'] };
+
+  function paramPanelNode(kind) {
+    return document.querySelector('details[data-panel="' + kind + '"]');
+  }
+
+  function ensurePatternGroup() {
+    let g = $('pattern-param-group');
+    if (!g) { g = el('div', 'param-group'); g.id = 'pattern-param-group'; }
+    for (const key of LAYER_PARAM_PANELS.pattern) {
+      const node = paramPanelNode(key);
+      if (node && node.parentNode !== g) g.appendChild(node);
+    }
+    return g;
+  }
+
+  function stashNode(node) {
+    const stash = $('param-stash');
+    if (stash && node && node.parentNode !== stash) stash.appendChild(node);
+  }
+
+  /* 初始迁移：页面加载即把 6 张图层卡搬离「素材与参数」 */
+  function initLayerParams() {
+    const stash = $('param-stash');
+    if (!stash) return;
+    for (const key of ['base', 'shape', 'region', 'mat', 'tex', 'text']) stashNode(paramPanelNode(key));
+    stashNode(ensurePatternGroup());
+    const close = $('lpd-close');
+    if (close) close.addEventListener('click', () => handlers.onCloseLayerParams && handlers.onCloseLayerParams());
+    window.addEventListener('keydown', e => {
+      if (!state || !state.paramsLayerId) return;
+      if (e.key !== 'Escape') return;
+      const t = e.target;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      e.preventDefault();
+      handlers.onCloseLayerParams && handlers.onCloseLayerParams();
+    });
+  }
+
+  function moveParamsToSlot(layerId) {
+    const slot = $('layer-param-slot');
+    if (!slot) return null;
+    while (slot.firstChild) stashNode(slot.firstChild);
+    let node = null;
+    if (layerId === 'base') node = paramPanelNode('base');
+    else if (layerId === 'pattern') node = ensurePatternGroup();
+    else node = paramPanelNode('text');
+    if (node) slot.appendChild(node);
+    return node;
+  }
+
+  function showLayerParams(layerId) {
+    const drawer = $('layer-params-drawer');
+    if (!drawer) return;
+    const node = moveParamsToSlot(layerId);
+    if (!node) { closeLayerParams(); return; }
+    const isText = layerId !== 'base' && layerId !== 'pattern';
+    const l = isText && state ? (state.textLayers || []).find(x => x.id === layerId) : null;
+    $('lpd-kind').textContent = isText ? '文本' : (layerId === 'base' ? '底板' : '图案');
+    $('lpd-name').textContent = isText ? ((l && l.name) || layerId) :
+      (layerId === 'base' ? '底板层' : '图案层');
+    drawer.hidden = false;
+    /* 值回填：沿用各面板现有的刷新入口 */
+    if (layerId === 'base') updateBase();
+    else if (layerId === 'pattern') {
+      updateTransforms(); updateMat(); updateTexVisibility(); updateFill();
+    } else updateTextPanel();
+    updateLayerStack();
+    try { drawer.scrollIntoView({ block: 'nearest' }); } catch (e) { /* 忽略 */ }
+  }
+
+  function closeLayerParams() {
+    const drawer = $('layer-params-drawer');
+    if (drawer) drawer.hidden = true;
+    updateLayerStack();
+  }
+
+  /* 新建文本框后唤醒输入光标：聚焦内容框并全选（空内容即直接输入） */
+  function focusTextEditor() {
+    const run = () => {
+      const el = $('text-content');
+      if (!el) return false;
+      const sec = el.closest('details');
+      if (sec) sec.open = true;
+      if (el.scrollIntoView) { try { el.scrollIntoView({ block: 'center' }); } catch (e) { /* 忽略 */ } }
+      el.focus();
+      try { el.select(); } catch (e) { /* 忽略 */ }
+      return document.activeElement === el;
+    };
+    requestAnimationFrame(() => {
+      if (!run()) requestAnimationFrame(run);
+    });
+  }
+
   /* ---------- 初始化 / 重置 ---------- */
 
   function setState(st) { state = st; }
@@ -1329,6 +1489,7 @@
     initCollapse();
     initSnapshotPanel();
     initLeftPanel();
+    initLayerParams();
 
     // 材质
     const selMat = $('sel-mat');
@@ -1503,11 +1664,7 @@
     $('btn-fill-clear').addEventListener('click', () => handlers.onFillClear());
     updateFill();
 
-    // 图层快捷工具栏：模式单选 + 显隐 + 线稿预览
-    $('layer-mode-seg').addEventListener('click', e => {
-      const b = e.target.closest('button[data-mode]');
-      if (b) handlers.onParam('layerMode', b.dataset.mode);
-    });
+    // 图层快捷工具栏：显隐 + 线稿预览（模式入口只在侧栏图层卡）
     $('chk-pattern-visible').addEventListener('change', e => handlers.onParam('patternVisible', e.target.checked));
     $('chk-base-visible').addEventListener('change', e => handlers.onParam('baseVisible', e.target.checked));
     if ($('chk-text-visible')) $('chk-text-visible').addEventListener('change', e => handlers.onParam('textVisible', e.target.checked));
@@ -1809,6 +1966,7 @@
     setFileInfo, setFileInfoCleared, setThumb, updateMat, updateTexVisibility,
     updateBase, updateBaseMat, updateBaseFill, updateFill, updateRegionInspector, updateLineArt,
     updateTransforms, updateLayerBar, updateLayerStack, updateTextPanel, setTextStatus, setSideTab,
+    showLayerParams, closeLayerParams, focusTextEditor,
     renderSnapshots, renderSnapshotDetail, openSnapshotNameModal, appendLog,
   };
 })();

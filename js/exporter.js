@@ -17,6 +17,7 @@
   let exportTextFilter = null;   // 文本层 Pass（uPass = 2）
   let exportTextSprite = null;
   let exportTextTexture = null;
+  let exportTextColorTexture = null;
   let exportTexture = null;
   let exportBaseTexture = null;
   let exportAlbedoTexture = null;
@@ -245,13 +246,12 @@
       }
       exportFilter.uniforms.uIdTex = exportRegionIdTexture || PIXI.Texture.WHITE;
       exportFilter.uniforms.uRegionColorTex = exportRegionColorTexture || PIXI.Texture.WHITE;
-      /* 区域 LUT 纹理（256×2：高度行 + 材质预设行），与预览同一份像素数据（NEAREST 关 mipmap 保字节精确） */
+      /* 区域 LUT 纹理（256×2：高度行 + 材质预设行），与预览同一份像素数据（NEAREST 关 mipmap 保字节精确）。
+       * 始终生成：regionGraph 为空时仍需 6 条材质预设行，供文本/区域材质槽采样。 */
       if (exportRegionLutTexture) { exportRegionLutTexture.destroy(true); exportRegionLutTexture = null; }
-      if (state.regionGraph) {
-        const lutOut = NS.regionize.regionLutPixels(state.regionGraph);
-        exportRegionLutTexture = PIXI.Texture.fromBuffer(lutOut.pixels, lutOut.res, lutOut.height, { scaleMode: PIXI.SCALE_MODES.NEAREST, mipmap: PIXI.MIPMAP_MODES.OFF, alphaMode: PIXI.ALPHA_MODES.NPM });
-      }
-      exportFilter.uniforms.uRegionLut = exportRegionLutTexture || PIXI.Texture.WHITE;
+      const lutOut = NS.regionize.regionLutPixels(state.regionGraph);
+      exportRegionLutTexture = PIXI.Texture.fromBuffer(lutOut.pixels, lutOut.res, lutOut.height, { scaleMode: PIXI.SCALE_MODES.NEAREST, mipmap: PIXI.MIPMAP_MODES.OFF, alphaMode: PIXI.ALPHA_MODES.NPM });
+      exportFilter.uniforms.uRegionLut = exportRegionLutTexture;
       const baseTex = exportBaseTexture || PIXI.Texture.WHITE;
       exportBaseFilter.uniforms.uBaseSdfTex = baseTex;
       exportFilter.uniforms.uBaseSdfTex = baseTex;
@@ -259,6 +259,7 @@
       /* 文本层：导出侧独立重烘（与预览同一套 text-layers / text-bake 代码，保证所见即所得），
        * 再合成成**一张** RGBA（R=遮罩/G=材质槽/B=高度/A=有无），与预览的 atlas 同构 */
       if (exportTextTexture) { exportTextTexture.destroy(true); exportTextTexture = null; }
+      if (exportTextColorTexture) { exportTextColorTexture.destroy(true); exportTextColorTexture = null; }
       const textRes = res;
       const boxBaked = {};
       const textLayers = (state.textLayers || []).filter(l => l && l.visible !== false);
@@ -275,11 +276,20 @@
       if (atlas.count > 0) {
         exportTextTexture = PIXI.Texture.fromBuffer(atlas.pixels, atlas.res, atlas.res, {
           scaleMode: PIXI.SCALE_MODES.LINEAR,
-          mipmap: PIXI.MIPMAP_MODES.ON,
+          mipmap: PIXI.MIPMAP_MODES.OFF,
           alphaMode: PIXI.ALPHA_MODES.NPM,
         });
+        if (atlas.color && atlas.color.pixels) {
+          exportTextColorTexture = PIXI.Texture.fromBuffer(atlas.color.pixels, atlas.color.res, atlas.color.res, {
+            scaleMode: PIXI.SCALE_MODES.LINEAR,
+            mipmap: PIXI.MIPMAP_MODES.OFF,
+            alphaMode: PIXI.ALPHA_MODES.NPM,
+          });
+        }
       }
       exportTextFilter.uniforms.uTextTex = exportTextTexture || PIXI.Texture.WHITE;
+      exportTextFilter.uniforms.uAlbedoTex = exportTextColorTexture || PIXI.Texture.WHITE;
+      exportTextFilter.uniforms.uTextColorOn = exportTextColorTexture ? 1 : 0;
       exportTextFilter.uniforms.uBaseInnerTex = baseOut && baseOut.inner
         ? PIXI.Texture.fromBuffer(baseOut.inner.pixels, baseOut.res, baseOut.res, {
           scaleMode: PIXI.SCALE_MODES.LINEAR, alphaMode: PIXI.ALPHA_MODES.NPM,

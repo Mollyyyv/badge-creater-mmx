@@ -67,47 +67,169 @@
       el.classList.toggle('selected', ids.has(b.id));
       el.classList.toggle('locked', !!b.locked);
     }
-    syncFloatBar();
+    syncMenu();
   }
 
-  function syncFloatBar() {
-    const bar = root && root.querySelector('.box-floatbar');
-    if (!bar) return;
-    const sel = root.querySelector('.box-hit.selected');
-    if (!sel || root.querySelectorAll('.box-hit.selected').length !== 1) { bar.hidden = true; return; }
-    bar.hidden = false;
-    const w = bar.offsetWidth || 300;
-    let left = sel.offsetLeft + sel.offsetWidth / 2;
-    let top = sel.offsetTop - 38;
-    if (top < 4) top = sel.offsetTop + sel.offsetHeight + 38;
-    left = Math.max(w / 2 + 4, Math.min(root.clientWidth - w / 2 - 4, left));
-    bar.style.left = left + 'px';
-    bar.style.top = top + 'px';
+  /* ---------- 右键简易操作栏 ----------
+   * 菜单挂在 #canvas-wrap（不挂在 #sel-overlay 内），避免 render() 的 innerHTML='' 清掉节点。
+   * 菜单只读写当前 box 的模型字段，写操作统一走 handlers.onSetTextParam。 */
+  let menu = null;
+  let menuBoxId = null;
+  let menuSig = '';
+  let sizeTimer = null;
+
+  function menuBox(st) {
+    const l = activeLayer(st);
+    if (!l) return null;
+    return (l.boxes || []).find(b => b.id === menuBoxId) || null;
   }
 
-  function makeFloatBar() {
-    const bar = document.createElement('div');
-    bar.className = 'box-floatbar';
-    const items = [
-      ['字体', 'sel-text-font'], ['字号', 'text-font-size'], ['材质', 'sel-text-material'],
-      ['布局', 'sel-text-layout'], ['填充', 'text-fill-val'], ['更多', 'text-content'],
-    ];
-    for (const [label, target] of items) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.textContent = label;
-      b.addEventListener('pointerdown', e => e.stopPropagation());
-      b.addEventListener('click', e => {
-        e.preventDefault(); e.stopPropagation();
-        if (NS.ui.setSideTab) NS.ui.setSideTab('params');
-        setTimeout(() => {
-          const t = $(target);
-          if (t) { t.focus(); if (t.scrollIntoView) t.scrollIntoView({ block: 'center' }); }
-        }, 80);
-      });
-      bar.appendChild(b);
+  function fillFontOptions() {
+    const sel = document.querySelector('.bm-font');
+    if (!sel) return;
+    sel.innerHTML = '';
+    if (NS.fonts && NS.fonts.groups) {
+      for (const g of NS.fonts.groups()) {
+        const og = document.createElement('optgroup');
+        og.label = g.label;
+        for (const f of g.items) {
+          const o = document.createElement('option');
+          o.value = f.stack;
+          o.textContent = f.label;
+          og.appendChild(o);
+        }
+        sel.appendChild(og);
+      }
+      return;
     }
-    return bar;
+    const src = $('sel-text-font');
+    if (src) for (const o of src.options) sel.appendChild(new Option(o.textContent, o.value));
+  }
+
+  function buildMenu() {
+    menu = document.createElement('div');
+    menu.className = 'box-menu';
+    menu.id = 'box-menu';
+    menu.hidden = true;
+    menu.setAttribute('role', 'menu');
+    menu.innerHTML =
+      '<div class="bm-row"><span class="bm-lbl">字体</span><select class="bm-font" data-k="font" aria-label="字体"></select></div>' +
+      '<div class="bm-row"><span class="bm-lbl">字号</span><input class="bm-size" data-k="fontSize" type="number" min="8" max="400" step="1" aria-label="字号"><span class="bm-unit">px</span></div>' +
+      '<div class="bm-row"><span class="bm-lbl">材质</span><select class="bm-mat" data-k="material" aria-label="材质"></select></div>' +
+      '<div class="bm-row"><span class="bm-lbl">布局</span><select class="bm-layout" data-k="layoutKind" aria-label="布局"></select></div>' +
+      '<div class="bm-sep"></div>' +
+      '<div class="bm-actions"><button type="button" data-act="more">更多参数</button><button type="button" data-act="delete">删除框</button></div>';
+    fillFontOptions();
+
+    const mat = menu.querySelector('.bm-mat');
+    mat.appendChild(new Option('跟随全局（inherit）', '0'));
+    NS.materials.KEYS.forEach((k, i) => mat.appendChild(new Option(NS.materials.PRESETS[k].name, String(i + 1))));
+
+    const layout = menu.querySelector('.bm-layout');
+    [['straight', '直排'], ['arc', '弧排'], ['bezier', '贝塞尔'], ['archUp', '上弯'], ['archDown', '下弯']]
+      .forEach(([v, label]) => layout.appendChild(new Option(label, v)));
+
+    menu.addEventListener('pointerdown', e => e.stopPropagation());
+    menu.addEventListener('click', e => {
+      const act = e.target.closest('[data-act]');
+      if (!act) return;
+      const st = getState && getState();
+      const l = activeLayer(st);
+      if (!l) return;
+      if (act.dataset.act === 'more') {
+        closeMenu();
+        if (handlers.onOpenLayerParams) handlers.onOpenLayerParams(l.id);
+      } else if (act.dataset.act === 'delete') {
+        closeMenu();
+        if (handlers.onDeleteSelected) handlers.onDeleteSelected();
+      }
+    });
+
+    menu.querySelector('.bm-font').addEventListener('change', e => {
+      const st = getState && getState();
+      const l = activeLayer(st);
+      if (!l) return;
+      if (handlers.onSetTextFont) handlers.onSetTextFont(l.id, e.target.value);
+      else handlers.onSetTextParam(l.id, 'font', e.target.value);
+    });
+    const size = menu.querySelector('.bm-size');
+    const applySize = () => {
+      const st = getState && getState();
+      const l = activeLayer(st);
+      if (!l) return;
+      const n = Number(size.value);
+      if (!isFinite(n) || n < 8 || n > 400) { syncMenu(true); return; }
+      handlers.onSetTextParam(l.id, 'fontSize', Math.round(n));
+    };
+    size.addEventListener('input', () => {
+      if (sizeTimer) clearTimeout(sizeTimer);
+      sizeTimer = setTimeout(() => { sizeTimer = null; applySize(); }, 120);
+    });
+    size.addEventListener('change', () => {
+      if (sizeTimer) { clearTimeout(sizeTimer); sizeTimer = null; }
+      applySize();
+    });
+    menu.querySelector('.bm-mat').addEventListener('change', e => {
+      const st = getState && getState();
+      const l = activeLayer(st);
+      if (l) handlers.onSetTextParam(l.id, 'material', +e.target.value);
+    });
+    menu.querySelector('.bm-layout').addEventListener('change', e => {
+      const st = getState && getState();
+      const l = activeLayer(st);
+      if (l) handlers.onSetTextParam(l.id, 'layoutMode', e.target.value);
+    });
+
+    const wrap = $('canvas-wrap');
+    (wrap || document.body).appendChild(menu);
+  }
+
+  function setIfIdle(el, value) {
+    if (!el) return;
+    if (document.activeElement === el) return;
+    if (String(el.value) !== String(value)) el.value = value;
+  }
+
+  function syncMenu(force) {
+    if (!menu || menu.hidden) return;
+    const st = getState && getState();
+    const b = menuBox(st);
+    if (!b) { closeMenu(); return; }
+    const sig = [b.id, b.font, b.fontSize, b.material, b.layout && b.layout.kind].join('|');
+    if (!force && sig === menuSig) return;
+    menuSig = sig;
+    setIfIdle(menu.querySelector('.bm-font'), b.font || 'sans-serif');
+    setIfIdle(menu.querySelector('.bm-size'), b.fontSize || 64);
+    setIfIdle(menu.querySelector('.bm-mat'), String(b.material || 0));
+    setIfIdle(menu.querySelector('.bm-layout'), (b.layout && b.layout.kind) || 'straight');
+  }
+
+  function openMenu(boxId, clientX, clientY) {
+    if (!menu) buildMenu();
+    const wrap = $('canvas-wrap');
+    if (!wrap) return;
+    menuBoxId = boxId;
+    menuSig = '';
+    menu.hidden = false;
+    menu.style.visibility = 'hidden';
+    syncMenu(true);
+    const r = wrap.getBoundingClientRect();
+    const mw = menu.offsetWidth || 220;
+    const mh = menu.offsetHeight || 180;
+    let x = clientX - r.left + 6;
+    let y = clientY - r.top + 6;
+    x = Math.max(6, Math.min(wrap.clientWidth - mw - 6, x));
+    if (y + mh > wrap.clientHeight - 6) y = Math.max(6, y - mh - 12);
+    menu.style.left = x + 'px';
+    menu.style.top = y + 'px';
+    menu.style.visibility = '';
+  }
+
+  function closeMenu() {
+    if (sizeTimer) { clearTimeout(sizeTimer); sizeTimer = null; }
+    if (menu) menu.hidden = true;
+    menuBoxId = null;
+    menuSig = '';
   }
 
   function makeHit(layer, box, selected, single) {
@@ -140,6 +262,7 @@
 
     el.addEventListener('pointerdown', e => {
       if (e.button !== 0) return;
+      closeMenu();
       const l = activeLayer(getState());
       if (!l) return;
       const b = (l.boxes || []).find(x => x.id === box.id);
@@ -164,6 +287,17 @@
       if (NS.ui.setSideTab) NS.ui.setSideTab('params');
       setTimeout(() => { const t = $('text-content'); if (t) { t.focus(); t.select(); } }, 80);
     });
+    el.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const l = activeLayer(getState());
+      if (!l) return;
+      const cur = (l.boxes || []).find(x => x.id === box.id);
+      if (!cur) return;
+      if (cur.locked) { handlers.onSelectBox(l.id, box.id, false); return; }
+      handlers.onSelectBox(l.id, box.id, false);
+      openMenu(box.id, e.clientX, e.clientY);
+    });
     return el;
   }
 
@@ -174,14 +308,13 @@
     root.innerHTML = '';
     if (!st) return;
     const l = activeLayer(st);
-    if (!l) return;
+    if (!l) { closeMenu(); return; }
     const ids = selectedIds(st);
     const single = ids.length === 1;
     for (const b of (l.boxes || [])) {
       if (!b || b.visible === false) continue;
       root.appendChild(makeHit(l, b, ids.includes(b.id), single));
     }
-    root.appendChild(makeFloatBar());
     sync();
   }
 
@@ -315,6 +448,7 @@
   }
 
   window.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && menu && !menu.hidden) { closeMenu(); return; }
     if (gesture && e.key === 'Escape') { e.preventDefault(); finish(true); return; }
     if (gesture) return;
     const t = e.target;
@@ -339,6 +473,12 @@
     getState = opts.getState;
     handlers = opts.handlers;
     root = $('sel-overlay');
+    buildMenu();
+    document.addEventListener('pointerdown', e => {
+      if (!menu || menu.hidden) return;
+      if (menu.contains(e.target)) return;
+      closeMenu();
+    }, true);
     if (root) {
       /* 覆盖层命中块挡住画布：滚轮手动转发给 canvas，保持缩放可用 */
       root.addEventListener('wheel', e => {
@@ -356,5 +496,5 @@
     render();
   }
 
-  NS.selectionOverlay = { init, render, sync, startMarquee };
+  NS.selectionOverlay = { init, render, sync, startMarquee, syncMenu, closeMenu };
 })();

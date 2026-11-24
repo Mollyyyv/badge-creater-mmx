@@ -380,8 +380,16 @@
     };
   }
 
+  /* 公开的精确欧氏距离（非平方）：文本材质用；原地开方，避免额外分配 */
+  function edt2d(sites, w, h, out) {
+    edt2dSync(sites, w, h, out);
+    for (let i = 0, n = w * h; i < n; i++) out[i] = Math.sqrt(out[i]);
+    return out;
+  }
+
   NS.sdf = {
     generate,
+    edt2d,
     fitTransform,   // SVG 内容盒 → 纹理适配仿射（描边 SDF 取景复用）
     baseAwareViewBox, // 取景盒并入底座圆盘（描边 SDF 复用）
     bboxToViewBox,  // 内容包围盒 → 取景盒（区域填色固定取景复用）

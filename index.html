@@ -171,6 +171,11 @@ uniform float uBaseDebug;
  * 只用 1 个 sampler（不是 6 个）——WebGL1 纹理单元下限是 8，且 ANGLE 对 sampler 数组
  * 按循环变量索引很挑剔，合成成一张图同时避开两个坑。 */
 uniform sampler2D uTextTex;
+/* 文本颜色复用已声明的 uAlbedoTex 采样器（文本 Pass 里不读图案 albedo），
+ * 避免新增第 10 个纹理单元（WebGL1 历史的 9 单元上限）。 */
+uniform float uTextColorOn;
+uniform float uTextDistUv;       /* R 通道距离的 UV 归一化上限（默认 0.05） */
+uniform float uTextHeightScale;  /* heightOffset(0..1) → px@2048 */
 uniform float uTextOn;   // 1 = 合成图就绪（无文本层时 0，Pass 直接输出透明）
 /* 单框 GPU 预览（uPass = 3）：badgeUv → 框局部 UV 的逆仿射 */
 uniform mat3 uBoxInv;
@@ -422,6 +427,29 @@ vec3 shade(vec3 N, Mat mt) {
   return col;
 }
 
+/* 文本字面高度场：与图案 heightAt 同构（浮雕 + 倒角 + heightOffset 抬升）。
+ * 输入 uv 为徽章 UV；距离在 CPU 侧已按 UV 归一化进 R 通道。 */
+float textHeightAt(vec2 uv) {
+  vec4 T = texture2D(uTextTex, uv);
+  float dPx = T.r * uTextDistUv * 2048.0;
+  float uu = clamp(dPx / max(uChamferWidth, 0.5), 0.0, 1.0);
+  float pk = clamp(uChamferFalloff, 0.05, 0.95);
+  return uReliefHeight * (1.0 - smoothstep(uChamferWidth * 0.6, uChamferWidth * 0.6 + uReliefSoft, dPx))
+       + uChamferHeight * smoothstep(0.0, pk, uu) * (1.0 - smoothstep(pk, 1.0, uu))
+       + T.b * uTextHeightScale;
+}
+
+/* 单框预览高度场：与 textHeightAt 同式，高度取 uniform（框位图 B 通道不写高度） */
+float boxHeightAt(vec2 uv) {
+  vec4 T = texture2D(uTextTex, uv);
+  float dPx = T.r * uTextDistUv * 2048.0;
+  float uu = clamp(dPx / max(uChamferWidth, 0.5), 0.0, 1.0);
+  float pk = clamp(uChamferFalloff, 0.05, 0.95);
+  return uReliefHeight * (1.0 - smoothstep(uChamferWidth * 0.6, uChamferWidth * 0.6 + uReliefSoft, dPx))
+       + uChamferHeight * smoothstep(0.0, pk, uu) * (1.0 - smoothstep(pk, 1.0, uu))
+       + uBoxHeight * uTextHeightScale;
+}
+
 void main() {
   /* 相机：屏幕坐标 → 徽章 UV（正视图，仅缩放/平移） */
   vec2 badgeUv = (vTextureCoord - uViewOffset) / max(uViewScale, vec2(0.0001));
@@ -471,7 +499,8 @@ void main() {
     if (uTextOn < 0.5) { gl_FragColor = vec4(0.0); return; }
     vec2 luv = (uBoxInv * vec3(badgeUv, 1.0)).xy;
     if (luv.x < 0.0 || luv.x > 1.0 || luv.y < 0.0 || luv.y > 1.0) { gl_FragColor = vec4(0.0); return; }
-    float a = texture2D(uTextTex, luv).a;
+    vec4 TP = texture2D(uTextTex, luv);
+    float a = TP.a;
     if (a <= 0.004) { gl_FragColor = vec4(0.0); return; }
     /* 底板裁切（与文本 Pass 相同） */
     if (uBaseClip > 0.5 && uClipMode < 2.0) {
@@ -482,26 +511,30 @@ void main() {
       if (cd0 <= -uAaPx) { gl_FragColor = vec4(0.0); return; }
     }
     float e = 1.5 / max(uBoxPx, 1.0);
-    float aL = texture2D(uTextTex, luv - vec2(e, 0.0)).a;
-    float aR = texture2D(uTextTex, luv + vec2(e, 0.0)).a;
-    float aD = texture2D(uTextTex, luv - vec2(0.0, e)).a;
-    float aU = texture2D(uTextTex, luv + vec2(0.0, e)).a;
-    float bend = 2.5 * (0.35 + uBoxHeight);
-    vec3 N = normalize(vec3(-(aR - aL) * bend, -(aU - aD) * bend, 1.0));
-    vec3 col = shade(N, matRegion(uBoxMat));
+    float hL = boxHeightAt(luv - vec2(e, 0.0));
+    float hR = boxHeightAt(luv + vec2(e, 0.0));
+    float hD = boxHeightAt(luv - vec2(0.0, e));
+    float hU = boxHeightAt(luv + vec2(0.0, e));
+    vec3 N = normalize(vec3(-(hR - hL), -(hU - hD), uEps * 2.0 / uDepthScale));
+    Mat mt = matRegion(uBoxMat);
+    vec4 C = texture2D(uAlbedoTex, luv);
+    vec3 baseCol = (uTextColorOn > 0.5 && C.a > 0.5) ? C.rgb : mt.baseColor;
+    if (uTextColorOn > 0.5 && C.a > 0.5) mt.baseColor = C.rgb;
+    vec3 col = (uUnlit > 0.5) ? baseCol : shade(N, mt);
     gl_FragColor = vec4(col * a, a);
     return;
   }
 
   /* ================= 文本层 Pass（uPass = 2） =================
    * 顺序：底板 → 图案 → 文本（文本始终压在图案之上）。
-   * 单张合成图：R = 字面遮罩、G = 材质槽、B = 字面高度、A = 有无文本。
-   * 采样 → 受底板裁切（遵循阶段 A 的 uClipMode）→ 由遮罩梯度求斜面法线
-   * → matRegion(slot) + shade 复用图案材质光照 → 预乘 alpha 输出。 */
+   * 几何图：R = 到字面边界的距离、G = 材质槽、B = heightOffset、A = 覆盖。
+   * 颜色图：RGB = 烘焙 fill/gradient/stroke 颜色。
+   * 采样 → 受底板裁切（遵循 uClipMode）→ 由距离场求内部法线
+   * → matRegion(slot) + 颜色覆盖 + shade 复用图案材质光照 → 预乘 alpha 输出。 */
   if (uPass > 1.5) {
     if (uTextOn < 0.5) { gl_FragColor = vec4(0.0); return; }
     vec4 T = texture2D(uTextTex, badgeUv);
-    float a = T.r;
+    float a = T.a;
     if (a <= 0.004) { gl_FragColor = vec4(0.0); return; }
     /* 底板裁切（与图案一致，遵循 uClipMode） */
     if (uBaseClip > 0.5 && uClipMode < 2.0) {
@@ -511,17 +544,20 @@ void main() {
         : innerDist(texture2D(uBaseInnerTex, buv0));
       if (cd0 <= -uAaPx) { gl_FragColor = vec4(0.0); return; }
     }
-    /* 字面斜面法线：由遮罩梯度求（同一张图 4 次采样，不用 dFdx/dFdy）。
-     * 平法线会让金属材质只剩环境色发黑，斜面才看得见材质 */
+    /* 字面内部法线：由距离场高度差求（4 邻域 + 主采样），与图案 heightAt 同式。
+     * 旧实现只用法线梯度，字面内部是平法线，金属材质只剩环境色 */
     float e = max(uEps, 1.5) / max(uSdfSize, 1.0);
-    float aL = texture2D(uTextTex, badgeUv - vec2(e, 0.0)).r;
-    float aR = texture2D(uTextTex, badgeUv + vec2(e, 0.0)).r;
-    float aD = texture2D(uTextTex, badgeUv - vec2(0.0, e)).r;
-    float aU = texture2D(uTextTex, badgeUv + vec2(0.0, e)).r;
-    float bend = 2.5 * (0.35 + T.b);
-    vec3 N = normalize(vec3(-(aR - aL) * bend, -(aU - aD) * bend, 1.0));
-    float slot = floor(T.g * 255.0 + 0.5);
-    vec3 col = shade(N, matRegion(slot));
+    float hL = textHeightAt(badgeUv - vec2(e, 0.0));
+    float hR = textHeightAt(badgeUv + vec2(e, 0.0));
+    float hD = textHeightAt(badgeUv - vec2(0.0, e));
+    float hU = textHeightAt(badgeUv + vec2(0.0, e));
+    vec3 N = normalize(vec3(-(hR - hL), -(hU - hD), uEps * 2.0 / uDepthScale));
+    float slot = clamp(floor(T.g * 255.0 + 0.5), 0.0, 6.0);
+    vec4 C = texture2D(uAlbedoTex, badgeUv);
+    Mat mt = matRegion(slot);
+    vec3 baseCol = (uTextColorOn > 0.5 && C.a > 0.5) ? C.rgb : mt.baseColor;
+    if (uTextColorOn > 0.5 && C.a > 0.5) mt.baseColor = C.rgb;
+    vec3 col = (uUnlit > 0.5) ? baseCol : shade(N, mt);
     gl_FragColor = vec4(col * a, a);
     return;
   }
@@ -632,15 +668,9 @@ void main() {
     <button class="btn primary" id="btn-export" title="按当前图层显隐导出（所见即所得），请先检查图层状态">导出透明 PNG</button>
   </header>
 
-  <!-- 图层快捷工具栏：模式切换 + 显隐 + 线稿预览（全局常驻） -->
+  <!-- 图层工具栏：全局显隐 + 线稿预览（模式入口只在侧栏图层卡） -->
   <div class="layerbar">
     <span class="lb-title">图层</span>
-    <div class="seg" id="layer-mode-seg">
-      <button type="button" data-mode="pattern" class="active">图案层</button>
-      <button type="button" data-mode="base">底板层</button>
-      <button type="button" data-mode="group">整体</button>
-      <button type="button" data-mode="text">文本</button>
-    </div>
     <label class="lb-chk"><input type="checkbox" id="chk-pattern-visible" checked> 图案</label>
     <label class="lb-chk"><input type="checkbox" id="chk-base-visible" checked> 底板</label>
     <label class="lb-chk"><input type="checkbox" id="chk-text-visible" checked> 文本</label>
@@ -667,6 +697,17 @@ void main() {
         <div id="text-presets" class="layer-presets"></div>
         <div class="layer-list" id="layer-list" role="listbox" aria-label="图层栈"></div>
         <div class="layer-empty" id="layer-empty" hidden>还没有文本层：点「＋ 文本层」开始</div>
+
+        <!-- 参数调试抽屉：承载从「素材与参数」迁移来的图层参数卡 -->
+        <section class="layer-params-drawer" id="layer-params-drawer" hidden aria-label="图层参数调试">
+          <header class="lpd-head">
+            <span class="lpd-kind" id="lpd-kind">图层</span>
+            <span class="lpd-name" id="lpd-name"></span>
+            <span class="lpd-sub">参数调试</span>
+            <button type="button" class="lpd-close" id="lpd-close" aria-label="关闭参数调试">×</button>
+          </header>
+          <div class="lpd-body" id="layer-param-slot"></div>
+        </section>
       </div>
 
       <div class="side-pane" id="pane-params" role="tabpanel" aria-labelledby="tab-params" hidden>
@@ -963,14 +1004,7 @@ void main() {
           </div>
           <div class="ctrl-row">
             <span class="lbl">字体</span>
-            <select id="sel-text-font" style="flex:1">
-              <option value="sans-serif">无衬线（系统默认）</option>
-              <option value="serif">衬线</option>
-              <option value="monospace">等宽</option>
-              <option value="'Microsoft YaHei', 'PingFang SC', sans-serif">微软雅黑 / 苹方</option>
-              <option value="'SimSun', 'Songti SC', serif">宋体</option>
-              <option value="'KaiTi', 'Kaiti SC', serif">楷体</option>
-            </select>
+            <select id="sel-text-font" style="flex:1"></select>
           </div>
           <div class="ctrl-row">
             <span class="lbl">字重</span>
@@ -1144,6 +1178,7 @@ void main() {
 
 <div class="drop-overlay" id="drop-overlay">松开以导入 SVG</div>
 <div class="toast" id="toast"></div>
+<div id="param-stash" hidden></div>
 
 <script src="vendor/pixi-7.4.2.min.js"></script>
 <script src="js/matrix.js"></script>
@@ -1155,6 +1190,7 @@ void main() {
 <script src="js/sdf.js"></script>
 <script src="js/stroke-sdf.js"></script>
 <script src="js/base-sdf.js"></script>
+<script src="js/fonts.js"></script>
 <script src="js/text-layout.js"></script>
 <script src="js/text-warp.js"></script>
 <script src="js/text-layers.js"></script>

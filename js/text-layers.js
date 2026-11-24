@@ -70,6 +70,7 @@
       /* 排版 */
       content: '',
       font: 'sans-serif',
+      fontId: 'sans-system',
       weight: 'bold',
       fontSize: 64,
       letterSpacing: 0,

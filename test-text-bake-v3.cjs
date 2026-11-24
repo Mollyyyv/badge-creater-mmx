@@ -58,7 +58,7 @@ global.document = {
     return c;
   },
 };
-for (const f of ['text-layout', 'text-warp', 'text-layers', 'text-bake']) {
+for (const f of ['sdf', 'text-layout', 'text-warp', 'text-layers', 'text-bake']) {
   (0, eval)(fs.readFileSync(path.join(__dirname, 'js', f + '.js'), 'utf8'));
 }
 const NS = global.window.Badge;
@@ -111,6 +111,19 @@ for (let i = 0; i < out.pixels.length; i += 4) {
 ok(channelOk, 'bakeBox 的 G/B 通道为 0（合成时再写槽/高度）');
 ok(out.glyphs && out.glyphs.length === 2, 'bakeBox 返回 2 个字');
 
+/* 文本材质：bakeBox 同时返回颜色图；R 是到字面边界的距离（不是 alpha） */
+ok(out.color && out.color.pixels && out.color.pixels.length === out.pixels.length, 'bakeBox 返回同尺寸颜色图');
+let colorOk = false, distOk = false, edgeOk = false;
+for (let i = 0; i < out.pixels.length; i += 4) {
+  if (out.pixels[i + 3] === 0) continue;
+  if (out.color.pixels[i] === 255 && out.color.pixels[i + 1] === 200 && out.color.pixels[i + 2] === 100) colorOk = true;
+  if (out.pixels[i] > 0 && out.pixels[i] < 255) distOk = true;
+  if (out.pixels[i] === 0) edgeOk = true;
+}
+ok(colorOk, '颜色图保留烘焙 RGB（255,200,100）');
+ok(distOk, '几何图 R 是距离中间值（不是恒 255 的遮罩）');
+ok(edgeOk, '几何图边界像素 R = 0');
+
 /* ---------- 3. compositeAtlas：材质槽 / 高度 / over ---------- */
 const b1 = {
   id: 'b1', z: 0, visible: true, rotation: 0, material: 1, heightOffset: 0.5,
@@ -133,6 +146,28 @@ const atlas2 = T.compositeAtlas([l2], { b1: fake(64, 64, 255), b2: fake(64, 64, 
 ok(atlas2.pixels[idx + 1] === 2, '重叠时取上层材质槽 2');
 ok(Math.abs(atlas2.pixels[idx + 2] - 51) <= 1, '重叠时取上层高度 0.2 → 51');
 
+/* 颜色图：合成输出带 color 通道；重叠取上层颜色 */
+function fakeColor(w, h, r, g, b, a) {
+  const p = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < p.length; i += 4) { p[i] = r; p[i + 1] = g; p[i + 2] = b; p[i + 3] = a; }
+  return { pixels: p, w, h };
+}
+const bmColor = Object.assign(fake(64, 64, 255), { color: fakeColor(64, 64, 10, 20, 30, 255) });
+const atlasC = T.compositeAtlas([l1], { b1: bmColor }, 256);
+ok(atlasC.color && atlasC.color.pixels, 'compositeAtlas 输出颜色图');
+ok(atlasC.color && atlasC.color.pixels[idx] === 10 && atlasC.color.pixels[idx + 1] === 20 && atlasC.color.pixels[idx + 2] === 30,
+  '颜色图 RGB 取最上层颜色');
+const bmColor2 = Object.assign(fake(64, 64, 255), { color: fakeColor(64, 64, 200, 210, 220, 255) });
+const atlasC2 = T.compositeAtlas([layer({ boxes: [b1, b2] })], { b1: bmColor, b2: bmColor2 }, 256);
+ok(atlasC2.color && atlasC2.color.pixels[idx] === 200, '重叠时颜色取上层');
+
+/* 填充色变化必须改变合成签名（否则 atlas 复用旧纹理，文字颜色不更新） */
+const bmSigA = Object.assign(fake(64, 64, 255), { colorSig: 'fill-a' });
+const bmSigB = Object.assign(fake(64, 64, 255), { colorSig: 'fill-b' });
+const sigA = T.compositeAtlas([l1], { b1: bmSigA }, 256).sig;
+const sigB = T.compositeAtlas([l1], { b1: bmSigB }, 256).sig;
+ok(sigA !== sigB, '颜色变化进入 compositeAtlas 签名');
+
 /* excludeBoxId：该框不参与合成 */
 const excl = T.compositeAtlas([l1], { b1: fake(64, 64, 255) }, 256, { excludeBoxId: 'b1' });
 ok(excl.alphaCount === 0, 'excludeBoxId 后该区域全透明');
@@ -140,7 +175,7 @@ ok(excl.alphaCount === 0, 'excludeBoxId 后该区域全透明');
 /* ghost：非活动层 35% */
 const ghost = T.compositeAtlas([l1], { b1: fake(64, 64, 255) }, 256,
   { ghost: true, editScope: 'layer', activeLayerId: 't-other' });
-ok(Math.abs(ghost.pixels[idx] - 89) <= 1, `ghost 后 R≈89（实际 ${ghost.pixels[idx]}）`);
+ok(Math.abs(ghost.pixels[idx + 3] - 89) <= 1, `ghost 后 A≈89（实际 ${ghost.pixels[idx + 3]}）`);
 
 /* onlyLayerId：只画指定层 */
 const only = T.compositeAtlas([l1], { b1: fake(64, 64, 255) }, 256, { onlyLayerId: 't-other' });

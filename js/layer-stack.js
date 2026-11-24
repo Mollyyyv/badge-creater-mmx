@@ -13,7 +13,7 @@
   const thumbCache = new Map();   // id → { sig, url }
 
   const activeOf = st => st.layerMode === 'text' ? st.textSelection
-    : (st.layerMode === 'group' ? null : st.layerMode);
+    : (st.layerMode === 'group' ? 'group' : st.layerMode);
 
   function sigOf(item, st, layer) {
     if (item.kind === 'text') {
@@ -23,6 +23,7 @@
       ]);
     }
     if (item.kind === 'pattern') return JSON.stringify([st.svgSig, st.patternTransform, st.patternVisible]);
+    if (item.kind === 'group') return JSON.stringify([st.svgSig, st.patternTransform, st.patternVisible, st.baseTransform, st.base, st.baseVisible]);
     return JSON.stringify([st.svgSig, st.baseTransform, st.base, st.baseVisible]);
   }
 
@@ -44,8 +45,7 @@
           boxId => st.boxBaked && st.boxBaked[layer.id + ':' + boxId]);
       } else if (NS.renderer && NS.renderer.captureLayerThumbnail) {
         url = NS.renderer.captureLayerThumbnail(id, 128);
-      }
-    } catch (e) { url = null; }
+      }    } catch (e) { url = null; }
     if (url) thumbCache.set(id, { sig, url, t: Date.now() });
     return url;
   }
@@ -83,33 +83,80 @@
 
   function makeCard(item, st, active) {
     const layer = item.layer || null;
+    const isGroup = item.kind === 'group';
     const card = document.createElement('div');
     card.className = 'layer-card' + (active === item.id ? ' selected' : '') +
-      (item.kind === 'text' && layer.locked ? ' locked' : '');
+      (isGroup ? ' group' : '') +
+      (st.paramsLayerId === item.id ? ' params-open' : '') +
+      (item.kind === 'text' && layer && layer.locked ? ' locked' : '');
     card.dataset.layerId = item.id;
+    card.dataset.kind = item.kind;
     card.setAttribute('role', 'option');
     card.setAttribute('aria-selected', active === item.id ? 'true' : 'false');
     card.draggable = item.kind === 'text';
 
-    const img = document.createElement('img');
-    img.className = 'layer-thumb';
-    img.alt = '';
-    const url = thumbOf(item, st, layer);
-    if (url) img.src = url;
-    card.appendChild(img);
+    if (isGroup) {
+      const url = thumbOf(item, st, null);
+      if (url) {
+        const img = document.createElement('img');
+        img.className = 'layer-thumb';
+        img.alt = '';
+        img.src = url;
+        card.appendChild(img);
+      } else {
+        const ph = document.createElement('div');
+        ph.className = 'layer-thumb group-thumb';
+        ph.textContent = '⊕';
+        card.appendChild(ph);
+      }
+    } else {
+      const img = document.createElement('img');
+      img.className = 'layer-thumb';
+      img.alt = '';
+      const url = thumbOf(item, st, layer);
+      if (url) img.src = url;
+      card.appendChild(img);
+    }
 
     const meta = document.createElement('div');
     meta.className = 'layer-meta';
     const badge = document.createElement('span');
     badge.className = 'layer-badge ' + item.kind;
-    badge.textContent = item.kind === 'text' ? ('文本 · ' + ((layer.boxes || []).length)) :
-      (item.kind === 'base' ? '底板' : '图案');
+    badge.textContent = isGroup ? '整体' :
+      (item.kind === 'text' ? ('文本 · ' + ((layer.boxes || []).length)) :
+        (item.kind === 'base' ? '底板' : '图案'));
     const name = document.createElement('span');
     name.className = 'layer-name';
-    name.textContent = item.kind === 'text' ? (layer.name || item.id) :
-      (item.kind === 'base' ? '底板层' : '图案层');
+    name.textContent = isGroup ? '整体（图案 + 底板）' :
+      (item.kind === 'text' ? (layer.name || item.id) :
+        (item.kind === 'base' ? '底板层' : '图案层'));
     meta.appendChild(badge); meta.appendChild(name);
     card.appendChild(meta);
+
+    /* 参数调试：悬停显示；点击只展开侧栏抽屉，不切换 layerMode */
+    if (!isGroup) {
+      const params = document.createElement('button');
+      params.type = 'button';
+      params.className = 'layer-params-btn';
+      params.textContent = '参数调试';
+      params.title = '在该层卡片下方展开参数';
+      params.addEventListener('click', e => {
+        e.preventDefault(); e.stopPropagation();
+        handlers.onOpenLayerParams(item.id);
+      });
+      card.appendChild(params);
+    }
+
+    if (isGroup) {
+      const spacer = document.createElement('span');
+      spacer.className = 'layer-lock';
+      card.appendChild(spacer);
+      card.addEventListener('click', e => {
+        if (e.target.closest('button, input')) return;
+        handlers.onEnterLayer('group');
+      });
+      return card;
+    }
 
     const visible = item.kind === 'text' ? layer.visible !== false
       : (item.kind === 'pattern' ? st.patternVisible !== false : st.baseVisible !== false);
@@ -202,6 +249,7 @@
     list.innerHTML = '';
 
     const items = [
+      { kind: 'group', id: 'group' },
       { kind: 'base', id: 'base' },
       { kind: 'pattern', id: 'pattern' },
     ];

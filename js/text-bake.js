@@ -329,29 +329,71 @@
    * 烘焙单个文本框：画到 bw×bh 透明位图，输出 R=A=遮罩，G/B=0。
    * @returns { pixels, w, h, coverage, alphaMax, glyphs, shrunkFontSize, overflowed }
    */
-  /* 4x 盒式降采样框位图（预览用：先 2048 超采样，再降到 1024 密度） */
+  /* 4x 盒式降采样框位图（预览用：先 2048 超采样，再降到 1024 密度）
+   * 同时平均 R（距离）与 A（覆盖），并同步降采样颜色图，保证两图同 res。 */
   function downsampleBitmap(bm, w, h) {
     w = Math.max(2, Math.round(w)); h = Math.max(2, Math.round(h));
     if (w === bm.w && h === bm.h) return bm;
     const out = new Uint8ClampedArray(w * h * 4);
+    const srcColor = bm.color && bm.color.pixels;
+    const colorOut = srcColor ? new Uint8ClampedArray(w * h * 4) : null;
     const sx = bm.w / w, sy = bm.h / h;
     for (let y = 0; y < h; y++) {
       const y0 = Math.floor(y * sy), y1 = Math.max(y0 + 1, Math.ceil((y + 1) * sy));
       for (let x = 0; x < w; x++) {
         const x0 = Math.floor(x * sx), x1 = Math.max(x0 + 1, Math.ceil((x + 1) * sx));
-        let sum = 0, n = 0;
+        let sumR = 0, sumA = 0, sumCr = 0, sumCg = 0, sumCb = 0, n = 0;
         for (let yy = y0; yy < y1; yy++) {
-          for (let xx = x0; xx < x1; xx++) { sum += bm.pixels[(yy * bm.w + xx) * 4 + 3]; n++; }
+          for (let xx = x0; xx < x1; xx++) {
+            const so = (yy * bm.w + xx) * 4;
+            sumR += bm.pixels[so];
+            sumA += bm.pixels[so + 3];
+            if (srcColor) { sumCr += srcColor[so]; sumCg += srcColor[so + 1]; sumCb += srcColor[so + 2]; }
+            n++;
+          }
         }
-        const a = Math.round(sum / n);
         const o = (y * w + x) * 4;
-        out[o] = a; out[o + 1] = 0; out[o + 2] = 0; out[o + 3] = a;
+        out[o] = Math.round(sumR / n); out[o + 1] = 0; out[o + 2] = 0;
+        out[o + 3] = Math.round(sumA / n);
+        if (colorOut) {
+          colorOut[o] = Math.round(sumCr / n); colorOut[o + 1] = Math.round(sumCg / n);
+          colorOut[o + 2] = Math.round(sumCb / n); colorOut[o + 3] = out[o + 3];
+        }
       }
     }
-    return Object.assign({}, bm, { pixels: out, w, h });
+    return Object.assign({}, bm, {
+      pixels: out, w, h,
+      color: colorOut ? { pixels: colorOut, w, h } : bm.color,
+    });
   }
 
-  function bakeBox(box, maxSize, density) {    const size = boxSize(box, maxSize || 512, density || 1024);
+  /* 到字面边界的距离（0..1，0=边界）：只用 alpha 掩膜的边界像素做 EDT 站点。
+   * 归一化按「像素/UV」与固定 0.05 UV 上限，预览/导出不同 res 下语义一致。 */
+  const DIST_MAX_UV = 0.05;
+  function distancePixels(pixels, w, h, R) {
+    const n = w * h;
+    const alphaOf = i => pixels[i * 4 + 3];
+    const sites = new Uint8Array(n);
+    let count = 0;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        if (alphaOf(i) <= 127) continue;
+        const edge = x === 0 || y === 0 || x === w - 1 || y === h - 1 ||
+          alphaOf(i - 1) <= 127 || alphaOf(i + 1) <= 127 ||
+          alphaOf(i - w) <= 127 || alphaOf(i + w) <= 127;
+        if (edge) { sites[i] = 1; count++; }
+      }
+    }
+    const dist = new Float32Array(n);
+    if (!count || !NS.sdf || !NS.sdf.edt2d) return null;
+    NS.sdf.edt2d(sites, w, h, dist);
+    const scale = 1 / Math.max(1e-6, R || 1) / DIST_MAX_UV;
+    return { dist, scale };
+  }
+
+  function bakeBox(box, maxSize, density) {
+    const size = boxSize(box, maxSize || 512, density || 1024);
     const bw = size.w, bh = size.h, R = size.R;
     const c = document.createElement('canvas');
     c.width = bw; c.height = bh;
@@ -391,15 +433,27 @@
 
     const img = ctx.getImageData(0, 0, bw, bh);
     const d = img.data;
+    /* 颜色图：保留 Canvas2D 烘焙的 RGB（fill/gradient/stroke），用于片元基色覆盖 */
+    const colorPixels = new Uint8ClampedArray(d);
+    const distInfo = distancePixels(d, bw, bh, R);
     let coverage = 0, alphaMax = 0;
     for (let i = 0; i < d.length; i += 4) {
       const a = d[i + 3];
-      d[i] = a; d[i + 1] = 0; d[i + 2] = 0;   // R=A=遮罩；G/B 由合成阶段按框常量写
+      let r = a;
+      if (distInfo) {
+        const px = (i >> 2);
+        const dv = distInfo.dist[px];
+        const norm = Number.isFinite(dv) ? Math.min(1, dv * distInfo.scale) : 1;
+        r = Math.round(norm * 255);
+      }
+      d[i] = r; d[i + 1] = 0; d[i + 2] = 0;   // R=距离；G/B 由合成阶段按框常量写
       if (a > 8) coverage++;
       if (a > alphaMax) alphaMax = a;
     }
     return {
-      pixels: d, w: bw, h: bh,
+      pixels: d, w: bw, h: bh, R,
+      color: { pixels: colorPixels, w: bw, h: bh },
+      colorSig: JSON.stringify([box.fill, box.stroke, box.shadow]),
       coverage, alphaMax,
       glyphs: lay.glyphs,
       shrunkFontSize: lay.shrunkFontSize,
@@ -453,6 +507,15 @@
     /* 小端下用 32 位一次写 RGBA，比四次 Uint8ClampedArray 写快约 30–40% */
     const le = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
     const out32 = le ? new Uint32Array(out.buffer) : null;
+    /* 颜色图按需分配：只有任一层带 color 时才创建（旧位图/测试无颜色时保持 null） */
+    let colorOut = null, color32 = null;
+    if (list.some(({ l, b }) => {
+      const bm = boxBaked && (boxBaked[l.id + ':' + b.id] || boxBaked[b.id]);
+      return bm && bm.color && bm.color.pixels;
+    })) {
+      colorOut = new Uint8ClampedArray(need);
+      color32 = le ? new Uint32Array(colorOut.buffer) : null;
+    }
     for (const { l, b } of list) {
       const bm = boxBaked && (boxBaked[l.id + ':' + b.id] || boxBaked[b.id]);
       if (!bm || !bm.pixels) continue;
@@ -477,13 +540,14 @@
           l.id !== opts.activeLayerId) sa0 *= 0.35;
 
       let wrote = false;
-      const P = bm.pixels, bw = bm.w, bh = bm.h;
+      const P = bm.pixels, C = bm.color && bm.color.pixels, bw = bm.w, bh = bm.h;
       /* 源位图像素密度 = atlas 密度（bakeBox 的 density 与 atlas res 对齐），
        * 用源→目标的 1:1 正向映射，避免逐目标像素求逆+双线性。 */
       for (let sy = 0; sy < bh; sy++) {
         const dv = ((sy + 0.5) / bh - 0.5) * h;
         for (let sx = 0; sx < bw; sx++) {
-          const a = P[(sy * bw + sx) * 4 + 3];
+          const so = (sy * bw + sx) * 4;
+          const a = P[so + 3];
           if (a <= 1) continue;
           const du = ((sx + 0.5) / bw - 0.5) * w;
           const bx = cx + cs * du - sn * dv;
@@ -495,19 +559,26 @@
           const idx = py * res + px;
           if (out32) {
             const prev = out32[idx];
-            if (prev === 0) alphaCount++;
+            if ((prev >>> 24) === 0) alphaCount++;
             const dA = (prev >>> 24) / 255;
             const nA = sa + dA * (1 - sa);
-            out32[idx] = (255 << 24) | (hb << 16) | (slot << 8) | ((nA * 255 + 0.5) | 0);
+            /* R=距离（最上层贡献）、G=材质槽、B=高度；A=覆盖（含 opacity/ghost） */
+            out32[idx] = (((nA * 255 + 0.5) | 0) << 24) | (hb << 16) | (slot << 8) | P[so];
+            if (colorOut) {
+              if (C) color32[idx] = (255 << 24) | (C[so + 2] << 16) | (C[so + 1] << 8) | C[so];
+              else color32[idx] = 0;
+            }
           } else {
             const o = idx * 4;
             if (out[o + 3] === 0) alphaCount++;
-            const dA = out[o] / 255;
+            const dA = out[o + 3] / 255;
             const nA = sa + dA * (1 - sa);
-            out[o] = nA * 255;
-            out[o + 1] = slot;
-            out[o + 2] = hb;
-            out[o + 3] = 255;
+            out[o] = P[so]; out[o + 1] = slot; out[o + 2] = hb; out[o + 3] = (nA * 255 + 0.5) | 0;
+            if (colorOut) {
+              if (C) {
+                colorOut[o] = C[so]; colorOut[o + 1] = C[so + 1]; colorOut[o + 2] = C[so + 2]; colorOut[o + 3] = 255;
+              } else { colorOut[o] = 0; colorOut[o + 1] = 0; colorOut[o + 2] = 0; colorOut[o + 3] = 0; }
+            }
           }
           wrote = true;
         }
@@ -519,12 +590,15 @@
       (opts.onlyLayerId ? 'o:' + opts.onlyLayerId + '|' : '') +
       (layers || []).map(l => `${l.id}:${l.visible !== false}:${l.opacity == null ? 1 : l.opacity}:${l.z || 0}:` +
       (l.boxes || []).map(b => `${b.id}:${b.z || 0}:${b.visible !== false}:${b.material || 0}:${b.heightOffset == null ? 0.2 : b.heightOffset}:${b.rotation || 0}:${b.rect && b.rect.x},${b.rect && b.rect.y},${b.rect && b.rect.w},${b.rect && b.rect.h}:${bmVer(boxBaked, l.id, b.id)}`).join(',')).join('|');
-    return { pixels: out, res, count: touched.size, alphaCount, sig };
+    return {
+      pixels: out, res, count: touched.size, alphaCount, sig,
+      color: colorOut ? { pixels: colorOut, res } : null,
+    };
   }
 
   function bmVer(boxBaked, layerId, id) {
     const bm = boxBaked && (boxBaked[layerId + ':' + id] || boxBaked[id]);
-    return bm ? (bm.coverage || 0) + ':' + (bm.alphaMax || 0) : '0';
+    return bm ? (bm.coverage || 0) + ':' + (bm.alphaMax || 0) + ':' + (bm.version || 0) + ':' + (bm.colorSig || '') : '0';
   }
 
   NS.textBake = {

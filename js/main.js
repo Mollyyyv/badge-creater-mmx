@@ -53,6 +53,8 @@
       baseTransform: { x: 0, y: 0, scale: 1.2, rotation: 0 },
       /* 图层操作模式：pattern = 图案层，base = 底板层，group = 整体 */
       layerMode: 'pattern',
+      /* 当前展开「参数调试」的图层 id：'base' | 'pattern' | 文本层 id | null（不持久化） */
+      paramsLayerId: null,
       patternVisible: true,
       baseVisible: true,
       /* 线稿预览（关闭光照，只看轮廓/平涂） */
@@ -91,6 +93,7 @@
 
   let state = defaultState();
   let history = null;   // 全局快照事务（boot 前初始化）
+  let textEditSession = null; // { layerId, boxId, beforeBox, beforeSnapshot } 输入会话（预览不入栈，提交入 1 条）
 
   /* ================= 快照（方案存档） ================= */
 
@@ -365,6 +368,7 @@
       state.boxBaked[key] = out;
       state.boxPrev[key] = JSON.parse(JSON.stringify(b));
       state.boxVersion[key] = (state.boxVersion[key] || 0) + 1;
+      out.version = state.boxVersion[key];
       state.textAtlas = null;
       textStatsCount.bake[l.id] = (textStatsCount.bake[l.id] || 0) + 1;
       return out;
@@ -500,6 +504,9 @@
     syncTextPass();
     sync();
     NS.ui.updateTextPanel();
+    /* 新建即输入：展开该层参数调试并聚焦内容框 */
+    ensureLayerParams(l.id);
+    if (NS.ui.focusTextEditor) NS.ui.focusTextEditor();
     return box;
   }
 
@@ -572,6 +579,7 @@
     for (const k of Object.keys(state.boxPrev)) if (k.startsWith(id + ':')) delete state.boxPrev[k];
     for (const k of Object.keys(state.boxVersion)) if (k.startsWith(id + ':')) delete state.boxVersion[k];
     state.textAtlas = null;
+    if (state.paramsLayerId === id) closeLayerParams();
     if (state.textSelection === id) {
       state.textSelection = state.textLayers.length
         ? state.textLayers[Math.min(i, state.textLayers.length - 1)].id : null;
@@ -611,6 +619,35 @@
     NS.ui.updateTextPanel();
   }
 
+  /* 参数调试抽屉：只展开面板，不改变 layerMode（进入/幽灵化仍由点卡片主体触发） */
+  function openLayerParams(id) {
+    if (!id) return closeLayerParams();
+    if (id !== 'base' && id !== 'pattern') {
+      const l = findTextLayer(id);
+      if (!l) return closeLayerParams();
+      if (state.textSelection !== id) {
+        state.textSelection = id;
+        state.selectedBoxIds = (l.boxes && l.boxes.length) ? [l.boxes[0].id] : [];
+      }
+    }
+    if (state.paramsLayerId === id) return closeLayerParams();
+    state.paramsLayerId = id;
+    if (NS.ui.showLayerParams) NS.ui.showLayerParams(id);
+    if (NS.ui.updateLayerStack) NS.ui.updateLayerStack();
+    if (id !== 'base' && id !== 'pattern') NS.ui.updateTextPanel();
+  }
+
+  function closeLayerParams() {
+    state.paramsLayerId = null;
+    if (NS.ui.closeLayerParams) NS.ui.closeLayerParams();
+  }
+
+  /* 确保某层参数抽屉处于打开状态（新建框时用，避免 toggle 语义把已开的抽屉关掉） */
+  function ensureLayerParams(id) {
+    if (state.paramsLayerId !== id) openLayerParams(id);
+    else if (NS.ui.showLayerParams) NS.ui.showLayerParams(id);
+  }
+
   function selectTextLayer(id) {
     state.textSelection = id || null;
     NS.ui.updateTextPanel();
@@ -648,6 +685,88 @@
     if (NS.ui.updateLayerStack) NS.ui.updateLayerStack();
     NS.ui.updateTextPanel();
     NS.ui.updateFill();
+  }
+
+  /* 输入会话：进入编辑时捕获 before（含内容与历史快照），预览可自由写模型，提交只入 1 条历史 */
+  function beginTextEdit(layerId, boxId) {
+    const l = findTextLayer(layerId);
+    if (!l) return;
+    const b = (l.boxes || []).find(x => x.id === boxId);
+    if (!b) return;
+    if (textEditSession && textEditSession.layerId === layerId && textEditSession.boxId === boxId) return;
+    textEditSession = {
+      layerId, boxId,
+      beforeBox: JSON.parse(JSON.stringify(b)),
+      beforeSnapshot: captureHistorySnapshot(),
+    };
+  }
+
+  function previewTextContent(layerId, text) {
+    const l = findTextLayer(layerId);
+    if (!l) return;
+    const b = activeBox(l);
+    if (!b) return;
+    beginTextEdit(layerId, b.id);
+    const next = String(text == null ? '' : text);
+    if (b.content === next) return;
+    b.content = next;
+    NS.textLayers.clampBox(b);
+    syncLayerMirror(l);
+    refreshBox(l, b, false);
+    syncTextPass();
+    sync();
+    NS.ui.updateTextPanel();
+  }
+
+  function commitTextEdit(layerId, boxId, text) {
+    const l = findTextLayer(layerId);
+    if (!l) return { ok: false, message: '未选中文本图层' };
+    const b = (l.boxes || []).find(x => x.id === boxId) || activeBox(l);
+    if (!b) return { ok: false, message: '该图层没有文本框' };
+    const session = (textEditSession && textEditSession.layerId === l.id && textEditSession.boxId === b.id)
+      ? textEditSession : null;
+    const beforeSnap = session ? session.beforeSnapshot : captureHistorySnapshot();
+    const next = String(text == null ? '' : text);
+    let message = '';
+    let truncated = false;
+    if (next.length === 0) {
+      b.content = '';
+      message = '内容为空，画布已清空';
+    } else {
+      const draft = NS.textCommit.input(NS.textCommit.create(l.id, b.content), next);
+      const res = NS.textCommit.commit(draft, { layoutMode: b.layout.kind, fontSize: b.fontSize });
+      b.content = res.content;
+      truncated = !!res.truncated;
+      message = res.message;
+    }
+    NS.textLayers.clampBox(b);
+    syncLayerMirror(l);
+    state.textCommitMessage = message;
+    refreshBox(l, b, false);
+    syncTextPass();
+    sync();
+    if (session && history) history.record('改文字', beforeSnap);
+    textEditSession = null;
+    NS.ui.updateTextPanel();
+    NS.ui.toast(message, truncated ? 'warn' : 'ok');
+    NS.ui.setTextStatus(message);
+    return { ok: true, message, truncated };
+  }
+
+  function cancelTextEdit(layerId, boxId) {
+    const s = textEditSession;
+    textEditSession = null;
+    if (!s) return;
+    const l = findTextLayer(layerId);
+    const b = l && (l.boxes || []).find(x => x.id === boxId);
+    if (!l || !b) return;
+    b.content = s.beforeBox.content;
+    NS.textLayers.clampBox(b);
+    syncLayerMirror(l);
+    refreshBox(l, b, false);
+    syncTextPass();
+    sync();
+    NS.ui.updateTextPanel();
   }
 
   /* 内容提交：校验/截断 → 写首框 → 夹紧 → 重烘该框 → 合成 → 可读提示。 */
@@ -773,6 +892,46 @@
     syncTextPass();
     sync();
     NS.ui.updateTextPanel();
+    return l;
+  }
+
+  /* 字体切换：写 font/fontId + 立即按回退栈重烘；内置字体就绪后再强制重烘一次 */
+  function setTextFont(layerId, idOrStack) {
+    const l = findTextLayer(layerId);
+    if (!l) return null;
+    const b = activeBox(l);
+    if (!b) return null;
+    const def = NS.fonts ? (NS.fonts.byId(idOrStack) || NS.fonts.byStack(idOrStack)) : null;
+    const stack = def ? def.stack : (NS.fonts ? NS.fonts.stackOf(idOrStack) : idOrStack);
+    if (!stack) return null;
+    const boxId = b.id;
+    withHistory('改字体', () => {
+      b.font = stack;
+      b.fontId = def ? def.id : (b.fontId || 'custom');
+      if (def && def.weights && !def.weights.includes(b.weight)) b.weight = def.weights[0] || 'normal';
+      NS.textLayers.clampBox(b);
+      syncLayerMirror(l);
+      refreshBox(l, b, true);
+      syncTextPass();
+      sync();
+      NS.ui.updateTextPanel();
+    });
+    if (def && def.source === 'bundled' && NS.fonts) {
+      NS.ui.setStatus('字体加载中：' + def.label + '…');
+      NS.fonts.ensure(def.id).then(result => {
+        const l2 = findTextLayer(layerId);
+        const b2 = l2 && (l2.boxes || []).find(x => x.id === boxId);
+        if (result !== 'ready' || !b2) {
+          NS.ui.toast('字体不可用，已回退系统字体（内置字体需通过本地服务打开）', 'warn');
+          return;
+        }
+        refreshBox(l2, b2, true);
+        syncTextPass();
+        sync();
+        NS.ui.updateTextPanel();
+        NS.ui.setStatus('字体已加载：' + def.label);
+      });
+    }
     return l;
   }
 
@@ -1298,7 +1457,9 @@
     NS.renderer.setRegionTextures(
       rg ? NS.regionize.idPixels(rg) : null,
       rg ? NS.regionize.colorOverridePixels(rg) : null,
-      rg ? NS.regionize.regionLutPixels(rg) : null
+      /* 材质 LUT 必须始终上传：rg=null 时 regionLutPixels 仍写入 6 条预设行，
+       * 否则文本/区域的材质槽会采样到 WHITE 占位纹理，六种材质全变白 */
+      NS.regionize.regionLutPixels(rg)
     );
   }
 
@@ -1826,6 +1987,7 @@
       syncTextPass();
       NS.renderer.setFillMode(state.fill.tool !== 'off');
       NS.ui.resetAll();
+      closeLayerParams();
       if (state.previewRes !== prevRes || !state.sdf) rebuildSdf();
       else if (state.base.enabled && !state.baseSdf) scheduleRebuild();
       else sync();
@@ -1980,6 +2142,8 @@
     onMoveTextLayerTo(id, to) { return withHistory('重排文本层', () => moveTextLayerTo(id, to)); },
     onSelectTextLayer(id) { selectTextLayer(id); },
     onSetLayerMode(mode) { setLayerMode(mode); },
+    onOpenLayerParams(id) { openLayerParams(id); },
+    onCloseLayerParams() { closeLayerParams(); },
     onEnterLayer(id) {
       if (id === 'pattern' || id === 'base' || id === 'group') setLayerMode(id);
       else { state.textSelection = id; setLayerMode('text'); }
@@ -1996,6 +2160,11 @@
       if (id !== 'pattern' && id !== 'base') setTextParam(id, 'name', name);
     },
     onSetTextParam(id, key, val) { return withHistory('改' + key, () => setTextParam(id, key, val), { merge: true }); },
+    onSetTextFont(id, fontId) { return setTextFont(id, fontId); },
+    onBeginTextEdit(layerId, boxId) { beginTextEdit(layerId, boxId); },
+    onPreviewTextContent(layerId, text) { previewTextContent(layerId, text); },
+    onCommitTextEdit(layerId, boxId, text) { return commitTextEdit(layerId, boxId, text); },
+    onCancelTextEdit(layerId, boxId) { cancelTextEdit(layerId, boxId); },
     onCommitTextContent(id, text) { return withHistory('改文字', () => commitTextContent(id, text)); },
     onSelectBox(layerId, boxId, additive, keep) { return selectBox(boxId, !!additive, !!keep); },
     onSelectBoxes(ids, additive) { return selectBoxes(ids, !!additive); },

@@ -24,9 +24,11 @@
   let previewSprite = null; // 单框拖拽预览（uPass = 3）
   let previewFilter = null;
   let previewTexture = null;
+  let previewColorTexture = null;
   let textPassError = null; // 文本 Pass 初始化失败原因（null = 正常）
   let contextLost = false;  // WebGL 上下文是否已丢失（丢失时编译日志为空、画布无图元）
   let textTexture = null;  // 文本层合成图（单张 RGBA，uTextTex）
+  let textColorTexture = null; // 文本层颜色图（uTextColorTex）
   let sdfInfo = null;
   let baseSdfInfo = null;
   let sdfTexture = null;
@@ -341,13 +343,20 @@
     applyVisibility();
   }
 
-  /* 绑定文本层合成图（单张 RGBA：R=遮罩、G=材质槽、B=高度、A=有无）。
-   * bytes 与上次相同则复用同一纹理，避免每次 sync 重传；空则回落到占位白纹理 + uTextOn=0 */
+  /* 绑定文本层合成图与颜色图。
+   * 几何图：R=距离 / G=材质槽 / B=高度 / A=覆盖；颜色图：RGB=字面色。
+   * bytes 与上次相同则复用同一纹理；空则回落占位白纹理 + uTextOn=0。 */
   function setTextTexture(out) {
     if (!out || !out.pixels) {
       if (textTexture && textTexture !== PIXI.Texture.WHITE) { textTexture.destroy(true); }
       textTexture = null;
-      if (textFilter) textFilter.uniforms.uTextTex = PIXI.Texture.WHITE;
+      if (textColorTexture && textColorTexture !== PIXI.Texture.WHITE) { textColorTexture.destroy(true); }
+      textColorTexture = null;
+      if (textFilter) {
+        textFilter.uniforms.uTextTex = PIXI.Texture.WHITE;
+        textFilter.uniforms.uAlbedoTex = PIXI.Texture.WHITE;
+        textFilter.uniforms.uTextColorOn = 0;
+      }
       applyVisibility();
       return;
     }
@@ -355,10 +364,24 @@
     if (textTexture && textTexture !== PIXI.Texture.WHITE) textTexture.destroy(true);
     textTexture = PIXI.Texture.fromBuffer(out.pixels, out.res, out.res, {
       scaleMode: PIXI.SCALE_MODES.LINEAR,
-      mipmap: PIXI.MIPMAP_MODES.ON,
+      /* 关 mipmap：G 通道存材质槽，mip 平均会把相邻材质混成错误槽 */
+      mipmap: PIXI.MIPMAP_MODES.OFF,
       alphaMode: PIXI.ALPHA_MODES.NPM,
     });
-    if (textFilter) textFilter.uniforms.uTextTex = textTexture;
+    if (textColorTexture && textColorTexture !== PIXI.Texture.WHITE) textColorTexture.destroy(true);
+    textColorTexture = null;
+    if (out.color && out.color.pixels) {
+      textColorTexture = PIXI.Texture.fromBuffer(out.color.pixels, out.color.res, out.color.res, {
+        scaleMode: PIXI.SCALE_MODES.LINEAR,
+        mipmap: PIXI.MIPMAP_MODES.OFF,
+        alphaMode: PIXI.ALPHA_MODES.NPM,
+      });
+    }
+    if (textFilter) {
+      textFilter.uniforms.uTextTex = textTexture;
+      textFilter.uniforms.uAlbedoTex = textColorTexture || PIXI.Texture.WHITE;
+      textFilter.uniforms.uTextColorOn = textColorTexture ? 1 : 0;
+    }
     applyVisibility();
   }
 
@@ -387,7 +410,18 @@
       mipmap: PIXI.MIPMAP_MODES.OFF,
       alphaMode: PIXI.ALPHA_MODES.NPM,
     });
+    if (previewColorTexture && previewColorTexture !== PIXI.Texture.WHITE) previewColorTexture.destroy(true);
+    previewColorTexture = null;
+    if (bm.color && bm.color.pixels) {
+      previewColorTexture = PIXI.Texture.fromBuffer(bm.color.pixels, bm.color.w, bm.color.h, {
+        scaleMode: PIXI.SCALE_MODES.LINEAR,
+        mipmap: PIXI.MIPMAP_MODES.OFF,
+        alphaMode: PIXI.ALPHA_MODES.NPM,
+      });
+    }
     previewUniforms.uTextTex = previewTexture;
+    previewUniforms.uAlbedoTex = previewColorTexture || PIXI.Texture.WHITE;
+    previewUniforms.uTextColorOn = previewColorTexture ? 1 : 0;
     previewUniforms.uTextOn = 1;
     previewUniforms.uBoxMat = box.material || 0;
     previewUniforms.uBoxHeight = box.heightOffset == null ? 0.2 : box.heightOffset;
@@ -407,6 +441,8 @@
     if (previewFilter) previewUniforms.uTextOn = 0;
     if (previewTexture && previewTexture !== PIXI.Texture.WHITE) previewTexture.destroy(true);
     previewTexture = null;
+    if (previewColorTexture && previewColorTexture !== PIXI.Texture.WHITE) previewColorTexture.destroy(true);
+    previewColorTexture = null;
   }
 
   /* 图层显隐（预览用；导出由 main 决定是否跟随） */
@@ -422,15 +458,15 @@
     if (base != null && baseSprite) baseSprite.alpha = base;
   }
 
-  /* 按层捕获缩略图（仅图案/底板；文本层走 layer-thumb.js 的 2D 合成） */
+  /* 按层捕获缩略图（图案/底板/整体；文本层走 layer-thumb.js 的 2D 合成） */
   function captureLayerThumbnail(layerId, maxSize) {
     if (!app || !layerRoot) return null;
     const ps = patternSprite ? patternSprite.visible : false;
     const bs = baseSprite ? baseSprite.visible : false;
     const ts = textSprite ? textSprite.visible : false;
     try {
-      if (patternSprite) patternSprite.visible = layerId === 'pattern';
-      if (baseSprite) baseSprite.visible = layerId === 'base';
+      if (patternSprite) patternSprite.visible = layerId === 'pattern' || layerId === 'group';
+      if (baseSprite) baseSprite.visible = layerId === 'base' || layerId === 'group';
       if (textSprite) textSprite.visible = false;
       return captureThumbnail(maxSize || 128);
     } finally {
