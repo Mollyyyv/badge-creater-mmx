@@ -38,11 +38,11 @@
   <div class="side-pane" id="pane-layers" role="tabpanel" aria-labelledby="tab-layers">
     <div class="layer-toolbar">
       <button class="btn" id="btn-layer-new-text" title="新建文本层（Ctrl+Alt+N）">＋ 文本层</button>
-      <button class="btn icon" id="btn-layer-more" title="更多">⋯</button>
+      <button class="btn" id="btn-text-add-box" title="在本层新建文本框">＋ 文本框</button>
+      <button class="btn" id="btn-layer-dup" title="复制当前文本层">复制</button>
+      <button class="btn" id="btn-layer-del" title="删除当前文本层">删除</button>
     </div>
-    <div class="layer-presets" id="layer-presets" hidden>
-      <!-- 6 个预设按钮（原 text-presets 迁入）；点选 = 新建该预设层 -->
-    </div>
+    <div id="text-presets" class="layer-presets"></div>
     <div class="layer-list" id="layer-list" role="listbox" aria-label="图层栈"></div>
     <div class="layer-empty" id="layer-empty" hidden>还没有文本层：点「＋ 文本层」开始</div>
   </div>
@@ -159,8 +159,8 @@ editScope     = layerMode === 'group' ? 'global' : 'layer';
 | 操作 | 入口 | 快捷键 | 撤销 |
 | --- | --- | --- | --- |
 | 新建文本层 | `＋ 文本层`（展开 6 个预设 + 空层）/ `⋯` 菜单 | `Ctrl+Alt+N` | 是 |
-| 复制层 | `⋯` 菜单 / `Alt+拖拽卡片` | `Ctrl+Alt+D` | 是 |
-| 删除层 | `⋯` 菜单（二次确认） | `Delete`（焦点在卡片） | 是 |
+| 复制层 | 图层页「复制」/ `Ctrl+Alt+D` | `Ctrl+Alt+D` | 是 |
+| 删除层 | 图层页「删除」 | — | 是 |
 | 上移/下移 | 拖拽 / `⋯` 菜单 | `Ctrl+]` / `Ctrl+[` | 是 |
 | 全部显示/隐藏 | `Alt+点眼睛` | — | 是 |
 | 全选同层框 | 画布 `Ctrl+A` | `Ctrl+A` | 否（纯选择） |

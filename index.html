@@ -650,7 +650,26 @@ void main() {
 
   <main class="main">
     <!-- 左侧：可折叠参数面板（按操作流排序） -->
-    <aside class="panel" id="panel">
+    <aside class="panel side-tabs" id="panel" data-tab="layers">
+      <div class="side-tabbar" role="tablist" aria-label="侧栏">
+        <button class="side-tab active" id="tab-layers" role="tab" aria-selected="true" aria-controls="pane-layers">图层</button>
+        <button class="side-tab" id="tab-params" role="tab" aria-selected="false" aria-controls="pane-params">素材与参数</button>
+        <button class="side-collapse" id="btn-collapse-side" title="收起侧栏（Alt+0）" aria-label="收起侧栏">‹</button>
+      </div>
+
+      <div class="side-pane" id="pane-layers" role="tabpanel" aria-labelledby="tab-layers">
+        <div class="layer-toolbar">
+          <button class="btn" id="btn-layer-new-text" title="新建文本层（Ctrl+Alt+N）">＋ 文本层</button>
+          <button class="btn" id="btn-text-add-box" style="flex:1" title="在本层新建文本框">＋ 文本框</button>
+          <button class="btn" id="btn-layer-dup" title="复制当前文本层" style="font-size:11px;padding:4px 6px">复制</button>
+          <button class="btn" id="btn-layer-del" title="删除当前文本层" style="font-size:11px;padding:4px 6px">删除</button>
+        </div>
+        <div id="text-presets" class="layer-presets"></div>
+        <div class="layer-list" id="layer-list" role="listbox" aria-label="图层栈"></div>
+        <div class="layer-empty" id="layer-empty" hidden>还没有文本层：点「＋ 文本层」开始</div>
+      </div>
+
+      <div class="side-pane" id="pane-params" role="tabpanel" aria-labelledby="tab-params" hidden>
       <details class="sec" data-panel="src" open>
         <summary>源文件<span class="unit-hint">导入素材</span><button class="help-btn" type="button" data-help="source" aria-label="模块说明">!</button></summary>
         <div class="sec-body">
@@ -847,29 +866,12 @@ void main() {
       </details>
 
       <details class="sec" data-panel="text" open>
-        <summary>文本图层<span class="unit-hint">独立第三类图层 · 参与材质光照</span><button class="help-btn" type="button" data-help="text" aria-label="模块说明">!</button></summary>
+        <summary>文本框属性<span class="unit-hint">选中框后生效</span><button class="help-btn" type="button" data-help="text" aria-label="模块说明">!</button></summary>
         <div class="sec-body">
-          <div id="text-presets" class="btn-row" style="flex-wrap:wrap"></div>
-          <div class="ctrl-row">
-            <span class="lbl">图层</span>
-            <select id="sel-text-layer" style="flex:1" title="选择要编辑的文本图层"></select>
-          </div>
-          <div class="btn-row">
-            <button class="btn" id="btn-text-new" style="flex:1">新建空层</button>
-            <button class="btn" id="btn-text-up" title="上移一层（z 更大）">↑</button>
-            <button class="btn" id="btn-text-down" title="下移一层">↓</button>
-            <button class="btn" id="btn-text-del" title="删除选中层">删除</button>
-          </div>
-          <button class="btn" id="btn-text-add-box" style="width:100%;margin:4px 0">新建文本框（本层）</button>
           <div class="ctrl-row">
             <span class="lbl">内容</span>
             <input type="text" id="text-content" spellcheck="false" style="flex:1" placeholder="输入文字后按 Enter 或「应用」">
             <button class="btn" id="btn-text-apply" title="应用内容（Enter 等效）" style="flex:0 0 auto;white-space:nowrap">应用</button>
-          </div>
-          <div class="ctrl-row">
-            <span class="lbl">名称</span>
-            <input type="text" id="text-name" spellcheck="false" style="flex:1">
-            <label class="lb-chk"><input type="checkbox" id="text-visible"> 可见</label>
           </div>
           <div class="ctrl-row">
             <span class="lbl">锚点</span>
@@ -1045,6 +1047,8 @@ void main() {
           <div class="log" id="render-log">—</div>
         </div>
       </details>
+      </div>
+      <button class="side-expand" id="btn-expand-side" title="展开侧栏（Alt+0）" aria-label="展开侧栏" hidden>›</button>
     </aside>
 
     <!-- 中间：预览画布核心区 -->
@@ -1115,6 +1119,8 @@ void main() {
 <script src="js/text-commit.js"></script>
 <script src="js/text-bake.js"></script>
 <script src="js/history.js"></script>
+<script src="js/layer-thumb.js"></script>
+<script src="js/layer-stack.js"></script>
 <script src="js/region-fill.js"></script>
 <script src="js/regionize.js"></script>
 <script src="js/materials.js"></script>

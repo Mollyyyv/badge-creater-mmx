@@ -35,6 +35,7 @@
   let lightAzimInput = null;
   let selectedSnapshotId = null;
   let pendingSnapshotConfirm = null;
+  let sideTabSetter = null;
 
   const $ = id => document.getElementById(id);
   const el = (tag, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; return e; };
@@ -371,24 +372,26 @@
 
   /* 文本面板全量刷新：层列表 / 控件值 / 按 mode 与 layoutMode 显隐 */
   function updateTextPanel() {
+    if (!state || !state.textLayers) return;
     const sel = $('sel-text-layer');
-    if (!sel || !state || !state.textLayers) return;
     const layers = state.textLayers;
-    /* 层列表（含 z 与可见性标记） */
-    sel.innerHTML = '';
-    if (!layers.length) {
-      const o = el('option');
-      o.value = '';
-      o.textContent = '（无文本图层）';
-      sel.appendChild(o);
+    /* 旧下拉若还在（兼容期），同步层列表；新侧栏走 layer-stack */
+    if (sel) {
+      sel.innerHTML = '';
+      if (!layers.length) {
+        const o = el('option');
+        o.value = '';
+        o.textContent = '（无文本图层）';
+        sel.appendChild(o);
+      }
+      for (const l of layers) {
+        const o = el('option');
+        o.value = l.id;
+        o.textContent = `${l.visible === false ? '○' : '●'} ${l.name || l.id} · z${l.z}`;
+        sel.appendChild(o);
+      }
+      if (state.textSelection) sel.value = state.textSelection;
     }
-    for (const l of layers) {
-      const o = el('option');
-      o.value = l.id;
-      o.textContent = `${l.visible === false ? '○' : '●'} ${l.name || l.id} · z${l.z}`;
-      sel.appendChild(o);
-    }
-    if (state.textSelection) sel.value = state.textSelection;
 
     const l = currentTextLayer();
     const disabled = !l;
@@ -396,22 +399,25 @@
       'sel-text-dist', 'sel-text-orient', 'text-autoflip', 'sel-text-overflow', 'sel-text-material',
       'sel-text-font', 'sel-text-weight', 'sel-text-filltype', 'text-fill-color', 'text-fill-val',
       'text-grad-to', 'text-grad-val', 'text-stroke-w', 'text-stroke-color', 'text-autoshrink',
-      'btn-text-del', 'btn-text-up', 'btn-text-down', 'btn-text-add-box'];
+      'btn-text-add-box', 'btn-layer-del', 'btn-layer-dup'];
     ids.forEach(id => { const e = $(id); if (e) e.disabled = disabled; });
     Object.values(textSliders).forEach(s => { s.slider.disabled = disabled; s.num.disabled = disabled; });
     Object.values(textAnchorSliders).forEach(s => { s.slider.disabled = disabled; s.num.disabled = disabled; });
 
     if (!l) {
-      $('text-status').textContent = '尚无文本图层：点上方模板或「新建空层」';
+      $('text-status').textContent = '尚无文本图层：点「＋ 文本层」开始';
       $('text-anchor-sliders').style.display = 'none';
+      updateLayerStack();
       return;
     }
 
     if (document.activeElement !== $('text-content')) $('text-content').value = l.content || '';
     /* 草稿必须与当前层对齐：换层后残留的旧草稿会被提交到新层 */
     if (!textDraft || textDraft.id !== l.id) textDraft = NS.textCommit.create(l.id, l.content || '');
-    if (document.activeElement !== $('text-name')) $('text-name').value = l.name || '';
-    $('text-visible').checked = l.visible !== false;
+    const nameEl = $('text-name');
+    if (nameEl && document.activeElement !== nameEl) nameEl.value = l.name || '';
+    const visEl = $('text-visible');
+    if (visEl) visEl.checked = l.visible !== false;
     const mode = (l.anchor && l.anchor.mode) || 'polar';
     $('sel-text-anchor').value = mode;
     $('sel-text-layout').value = l.layoutMode || 'arc';
@@ -480,6 +486,7 @@
       + `${l.name || l.id} · ${l.layoutMode === 'arc' ? '弧排' : l.layoutMode === 'straight' ? '直排' : '贝塞尔'}`
       + ` · 字号 ${fsPx}px@2048`
       + overflow + atlasInfo + counts + (layers.length >= 8 ? ' · 已达 8 层上限' : '');
+    updateLayerStack();
   }
 
   /* 内容提交结果的常驻提示（main 提交后调用；toast 之外的持久反馈） */
@@ -500,14 +507,20 @@
       b.addEventListener('click', () => handlers.onAddTextLayer(p));
       presetWrap.appendChild(b);
     }
-    $('sel-text-layer').addEventListener('change', e => handlers.onSelectTextLayer(e.target.value || null));
-    $('btn-text-new').addEventListener('click', () => handlers.onAddTextLayer(null));
-    $('btn-text-add-box').addEventListener('click', () => {
+    const selLayer = $('sel-text-layer');
+    if (selLayer) selLayer.addEventListener('change', e => handlers.onSelectTextLayer(e.target.value || null));
+    const addLayerBtn = $('btn-text-new');
+    if (addLayerBtn) addLayerBtn.addEventListener('click', () => handlers.onAddTextLayer(null));
+    const addBoxBtn = $('btn-text-add-box');
+    if (addBoxBtn) addBoxBtn.addEventListener('click', () => {
       if (state.textSelection) handlers.onAddTextBox(state.textSelection);
     });
-    $('btn-text-del').addEventListener('click', () => { if (state.textSelection) handlers.onRemoveTextLayer(state.textSelection); });
-    $('btn-text-up').addEventListener('click', () => { if (state.textSelection) handlers.onMoveTextLayer(state.textSelection, +1); });
-    $('btn-text-down').addEventListener('click', () => { if (state.textSelection) handlers.onMoveTextLayer(state.textSelection, -1); });
+    const delBtn = $('btn-text-del');
+    if (delBtn) delBtn.addEventListener('click', () => { if (state.textSelection) handlers.onRemoveTextLayer(state.textSelection); });
+    const upBtn = $('btn-text-up');
+    if (upBtn) upBtn.addEventListener('click', () => { if (state.textSelection) handlers.onMoveTextLayer(state.textSelection, +1); });
+    const downBtn = $('btn-text-down');
+    if (downBtn) downBtn.addEventListener('click', () => { if (state.textSelection) handlers.onMoveTextLayer(state.textSelection, -1); });
 
     const setP = (key, val) => { if (state.textSelection) handlers.onSetTextParam(state.textSelection, key, val); };
 
@@ -548,8 +561,10 @@
     contentEl.addEventListener('blur', () => doCommit('blur'));
     $('btn-text-apply').addEventListener('click', () => doCommit('button'));
 
-    $('text-name').addEventListener('change', e => setP('name', e.target.value));
-    $('text-visible').addEventListener('change', e => setP('visible', e.target.checked));
+    const nameInput = $('text-name');
+    if (nameInput) nameInput.addEventListener('change', e => setP('name', e.target.value));
+    const visibleInput = $('text-visible');
+    if (visibleInput) visibleInput.addEventListener('change', e => setP('visible', e.target.checked));
     $('sel-text-anchor').addEventListener('change', e => {
       const mode = e.target.value;
       const cur = currentTextLayer();
@@ -617,8 +632,12 @@
   }
 
   /* 图层快捷工具栏：模式单选 + 显隐 + 提示文案 */
-  function updateLayerBar() {
-    const seg = $('layer-mode-seg');
+  /* 图层栈（侧栏第一页） */
+  function updateLayerStack() {
+    if (NS.layerStack) NS.layerStack.render();
+  }
+
+  function updateLayerBar() {    const seg = $('layer-mode-seg');
     if (!seg) return;
     for (const b of seg.querySelectorAll('button')) {
       b.classList.toggle('active', b.dataset.mode === state.layerMode);
@@ -631,9 +650,10 @@
       pattern: '图案层①：滚轮 / Z·Shift+Z 缩放，拖拽移动；区域填色可用（先选层再缩放）',
       base: '底板层②：滚轮 / Z·Shift+Z 缩放，拖拽移动；图案锁定',
       group: '整体③：滚轮 / Z·Shift+Z 围绕「图案 + 底板」联合中心同步缩放（真组锚点，各自偏移后也不漂移）',
-      text: '文本④：滚轮 / Z·Shift+Z 缩放选中文本层字号，拖拽移动该层锚点（先选层）',
+      text: '文本④：滚轮 / Z·Shift+Z 缩放选中文本框字号，拖拽移动选中框（先选层）',
     };
     $('layer-hint').textContent = hints[state.layerMode] || hints.pattern;
+    updateLayerStack();
   }
 
   function setSlider(sl, v) {
@@ -1121,25 +1141,71 @@
 
   function initLeftPanel() {
     const panel = $('panel');
+    if (!panel) return;
     const btn = $('btn-toggle-panel');
-    const KEY = 'badge.leftPanelOpen';
-    let open = localStorage.getItem(KEY) !== '0'; // 默认展开
+    const expand = $('btn-expand-side');
+    const KEY = 'badge.sidePanel.v1';
+    const ui = { tab: 'layers', collapsed: false, width: 340 };
+    try {
+      const saved = JSON.parse(localStorage.getItem(KEY) || 'null');
+      if (saved && (saved.tab === 'layers' || saved.tab === 'params')) ui.tab = saved.tab;
+      if (saved) ui.collapsed = !!saved.collapsed;
+    } catch (e) { /* 忽略 */ }
+
     const apply = () => {
-      panel.classList.toggle('collapsed', !open);
-      btn.textContent = open ? '收起参数' : '展开参数';
+      panel.dataset.tab = ui.tab;
+      panel.classList.toggle('collapsed', ui.collapsed);
+      const tl = $('tab-layers'), tp = $('tab-params');
+      if (tl) { tl.classList.toggle('active', ui.tab === 'layers'); tl.setAttribute('aria-selected', ui.tab === 'layers' ? 'true' : 'false'); }
+      if (tp) { tp.classList.toggle('active', ui.tab === 'params'); tp.setAttribute('aria-selected', ui.tab === 'params' ? 'true' : 'false'); }
+      const pl = $('pane-layers'), pp = $('pane-params');
+      if (pl) pl.hidden = ui.tab !== 'layers';
+      if (pp) pp.hidden = ui.tab !== 'params';
+      if (btn) btn.textContent = ui.collapsed ? '展开侧栏' : '收起侧栏';
+      if (expand) expand.hidden = !ui.collapsed;
     };
-    const setOpen = v => {
-      open = v;
-      try { localStorage.setItem(KEY, v ? '1' : '0'); } catch (e) { /* 忽略 */ }
-      apply();
+    const save = () => {
+      try { localStorage.setItem(KEY, JSON.stringify({ tab: ui.tab, collapsed: ui.collapsed, width: 340 })); } catch (e) { /* 忽略 */ }
     };
+    const setTab = t => {
+      if (t !== 'layers' && t !== 'params') return;
+      ui.tab = t; apply(); save();
+      if (NS.layerStack) NS.layerStack.render();
+    };
+    const setCollapsed = v => {
+      ui.collapsed = !!v; apply(); save();
+      setTimeout(() => { if (NS.renderer && NS.renderer.fit) NS.renderer.fit(); }, 200);
+    };
+    sideTabSetter = setTab;
+    if ($('tab-layers')) $('tab-layers').addEventListener('click', () => setTab('layers'));
+    if ($('tab-params')) $('tab-params').addEventListener('click', () => setTab('params'));
+    if ($('btn-collapse-side')) $('btn-collapse-side').addEventListener('click', () => setCollapsed(true));
+    if (expand) expand.addEventListener('click', () => setCollapsed(false));
+    if (btn) btn.addEventListener('click', () => setCollapsed(!ui.collapsed));
+
+    window.addEventListener('keydown', e => {
+      const t = e.target;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      if ((e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey) {
+        const k = String(e.key || '').toLowerCase();
+        if (k === 'n') { e.preventDefault(); handlers.onAddTextLayer(null); return; }
+        if (k === 'd' && state.textSelection) { e.preventDefault(); handlers.onDuplicateTextLayer(state.textSelection); return; }
+      }
+      if (!e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.key === '1') { e.preventDefault(); setTab('layers'); }
+      else if (e.key === '2') { e.preventDefault(); setTab('params'); }
+      else if (e.key === '0') { e.preventDefault(); setCollapsed(!ui.collapsed); }
+    });
+    panel.addEventListener('transitionend', e => {
+      if (e.propertyName === 'width' && NS.renderer && NS.renderer.fit) NS.renderer.fit();
+    });
     apply();
-    btn.addEventListener('click', () => setOpen(!open));
   }
 
   /* ---------- 初始化 / 重置 ---------- */
 
   function setState(st) { state = st; }
+  function setSideTab(t) { if (sideTabSetter) sideTabSetter(t); }
 
   function init(st, h) {
     state = st;
@@ -1336,6 +1402,7 @@
 
     // 文本图层面板（模板 / 层列表 / 全参数）
     initTextPanel();
+    if (NS.layerStack) NS.layerStack.init({ getState: () => state, handlers });
     updateTextPanel();
 
     // 底座
@@ -1626,7 +1693,7 @@
     init, setState, resetAll, toast, setStatus, setProgress, setExporting, setZoomLabel,
     setFileInfo, setFileInfoCleared, setThumb, updateMat, updateTexVisibility,
     updateBase, updateBaseMat, updateBaseFill, updateFill, updateRegionInspector, updateLineArt,
-    updateTransforms, updateLayerBar, updateTextPanel, setTextStatus,
+    updateTransforms, updateLayerBar, updateLayerStack, updateTextPanel, setTextStatus, setSideTab,
     renderSnapshots, renderSnapshotDetail, openSnapshotNameModal, appendLog,
   };
 })();

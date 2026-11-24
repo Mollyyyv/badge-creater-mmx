@@ -413,6 +413,30 @@
     applyVisibility();
   }
 
+  /* 进层幽灵化：底板/图案 sprite 透明度（文本层在 atlas 合成时压暗） */
+  function setLayerAlpha(pattern, base) {
+    if (pattern != null && patternSprite) patternSprite.alpha = pattern;
+    if (base != null && baseSprite) baseSprite.alpha = base;
+  }
+
+  /* 按层捕获缩略图（仅图案/底板；文本层走 layer-thumb.js 的 2D 合成） */
+  function captureLayerThumbnail(layerId, maxSize) {
+    if (!app || !layerRoot) return null;
+    const ps = patternSprite ? patternSprite.visible : false;
+    const bs = baseSprite ? baseSprite.visible : false;
+    const ts = textSprite ? textSprite.visible : false;
+    try {
+      if (patternSprite) patternSprite.visible = layerId === 'pattern';
+      if (baseSprite) baseSprite.visible = layerId === 'base';
+      if (textSprite) textSprite.visible = false;
+      return captureThumbnail(maxSize || 128);
+    } finally {
+      if (patternSprite) patternSprite.visible = ps;
+      if (baseSprite) baseSprite.visible = bs;
+      if (textSprite) textSprite.visible = ts;
+    }
+  }
+
   function setSdf(out, baseOut) {
     sdfInfo = out;
     if (sdfTexture) { sdfTexture.destroy(true); sdfTexture = null; }
@@ -698,6 +722,7 @@
     init, setSdf, setBaseSdf, setBaseInner, setPaint, setRegionTextures, clearSdf, fit, zoomBy, updateAa, viewCenter,
     setTextTexture, setTextVisible,    readStats, diagnose, captureThumbnail, screenToSdfUv, setFillMode,
     setLayerVisibility, extentOf,
+    setLayerAlpha, captureLayerThumbnail,
     setPreviewBox, updatePreviewBox, clearPreview,
     get previewUniforms() { return previewFilter ? previewFilter.uniforms : previewUniforms; },
     get aaPx() { return aaPx; },

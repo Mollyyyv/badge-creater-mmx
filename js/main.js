@@ -436,10 +436,36 @@
     NS.textLayers.clampLayer(layer);   // 预设/克隆进层前先按契约夹紧
     state.textLayers.push(layer);
     state.textSelection = layer.id;
+    state.layerMode = 'text';
+    if (state.fill.tool !== 'off') { state.fill.tool = 'off'; NS.renderer.setFillMode(false); }
+    if (NS.renderer.setLayerAlpha) NS.renderer.setLayerAlpha(0.35, 0.35);
     refreshTextLayer(layer.id, true);
     sync();
+    NS.ui.updateLayerBar();
     NS.ui.updateTextPanel();
     return layer;
+  }
+
+  /* 复制文本层（整层深拷贝；框 id 层内唯一即可） */
+  function duplicateTextLayer(id) {
+    const src = findTextLayer(id);
+    if (!src) return null;
+    if (state.textLayers.length >= TEXT_MAX) { NS.ui.toast('文本图层最多 ' + TEXT_MAX + ' 层', 'warn'); return null; }
+    const copy = JSON.parse(JSON.stringify(src));
+    copy.id = nextTextId();
+    copy.name = (src.name || '文本') + ' 副本';
+    copy.z = 10 + state.textLayers.length;
+    copy.boxes = (copy.boxes || []).map((b, i) => Object.assign(b, { id: 'b' + (i + 1), z: i }));
+    NS.textLayers.clampLayer(copy);
+    state.textLayers.push(copy);
+    state.textSelection = copy.id;
+    state.layerMode = 'text';
+    if (NS.renderer.setLayerAlpha) NS.renderer.setLayerAlpha(0.35, 0.35);
+    refreshTextLayer(copy.id, true);
+    sync();
+    NS.ui.updateLayerBar();
+    NS.ui.updateTextPanel();
+    return copy;
   }
 
   /* 新建文本框（P0-4 先暴露 API；UI 在图层/框操作条接） */
@@ -509,9 +535,58 @@
     NS.ui.updateTextPanel();
   }
 
+  /* 拖拽排序：移动文本层到目标下标（目标为数组下标，0 = 最底） */
+  function moveTextLayerTo(id, to) {
+    const arr = state.textLayers;
+    const from = arr.findIndex(x => x.id === id);
+    if (from < 0) return;
+    const target = Math.max(0, Math.min(arr.length - 1, to | 0));
+    if (target === from) return;
+    const [layer] = arr.splice(from, 1);
+    arr.splice(target, 0, layer);
+    arr.forEach((l, k) => { l.z = 10 + k; });
+    state.textAtlas = null;
+    syncTextPass();
+    sync();
+    NS.ui.updateTextPanel();
+  }
+
   function selectTextLayer(id) {
     state.textSelection = id || null;
     NS.ui.updateTextPanel();
+  }
+
+  /* 进入/切换图层：唯一入口；同步顶栏、侧栏、幽灵化与渲染 */
+  function setLayerMode(mode) {
+    if (!['pattern', 'base', 'group', 'text'].includes(mode)) mode = 'pattern';
+    if (mode === 'text') {
+      if (!state.textSelection || !findTextLayer(state.textSelection)) {
+        state.textSelection = state.textLayers.length ? state.textLayers[state.textLayers.length - 1].id : null;
+      }
+      if (!state.textSelection) {
+        const l = withHistory('新建文本层', () => addTextLayer(null));
+        if (l) state.textSelection = l.id;
+      }
+      if (!state.textSelection) mode = 'pattern';
+    }
+    state.layerMode = mode;
+    if (mode !== 'pattern' && state.fill.tool !== 'off') {
+      state.fill.tool = 'off';
+      NS.renderer.setFillMode(false);
+    }
+    if (NS.renderer.setLayerAlpha) {
+      const pa = (mode === 'pattern' || mode === 'group') ? 1 : 0.35;
+      const ba = (mode === 'base' || mode === 'group') ? 1 : 0.35;
+      NS.renderer.setLayerAlpha(pa, ba);
+    }
+    state.textAtlas = null;
+    syncTextPass();
+    sync();
+    if (NS.ui.setSideTab) NS.ui.setSideTab('layers');
+    NS.ui.updateLayerBar();
+    if (NS.ui.updateLayerStack) NS.ui.updateLayerStack();
+    NS.ui.updateTextPanel();
+    NS.ui.updateFill();
   }
 
   /* 内容提交：校验/截断 → 写首框 → 夹紧 → 重烘该框 → 合成 → 可读提示。 */
@@ -871,6 +946,11 @@
         const k = String(e.key || '').toLowerCase();
         if (k === 'z') { e.preventDefault(); e.shiftKey ? handlers.onRedo() : handlers.onUndo(); return; }
         if (k === 'y') { e.preventDefault(); handlers.onRedo(); return; }
+        if ((k === ']' || k === '[') && state.textSelection) {
+          e.preventDefault();
+          handlers.onMoveTextLayer(state.textSelection, k === ']' ? 1 : -1);
+          return;
+        }
       }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const k = String(e.key || '').toLowerCase();
@@ -1076,14 +1156,7 @@
         state.patternTransform.rotation = value;
         break;
       case 'layerMode':
-        state.layerMode = value;
-        /* 填色工具仅在图案层模式可用 */
-        if (value !== 'pattern' && state.fill.tool !== 'off') {
-          state.fill.tool = 'off';
-          NS.renderer.setFillMode(false);
-        }
-        NS.ui.updateLayerBar();
-        NS.ui.updateFill();
+        setLayerMode(value);
         break;
       case 'patternVisible':
         state.patternVisible = !!value;
@@ -1619,8 +1692,26 @@
     onAddTextBox(layerId, patch) { return withHistory('新建文本框', () => addTextBox(layerId, patch)); },
     onRemoveTextBox(layerId, boxId) { return withHistory('删除文本框', () => removeTextBox(layerId, boxId)); },
     onRemoveTextLayer(id) { return withHistory('删除文本层', () => removeTextLayer(id)); },
+    onDuplicateTextLayer(id) { return withHistory('复制文本层', () => duplicateTextLayer(id)); },
     onMoveTextLayer(id, delta) { return withHistory('移动文本层', () => moveTextLayer(id, delta)); },
+    onMoveTextLayerTo(id, to) { return withHistory('重排文本层', () => moveTextLayerTo(id, to)); },
     onSelectTextLayer(id) { selectTextLayer(id); },
+    onSetLayerMode(mode) { setLayerMode(mode); },
+    onEnterLayer(id) {
+      if (id === 'pattern' || id === 'base' || id === 'group') setLayerMode(id);
+      else { state.textSelection = id; setLayerMode('text'); }
+    },
+    onToggleLayerVisible(id, val) {
+      if (id === 'pattern') applyParam('patternVisible', !!val);
+      else if (id === 'base') applyParam('baseVisible', !!val);
+      else setTextParam(id, 'visible', !!val);
+    },
+    onToggleLayerLock(id, val) {
+      if (id !== 'pattern' && id !== 'base') setTextParam(id, 'locked', !!val);
+    },
+    onRenameLayer(id, name) {
+      if (id !== 'pattern' && id !== 'base') setTextParam(id, 'name', name);
+    },
     onSetTextParam(id, key, val) { return withHistory('改' + key, () => setTextParam(id, key, val), { merge: true }); },
     onCommitTextContent(id, text) { return withHistory('改文字', () => commitTextContent(id, text)); },
     onTextStats() { return textStats(); },
