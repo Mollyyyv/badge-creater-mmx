@@ -358,7 +358,7 @@
       const dirty = force || !prev || !prevBox || NS.textLayers.isDirtyBoxShape(prevBox, b);
       textStatsCount.layout[l.id] = (textStatsCount.layout[l.id] || 0) + 1;
       if (!dirty) return prev;
-      const out = NS.textBake.bakeBox(b, 512, 1024);
+      const out = NS.textBake.bakeBox(b, TEXT_ATLAS_RES, TEXT_ATLAS_RES);
       state.boxBaked[key] = out;
       state.boxPrev[key] = JSON.parse(JSON.stringify(b));
       state.boxVersion[key] = (state.boxVersion[key] || 0) + 1;

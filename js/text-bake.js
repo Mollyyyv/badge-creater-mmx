@@ -457,49 +457,38 @@
 
       let wrote = false;
       const P = bm.pixels, bw = bm.w, bh = bm.h;
-      const ax = cs / w, bx = sn / w, ay = -sn / h, by = cs / h;
-      const fw = bw - 1, fh = bh - 1;
-      const invRes = 1 / res;
-      const fxStep = ax * invRes * fw, fyStep = ay * invRes * fh;
-      for (let py = y0; py <= y1; py++) {
-        const v = (py + 0.5) * invRes;
-        const dy = v - cy;
-        const dx0 = (x0 + 0.5) * invRes - cx;
-        let fx = (ax * dx0 + bx * dy + 0.5) * fw;
-        let fy = (ay * dx0 + by * dy + 0.5) * fh;
-        for (let px = x0; px <= x1; px++) {
-          if (fx >= 0 && fx <= fw && fy >= 0 && fy <= fh) {
-            /* 内联 bilinear（sampleAlpha 的函数/闭包开销在 12 框时很可观） */
-            const ix = fx | 0, iy = fy | 0;
-            const ix1 = ix < fw ? ix + 1 : ix, iy1 = iy < fh ? iy + 1 : iy;
-            const tx = fx - ix, ty = fy - iy;
-            const p00 = P[(iy * bw + ix) * 4 + 3], p10 = P[(iy * bw + ix1) * 4 + 3];
-            const p01 = P[(iy1 * bw + ix) * 4 + 3], p11 = P[(iy1 * bw + ix1) * 4 + 3];
-            const top = p00 + (p10 - p00) * tx, bot = p01 + (p11 - p01) * tx;
-            const sa = (top + (bot - top) * ty) / 255 * sa0;
-            if (sa > 0.004) {
-              const idx = py * res + px;
-              if (out32) {
-                const prev = out32[idx];
-                if (prev === 0) alphaCount++;
-                const dA = (prev >>> 24) / 255;
-                const nA = sa + dA * (1 - sa);
-                out32[idx] = (255 << 24) | (hb << 16) | (slot << 8) | ((nA * 255 + 0.5) | 0);
-              } else {
-                const o = idx * 4;
-                if (out[o + 3] === 0) alphaCount++;
-                const dA = out[o] / 255;
-                const nA = sa + dA * (1 - sa);
-                out[o] = nA * 255;
-                out[o + 1] = slot;
-                out[o + 2] = hb;
-                out[o + 3] = 255;
-              }
-              wrote = true;
-            }
+      /* 源位图像素密度 = atlas 密度（bakeBox 的 density 与 atlas res 对齐），
+       * 用源→目标的 1:1 正向映射，避免逐目标像素求逆+双线性。 */
+      for (let sy = 0; sy < bh; sy++) {
+        const dv = ((sy + 0.5) / bh - 0.5) * h;
+        for (let sx = 0; sx < bw; sx++) {
+          const a = P[(sy * bw + sx) * 4 + 3];
+          if (a <= 1) continue;
+          const du = ((sx + 0.5) / bw - 0.5) * w;
+          const bx = cx + cs * du - sn * dv;
+          const by = cy + sn * du + cs * dv;
+          if (bx < 0 || by < 0 || bx >= 1 || by >= 1) continue;
+          const px = (bx * res) | 0, py = (by * res) | 0;
+          if (px < 0 || py < 0 || px >= res || py >= res) continue;
+          const sa = a / 255 * sa0;
+          const idx = py * res + px;
+          if (out32) {
+            const prev = out32[idx];
+            if (prev === 0) alphaCount++;
+            const dA = (prev >>> 24) / 255;
+            const nA = sa + dA * (1 - sa);
+            out32[idx] = (255 << 24) | (hb << 16) | (slot << 8) | ((nA * 255 + 0.5) | 0);
+          } else {
+            const o = idx * 4;
+            if (out[o + 3] === 0) alphaCount++;
+            const dA = out[o] / 255;
+            const nA = sa + dA * (1 - sa);
+            out[o] = nA * 255;
+            out[o + 1] = slot;
+            out[o + 2] = hb;
+            out[o + 3] = 255;
           }
-          fx += fxStep;
-          fy += fyStep;
+          wrote = true;
         }
       }
       if (wrote) touched.add(l.id);

@@ -61,10 +61,10 @@
     }
 
     /* 12 框合成：预热后 30 次 */
-    for (let i = 0; i < 3; i++) NS.textBake.compositeAtlas(layers, boxBaked, 1024, { buffer: perfBuf });
+    for (let i = 0; i < 10; i++) NS.textBake.compositeAtlas(layers, boxBaked, 1024, { buffer: perfBuf });
     const comp = [];
     let atlas = null;
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 100; i++) {
       const t = performance.now();
       atlas = NS.textBake.compositeAtlas(layers, boxBaked, 1024, { buffer: perfBuf });
       comp.push(performance.now() - t);
