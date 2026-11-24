@@ -370,6 +370,13 @@
     return state.textLayers.find(l => l.id === state.textSelection) || null;
   }
 
+  function currentTextBox() {
+    const l = currentTextLayer();
+    if (!l || !l.boxes || !l.boxes.length) return null;
+    const ids = state.selectedBoxIds || [];
+    return l.boxes.find(b => ids.includes(b.id)) || l.boxes[0];
+  }
+
   /* 文本面板全量刷新：层列表 / 控件值 / 按 mode 与 layoutMode 显隐 */
   function updateTextPanel() {
     if (!state || !state.textLayers) return;
@@ -399,7 +406,8 @@
       'sel-text-dist', 'sel-text-orient', 'text-autoflip', 'sel-text-overflow', 'sel-text-material',
       'sel-text-font', 'sel-text-weight', 'sel-text-filltype', 'text-fill-color', 'text-fill-val',
       'text-grad-to', 'text-grad-val', 'text-stroke-w', 'text-stroke-color', 'text-autoshrink',
-      'btn-text-add-box', 'btn-layer-del', 'btn-layer-dup'];
+      'btn-text-add-box', 'btn-layer-del', 'btn-layer-dup',
+      'btn-box-dup', 'btn-box-del', 'btn-box-center-h', 'btn-box-center-v'];
     ids.forEach(id => { const e = $(id); if (e) e.disabled = disabled; });
     Object.values(textSliders).forEach(s => { s.slider.disabled = disabled; s.num.disabled = disabled; });
     Object.values(textAnchorSliders).forEach(s => { s.slider.disabled = disabled; s.num.disabled = disabled; });
@@ -412,24 +420,53 @@
       return;
     }
 
-    if (document.activeElement !== $('text-content')) $('text-content').value = l.content || '';
-    /* 草稿必须与当前层对齐：换层后残留的旧草稿会被提交到新层 */
-    if (!textDraft || textDraft.id !== l.id) textDraft = NS.textCommit.create(l.id, l.content || '');
+    const ab = currentTextBox();
+    if (document.activeElement !== $('text-content')) $('text-content').value = ab ? ab.content || '' : (l.content || '');
+    /* 草稿必须与当前层/当前框对齐：换层/换框后残留的旧草稿会被提交到错误的框 */
+    if (!textDraft || textDraft.id !== l.id || textDraft.boxId !== (ab && ab.id)) {
+      textDraft = NS.textCommit.create(l.id, ab ? ab.content || '' : '');
+      textDraft.boxId = ab && ab.id;
+    }
+    const setNum = (id, v, digits) => {
+      const e = $(id);
+      if (!e || document.activeElement === e) return;
+      e.value = digits == null ? Math.round(v) : Number(v).toFixed(digits);
+    };
+    if (ab) {
+      setNum('text-rect-x', ab.rect.x * 2048);
+      setNum('text-rect-y', ab.rect.y * 2048);
+      setNum('text-rect-w', ab.rect.w * 2048);
+      setNum('text-rect-h', ab.rect.h * 2048);
+      setNum('text-rotation', ab.rotation || 0);
+      setNum('text-font-size', ab.fontSize || 64);
+    }
+    const opa = l.opacity == null ? 1 : l.opacity;
+    const opaEl = $('text-opacity'), opaNum = $('text-opacity-num');
+    if (opaEl && document.activeElement !== opaEl) opaEl.value = opa;
+    if (opaNum && document.activeElement !== opaNum) opaNum.value = opa;
     const nameEl = $('text-name');
     if (nameEl && document.activeElement !== nameEl) nameEl.value = l.name || '';
     const visEl = $('text-visible');
     if (visEl) visEl.checked = l.visible !== false;
     const mode = (l.anchor && l.anchor.mode) || 'polar';
+    const bx = ab || l;
+    const kind = (bx.layout && bx.layout.kind) || l.layoutMode || 'straight';
     $('sel-text-anchor').value = mode;
-    $('sel-text-layout').value = l.layoutMode || 'arc';
+    $('sel-text-layout').value = kind;
     $('sel-text-dist').value = l.distribution || 'evenArc';
     $('sel-text-orient').value = l.orientation || 'faceCenter';
     $('text-autoflip').checked = l.autoFlip !== false;
+    const warpRow = $('text-warp-row');
+    if (warpRow) warpRow.hidden = !(kind === 'archUp' || kind === 'archDown');
+    const warp = (bx.layout && bx.layout.strength != null) ? bx.layout.strength : 50;
+    const warpRange = $('text-warp-strength'), warpNum = $('text-warp-strength-num');
+    if (warpRange && document.activeElement !== warpRange) warpRange.value = warp;
+    if (warpNum && document.activeElement !== warpNum) warpNum.value = warp;
     $('sel-text-overflow').value = l.overflow || 'shrink';
-    $('sel-text-material').value = String(l.material || 0);
-    $('sel-text-font').value = l.font || 'sans-serif';
-    $('sel-text-weight').value = l.weight || 'bold';
-    const fill = l.fill || { type: 'solid', color: '#ffcc66' };
+    $('sel-text-material').value = String(bx.material || 0);
+    $('sel-text-font').value = bx.font || 'sans-serif';
+    $('sel-text-weight').value = bx.weight || 'bold';
+    const fill = bx.fill || { type: 'solid', color: '#ffcc66' };
     $('sel-text-filltype').value = fill.type || 'solid';
     $('text-grad-row').style.display = fill.type === 'gradient' ? '' : 'none';
     if (document.activeElement !== $('text-fill-val')) $('text-fill-val').value = (fill.color || fill.from || '#ffcc66').toUpperCase();
@@ -437,18 +474,18 @@
     const to = fill.to || '#b8860b';
     if (document.activeElement !== $('text-grad-val')) $('text-grad-val').value = to.toUpperCase();
     $('text-grad-to').value = to.toLowerCase();
-    $('text-stroke-w').value = (l.stroke && l.stroke.width) || 0;
-    $('text-stroke-color').value = ((l.stroke && l.stroke.color) || '#000000').toLowerCase();
-    $('text-autoshrink').checked = !!(l.autoShrink && l.autoShrink.on);
+    $('text-stroke-w').value = (bx.stroke && bx.stroke.width) || 0;
+    $('text-stroke-color').value = ((bx.stroke && bx.stroke.color) || '#000000').toLowerCase();
+    $('text-autoshrink').checked = !!(bx.autoShrink && bx.autoShrink.on);
 
     /* 滑块回填 */
-    if (textSliders.fontSize) textSliders.fontSize.set(l.fontSize);
-    if (textSliders.letterSpacing) textSliders.letterSpacing.set(l.letterSpacing || 0);
-    if (textSliders.rotation) textSliders.rotation.set(l.rotation || 0);
-    if (textSliders.lineHeight) textSliders.lineHeight.set(l.lineHeight || 1.2);
+    if (textSliders.fontSize) textSliders.fontSize.set(bx.fontSize);
+    if (textSliders.letterSpacing) textSliders.letterSpacing.set(bx.letterSpacing || 0);
+    if (textSliders.rotation) textSliders.rotation.set(bx.rotation || 0);
+    if (textSliders.lineHeight) textSliders.lineHeight.set(bx.lineHeight || 1.2);
     if (textSliders.startAngle) textSliders.startAngle.set(l.startAngle);
     if (textSliders.endAngle) textSliders.endAngle.set(l.endAngle);
-    if (textSliders.heightOffset) textSliders.heightOffset.set(l.heightOffset == null ? 0.2 : l.heightOffset);
+    if (textSliders.heightOffset) textSliders.heightOffset.set(bx.heightOffset == null ? 0.2 : bx.heightOffset);
     if (textSliders.arcRadius) textSliders.arcRadius.set(l.arcRadius == null ? 0.33 : l.arcRadius);
     if (textSliders.minFontSize) textSliders.minFontSize.set((l.autoShrink && l.autoShrink.minFontSize) || 20);
 
@@ -471,7 +508,7 @@
     if (textSliders.arcRadius) textSliders.arcRadius.row.style.display = isArc ? '' : 'none';
     if (textSliders.lineHeight) textSliders.lineHeight.row.style.display = isArc ? 'none' : '';
 
-    const b0 = l.boxes && l.boxes[0];
+    const b0 = ab || (l.boxes && l.boxes[0]);
     const baked = b0 && state.boxBaked && state.boxBaked[l.id + ':' + b0.id];
     const stats = handlers.onTextStats ? handlers.onTextStats() : null;
     const overflow = baked && baked.overflowed ? ' · ⚠ 文本溢出' : '';
@@ -484,7 +521,7 @@
     const at = state.textAtlas;
     const atlasInfo = at ? ` · 合成 ${at.count} 层/${at.alphaCount} 像素` : ' · 合成图未生成';
     $('text-status').textContent = last
-      + `${l.name || l.id} · ${l.layoutMode === 'arc' ? '弧排' : l.layoutMode === 'straight' ? '直排' : '贝塞尔'}`
+      + `${l.name || l.id} · ${NS.textCommit.layoutName(kind)}`
       + ` · 字号 ${fsPx}px@2048`
       + overflow + atlasInfo + counts + (layers.length >= 8 ? ' · 已达 8 层上限' : '');
     updateLayerStack();
@@ -532,8 +569,10 @@
     const C = NS.textCommit;
     const ensureDraft = () => {
       const l = currentTextLayer();
-      if (!textDraft || textDraft.id !== (l ? l.id : null)) {
-        textDraft = C.create(l ? l.id : null, l ? l.content : '');
+      const b = currentTextBox();
+      if (!textDraft || textDraft.id !== (l ? l.id : null) || textDraft.boxId !== (b && b.id)) {
+        textDraft = C.create(l ? l.id : null, b ? b.content : (l ? l.content : ''));
+        textDraft.boxId = b && b.id;
       }
       return textDraft;
     };
@@ -544,11 +583,15 @@
       if (!C.canCommit(d, trigger)) return;
       const res = handlers.onCommitTextContent(d.id, d.content);
       const nl = currentTextLayer();
-      textDraft = C.create(nl ? nl.id : null, nl ? nl.content : '');
-      if (res && res.ok && nl && contentEl.value !== nl.content) contentEl.value = nl.content;
+      const nb = currentTextBox();
+      textDraft = C.create(nl ? nl.id : null, nb ? nb.content : (nl ? nl.content : ''));
+      textDraft.boxId = nb && nb.id;
+      if (res && res.ok && nb && contentEl.value !== nb.content) contentEl.value = nb.content;
     };
     contentEl.addEventListener('input', e => {
+      const bid = currentTextBox();
       textDraft = C.input(ensureDraft(), e.target.value);
+      textDraft.boxId = bid && bid.id;
     });
     contentEl.addEventListener('compositionstart', () => { textDraft = C.compositionStart(ensureDraft()); });
     contentEl.addEventListener('compositionend', e => {
@@ -556,12 +599,76 @@
     });
     contentEl.addEventListener('keydown', e => {
       if (e.key !== 'Enter') return;
+      if (e.shiftKey) return;   // Shift+Enter 在 textarea 内换行
       if (e.isComposing || (textDraft && textDraft.composing)) return;   // 选词确认键不当作提交
       e.preventDefault();
       doCommit('enter');
     });
     contentEl.addEventListener('blur', () => doCommit('blur'));
     $('btn-text-apply').addEventListener('click', () => doCommit('button'));
+
+    /* 框 / 层属性分段 */
+    const propSeg = $('text-prop-seg');
+    if (propSeg) {
+      propSeg.addEventListener('click', e => {
+        const b = e.target.closest('button[data-prop]');
+        if (!b) return;
+        const boxMode = b.dataset.prop === 'box';
+        propSeg.querySelectorAll('button').forEach(x => x.classList.toggle('active', x === b));
+        $('text-box-props').hidden = !boxMode;
+        $('text-layer-props').hidden = boxMode;
+      });
+    }
+    const bindBoxNum = (id, key, scale) => {
+      const el = $(id);
+      if (!el) return;
+      el.addEventListener('change', () => {
+        if (!state.textSelection) return;
+        const v = Number(el.value);
+        if (!isFinite(v)) return;
+        handlers.onSetTextParam(state.textSelection, key, v / (scale || 1));
+      });
+    };
+    bindBoxNum('text-rect-x', 'rectX', 2048);
+    bindBoxNum('text-rect-y', 'rectY', 2048);
+    bindBoxNum('text-rect-w', 'rectW', 2048);
+    bindBoxNum('text-rect-h', 'rectH', 2048);
+    bindBoxNum('text-rotation', 'rotation', 1);
+    bindBoxNum('text-font-size', 'fontSize', 1);
+
+    const opacity = $('text-opacity'), opacityNum = $('text-opacity-num');
+    const applyOpacity = v => {
+      const n = Math.max(0, Math.min(1, Number(v)));
+      if (!isFinite(n) || !state.textSelection) return;
+      if (opacity) opacity.value = n;
+      if (opacityNum) opacityNum.value = n;
+      handlers.onSetTextParam(state.textSelection, 'opacity', n);
+    };
+    if (opacity) opacity.addEventListener('input', () => applyOpacity(opacity.value));
+    if (opacityNum) opacityNum.addEventListener('change', () => applyOpacity(opacityNum.value));
+
+    const warpRange = $('text-warp-strength'), warpNum = $('text-warp-strength-num');
+    const applyWarp = v => {
+      const n = Math.max(0, Math.min(100, Number(v)));
+      if (!isFinite(n) || !state.textSelection) return;
+      if (warpRange) warpRange.value = n;
+      if (warpNum) warpNum.value = n;
+      handlers.onSetTextParam(state.textSelection, 'layout', { strength: n });
+    };
+    if (warpRange) warpRange.addEventListener('input', () => applyWarp(warpRange.value));
+    if (warpNum) warpNum.addEventListener('change', () => applyWarp(warpNum.value));
+
+    const boxDup = $('btn-box-dup');
+    if (boxDup) boxDup.addEventListener('click', () => {
+      const b = currentTextBox();
+      if (state.textSelection && b) handlers.onDuplicateBox(state.textSelection, b.id);
+    });
+    const boxDel = $('btn-box-del');
+    if (boxDel) boxDel.addEventListener('click', () => handlers.onDeleteSelected());
+    const centerH = $('btn-box-center-h');
+    if (centerH) centerH.addEventListener('click', () => handlers.onCenterSelectedBox('h'));
+    const centerV = $('btn-box-center-v');
+    if (centerV) centerV.addEventListener('click', () => handlers.onCenterSelectedBox('v'));
 
     const nameInput = $('text-name');
     if (nameInput) nameInput.addEventListener('change', e => setP('name', e.target.value));
@@ -1184,6 +1291,11 @@
     if ($('btn-collapse-side')) $('btn-collapse-side').addEventListener('click', () => setCollapsed(true));
     if (expand) expand.addEventListener('click', () => setCollapsed(false));
     if (btn) btn.addEventListener('click', () => setCollapsed(!ui.collapsed));
+
+    /* 属性页把「文本框属性」置顶（源文件/素材在后），选中框后可立即调参 */
+    const paneParams = $('pane-params');
+    const textSec = document.querySelector('details[data-panel="text"]');
+    if (paneParams && textSec) paneParams.prepend(textSec);
 
     window.addEventListener('keydown', e => {
       const t = e.target;

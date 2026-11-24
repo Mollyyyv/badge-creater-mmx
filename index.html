@@ -868,10 +868,43 @@ void main() {
       <details class="sec" data-panel="text" open>
         <summary>文本框属性<span class="unit-hint">选中框后生效</span><button class="help-btn" type="button" data-help="text" aria-label="模块说明">!</button></summary>
         <div class="sec-body">
-          <div class="ctrl-row">
-            <span class="lbl">内容</span>
-            <input type="text" id="text-content" spellcheck="false" style="flex:1" placeholder="输入文字后按 Enter 或「应用」">
+          <div class="ctrl-row" style="align-items:flex-start">
+            <span class="lbl" style="padding-top:6px">内容</span>
+            <textarea id="text-content" spellcheck="false" rows="2" style="flex:1;min-height:42px;resize:vertical" placeholder="Enter 应用，Shift+Enter 换行"></textarea>
             <button class="btn" id="btn-text-apply" title="应用内容（Enter 等效）" style="flex:0 0 auto;white-space:nowrap">应用</button>
+          </div>
+          <div class="seg sub-seg" id="text-prop-seg" style="margin:8px 0 10px">
+            <button type="button" data-prop="box" class="active">框</button>
+            <button type="button" data-prop="layer">层</button>
+          </div>
+          <div id="text-box-props">
+            <div class="ctrl-row">
+              <span class="lbl">X</span><input type="number" class="num" id="text-rect-x" step="1" style="width:70px">
+              <span class="lbl">Y</span><input type="number" class="num" id="text-rect-y" step="1" style="width:70px">
+            </div>
+            <div class="ctrl-row">
+              <span class="lbl">宽</span><input type="number" class="num" id="text-rect-w" step="1" style="width:70px">
+              <span class="lbl">高</span><input type="number" class="num" id="text-rect-h" step="1" style="width:70px">
+            </div>
+            <div class="ctrl-row">
+              <span class="lbl">旋转</span><input type="number" class="num" id="text-rotation" step="1" style="width:64px">
+              <span class="unit">°</span>
+              <span class="lbl" style="margin-left:6px">字号</span><input type="number" class="num" id="text-font-size" step="1" min="8" style="width:64px">
+              <span class="unit">px</span>
+            </div>
+          </div>
+          <div id="text-layer-props" hidden>
+            <div class="ctrl-row">
+              <span class="lbl">不透明度</span>
+              <input type="range" id="text-opacity" min="0" max="1" step="0.01" style="flex:1">
+              <input type="number" class="num" id="text-opacity-num" min="0" max="1" step="0.01" style="width:58px">
+            </div>
+          </div>
+          <div class="btn-row" style="flex-wrap:wrap;margin-top:6px" id="box-quick-actions">
+            <button class="btn" id="btn-box-dup" title="复制当前文本框（偏移 1/64）">复制框</button>
+            <button class="btn" id="btn-box-del" title="删除选中的文本框">删除框</button>
+            <button class="btn" id="btn-box-center-h" title="水平居中">水平居中</button>
+            <button class="btn" id="btn-box-center-v" title="垂直居中">垂直居中</button>
           </div>
           <div class="ctrl-row">
             <span class="lbl">锚点</span>
@@ -888,7 +921,14 @@ void main() {
               <option value="arc">弧排</option>
               <option value="straight">直排</option>
               <option value="bezier">贝塞尔</option>
+              <option value="archUp">上弯（弓形）</option>
+              <option value="archDown">下弯（碗形）</option>
             </select>
+          </div>
+          <div class="ctrl-row" id="text-warp-row" hidden>
+            <span class="lbl">弯曲</span>
+            <input type="range" id="text-warp-strength" min="0" max="100" step="1" style="flex:1">
+            <input type="number" class="num" id="text-warp-strength-num" min="0" max="100" step="1" style="width:56px">
           </div>
           <div class="ctrl-row">
             <span class="lbl">字分布</span>
@@ -1116,6 +1156,7 @@ void main() {
 <script src="js/stroke-sdf.js"></script>
 <script src="js/base-sdf.js"></script>
 <script src="js/text-layout.js"></script>
+<script src="js/text-warp.js"></script>
 <script src="js/text-layers.js"></script>
 <script src="js/text-commit.js"></script>
 <script src="js/text-bake.js"></script>

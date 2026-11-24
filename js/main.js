@@ -335,7 +335,7 @@
     l.material = b.material;
     l.heightOffset = b.heightOffset;
     l.rotation = b.rotation;
-    l.layoutMode = ['straight', 'arc', 'bezier'].includes(b.layout.kind) ? b.layout.kind : 'straight';
+    l.layoutMode = ['straight', 'arc', 'bezier', 'archUp', 'archDown'].includes(b.layout.kind) ? b.layout.kind : 'straight';
     const leg = b.legacy || {};
     if (leg.anchor) l.anchor = JSON.parse(JSON.stringify(leg.anchor));
     if (leg.arcRadius != null) l.arcRadius = leg.arcRadius;
@@ -497,8 +497,53 @@
     return box;
   }
 
-  function removeTextBox(layerId, boxId) {
+  function duplicateBox(layerId, boxId) {
     const l = findTextLayer(layerId);
+    if (!l) return null;
+    const b = (l.boxes || []).find(x => x.id === boxId);
+    if (!b) return null;
+    if (l.boxes.length >= NS.textLayers.BOX_MAX) { NS.ui.toast('单层最多 ' + NS.textLayers.BOX_MAX + ' 个文本框', 'warn'); return null; }
+    let n = 1;
+    while (l.boxes.some(x => x.id === 'b' + n)) n++;
+    const copy = JSON.parse(JSON.stringify(b));
+    copy.id = 'b' + n;
+    copy.rect.x += 1 / 64;
+    copy.rect.y += 1 / 64;
+    copy.z = l.boxes.length;
+    NS.textLayers.clampBox(copy);
+    l.boxes.push(copy);
+    state.textSelection = l.id;
+    state.layerMode = 'text';
+    state.selectedBoxIds = [copy.id];
+    syncLayerMirror(l);
+    refreshBox(l, copy, true);
+    syncTextPass();
+    sync();
+    NS.ui.updateTextPanel();
+    return copy;
+  }
+
+  function centerSelectedBox(axis) {
+    const l = findTextLayer(state.textSelection);
+    const ids = state.selectedBoxIds || [];
+    if (!l || !ids.length) return;
+    return withHistory('居中文本框', () => {
+      for (const b of l.boxes) {
+        if (!ids.includes(b.id)) continue;
+        if (axis === 'h') b.rect.x = (1 - b.rect.w) / 2;
+        else b.rect.y = (1 - b.rect.h) / 2;
+        b.legacy = b.legacy || {};
+        b.legacy.anchor = { mode: 'percent', x: b.rect.x + b.rect.w / 2, y: b.rect.y + b.rect.h / 2 };
+      }
+      syncLayerMirror(l);
+      state.textAtlas = null;
+      syncTextPass();
+      sync();
+      NS.ui.updateTextPanel();
+    });
+  }
+
+  function removeTextBox(layerId, boxId) {    const l = findTextLayer(layerId);
     if (!l) return;
     const i = l.boxes.findIndex(b => b.id === boxId);
     if (i < 0) return;
@@ -1939,6 +1984,8 @@
     onBoxGestureEnd(cancel) { endBoxGesture(!!cancel); },
     onNudgeSelected(dx, dy) { return nudgeSelectedBoxes(dx, dy); },
     onDeleteSelected() { return deleteSelectedBoxes(); },
+    onDuplicateBox(layerId, boxId) { return withHistory('复制文本框', () => duplicateBox(layerId, boxId)); },
+    onCenterSelectedBox(axis) { return centerSelectedBox(axis); },
     onTextStats() { return textStats(); },
 
     /* ---- 快照 ---- */

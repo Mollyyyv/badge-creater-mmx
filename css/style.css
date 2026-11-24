@@ -221,6 +221,11 @@ body {
 }
 .box-hit.outside .box-readout { background: #E5484D; }
 .box-hit.locked { pointer-events: none; }
+/* 属性面板：两列输入自适应，窄侧栏不撑破 */
+#text-box-props .ctrl-row { gap: 6px; }
+#text-box-props .lbl { width: auto; flex: none; }
+#text-box-props .num { width: auto !important; flex: 1 1 0; min-width: 0; }
+#text-box-props .unit { flex: none; }
 .sel-overlay .marquee {
   position: absolute; border: 1px solid #2F6FED; background: rgba(47, 111, 237, .10);
   pointer-events: none; z-index: 1;
