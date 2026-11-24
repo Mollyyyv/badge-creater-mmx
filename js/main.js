@@ -358,7 +358,10 @@
       const dirty = force || !prev || !prevBox || NS.textLayers.isDirtyBoxShape(prevBox, b);
       textStatsCount.layout[l.id] = (textStatsCount.layout[l.id] || 0) + 1;
       if (!dirty) return prev;
-      const out = NS.textBake.bakeBox(b, TEXT_ATLAS_RES, TEXT_ATLAS_RES);
+      /* 预览：2048 超采样 → 1024 盒式降采样；导出直接用 2048，保证同一字形源 */
+      const hi = NS.textBake.bakeBox(b, 2048, 2048);
+      const target = NS.textBake.boxSize(b, TEXT_ATLAS_RES, TEXT_ATLAS_RES);
+      const out = NS.textBake.downsampleBitmap(hi, target.w, target.h);
       state.boxBaked[key] = out;
       state.boxPrev[key] = JSON.parse(JSON.stringify(b));
       state.boxVersion[key] = (state.boxVersion[key] || 0) + 1;
@@ -697,6 +700,20 @@
     if (!l) return null;
     const b = activeBox(l);
     if (!b) return l;
+    const selIds = (state.selectedBoxIds || []).filter(x => l.boxes.some(o => o.id === x));
+
+    /* 多选批量材质：P0-8 只做材质槽，避免把单框分支复制成多套 */
+    if (key === 'material' && selIds.length > 1) {
+      for (const box of l.boxes) {
+        if (selIds.includes(box.id)) { box.material = Number(val) || 0; NS.textLayers.clampBox(box); }
+      }
+      syncLayerMirror(l);
+      state.textAtlas = null;
+      syncTextPass();
+      sync();
+      NS.ui.updateTextPanel();
+      return l;
+    }
 
     let level = 'shape';
     if (key === 'visible') { l.visible = !!val; level = 'layer'; }

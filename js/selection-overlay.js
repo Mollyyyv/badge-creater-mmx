@@ -67,6 +67,47 @@
       el.classList.toggle('selected', ids.has(b.id));
       el.classList.toggle('locked', !!b.locked);
     }
+    syncFloatBar();
+  }
+
+  function syncFloatBar() {
+    const bar = root && root.querySelector('.box-floatbar');
+    if (!bar) return;
+    const sel = root.querySelector('.box-hit.selected');
+    if (!sel || root.querySelectorAll('.box-hit.selected').length !== 1) { bar.hidden = true; return; }
+    bar.hidden = false;
+    const w = bar.offsetWidth || 300;
+    let left = sel.offsetLeft + sel.offsetWidth / 2;
+    let top = sel.offsetTop - 38;
+    if (top < 4) top = sel.offsetTop + sel.offsetHeight + 38;
+    left = Math.max(w / 2 + 4, Math.min(root.clientWidth - w / 2 - 4, left));
+    bar.style.left = left + 'px';
+    bar.style.top = top + 'px';
+  }
+
+  function makeFloatBar() {
+    const bar = document.createElement('div');
+    bar.className = 'box-floatbar';
+    const items = [
+      ['字体', 'sel-text-font'], ['字号', 'text-font-size'], ['材质', 'sel-text-material'],
+      ['布局', 'sel-text-layout'], ['填充', 'text-fill-val'], ['更多', 'text-content'],
+    ];
+    for (const [label, target] of items) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      b.addEventListener('pointerdown', e => e.stopPropagation());
+      b.addEventListener('click', e => {
+        e.preventDefault(); e.stopPropagation();
+        if (NS.ui.setSideTab) NS.ui.setSideTab('params');
+        setTimeout(() => {
+          const t = $(target);
+          if (t) { t.focus(); if (t.scrollIntoView) t.scrollIntoView({ block: 'center' }); }
+        }, 80);
+      });
+      bar.appendChild(b);
+    }
+    return bar;
   }
 
   function makeHit(layer, box, selected, single) {
@@ -140,6 +181,7 @@
       if (!b || b.visible === false) continue;
       root.appendChild(makeHit(l, b, ids.includes(b.id), single));
     }
+    root.appendChild(makeFloatBar());
     sync();
   }
 

@@ -88,6 +88,13 @@ ok(Math.abs(sz.w / sz.h - 2) < 0.06, `位图宽高比 ≈ rect（${sz.w}×${sz.h
 ok(Math.max(sz.w, sz.h) <= 512, '长边不超过 maxSize');
 ok(sz.w >= 2 && sz.h >= 2, '尺寸至少 2px');
 
+/* 超采样降采样：全白 4×4 → 2×2 仍为 255 */
+const ds = T.downsampleBitmap(fake(4, 4, 255), 2, 2);
+ok(ds.w === 2 && ds.h === 2, 'downsampleBitmap 输出目标尺寸');
+ok(ds.pixels[3] === 255 && ds.pixels[7] === 255, 'downsampleBitmap 全白保持 255');
+const dsHalf = T.downsampleBitmap(fake(4, 4, 128), 2, 2);
+ok(Math.abs(dsHalf.pixels[3] - 128) <= 1, 'downsampleBitmap 平均 alpha');
+
 /* ---------- 2. bakeBox：非方形像素、R=A、G/B=0 ---------- */
 const box = L.defaultBox('b1');
 box.rect = { x: 0.4, y: 0.4, w: 0.2, h: 0.1 };

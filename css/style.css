@@ -230,6 +230,18 @@ body {
   position: absolute; border: 1px solid #2F6FED; background: rgba(47, 111, 237, .10);
   pointer-events: none; z-index: 1;
 }
+.box-floatbar {
+  position: absolute; transform: translateX(-50%); display: flex; align-items: center; gap: 2px;
+  padding: 4px; border: 1px solid var(--border-strong); border-radius: 8px;
+  background: rgba(255, 255, 255, .97); box-shadow: 0 6px 18px rgba(15, 23, 42, .16);
+  pointer-events: auto; z-index: 3; white-space: nowrap;
+}
+.box-floatbar[hidden] { display: none; }
+.box-floatbar button {
+  border: none; background: transparent; padding: 4px 7px; border-radius: 5px;
+  font: inherit; font-size: 11.5px; color: var(--text-2); cursor: pointer;
+}
+.box-floatbar button:hover { background: var(--panel-2); color: var(--text); }
 
 /* ---------- 面板区块（折叠卡片） ---------- */
 .sec {

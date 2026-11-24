@@ -71,9 +71,10 @@
   }
 
   window.runParity = function () {
-    /* 预览 bakeBox(1024) vs 导出 bakeBox(2048) 的真实差异 */
-    const lo = NS.textBake.bakeBox(box, 1024, 1024);
+    /* 预览：2048 超采样后降采样到 1024 密度；导出：2048 原生 */
     const hi = NS.textBake.bakeBox(box, 2048, 2048);
+    const tgt = NS.textBake.boxSize(box, 1024, 1024);
+    const lo = NS.textBake.downsampleBitmap(hi, tgt.w, tgt.h);
     const sx = hi.w / lo.w, sy = hi.h / lo.h;
     const down = downsample(hi, lo.w, lo.h);
     let maxDiff = 0, sum = 0, n = 0;

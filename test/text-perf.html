@@ -39,6 +39,12 @@
     return b;
   }
 
+  function bakePreview(b) {
+    const hi = NS.textBake.bakeBox(b, 2048, 2048);
+    const t = NS.textBake.boxSize(b, 1024, 1024);
+    return NS.textBake.downsampleBitmap(hi, t.w, t.h);
+  }
+
   window.runPerf = function () {
     const layers = [];
     const boxBaked = {};
@@ -48,15 +54,16 @@
       const b = makeBox(i);
       l.boxes = [b];
       layers.push(l);
-      boxBaked[l.id + ':' + b.id] = NS.textBake.bakeBox(b, 1024, 1024);
+      boxBaked[l.id + ':' + b.id] = bakePreview(b);
     }
 
-    /* 单框重烘：预热后 40 次 */
-    const bakeBox = layers[0].boxes[0];    for (let i = 0; i < 5; i++) NS.textBake.bakeBox(bakeBox, 1024, 1024);
+    /* 单框重烘：预热后 40 次（含 2048 超采样 + 降采样，与预览路径一致） */
+    const bakeBox = layers[0].boxes[0];
+    for (let i = 0; i < 5; i++) bakePreview(bakeBox);
     const bake = [];
     for (let i = 0; i < 40; i++) {
       const t = performance.now();
-      NS.textBake.bakeBox(bakeBox, 1024, 1024);
+      bakePreview(bakeBox);
       bake.push(performance.now() - t);
     }
 

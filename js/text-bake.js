@@ -329,8 +329,29 @@
    * 烘焙单个文本框：画到 bw×bh 透明位图，输出 R=A=遮罩，G/B=0。
    * @returns { pixels, w, h, coverage, alphaMax, glyphs, shrunkFontSize, overflowed }
    */
-  function bakeBox(box, maxSize, density) {
-    const size = boxSize(box, maxSize || 512, density || 1024);
+  /* 4x 盒式降采样框位图（预览用：先 2048 超采样，再降到 1024 密度） */
+  function downsampleBitmap(bm, w, h) {
+    w = Math.max(2, Math.round(w)); h = Math.max(2, Math.round(h));
+    if (w === bm.w && h === bm.h) return bm;
+    const out = new Uint8ClampedArray(w * h * 4);
+    const sx = bm.w / w, sy = bm.h / h;
+    for (let y = 0; y < h; y++) {
+      const y0 = Math.floor(y * sy), y1 = Math.max(y0 + 1, Math.ceil((y + 1) * sy));
+      for (let x = 0; x < w; x++) {
+        const x0 = Math.floor(x * sx), x1 = Math.max(x0 + 1, Math.ceil((x + 1) * sx));
+        let sum = 0, n = 0;
+        for (let yy = y0; yy < y1; yy++) {
+          for (let xx = x0; xx < x1; xx++) { sum += bm.pixels[(yy * bm.w + xx) * 4 + 3]; n++; }
+        }
+        const a = Math.round(sum / n);
+        const o = (y * w + x) * 4;
+        out[o] = a; out[o + 1] = 0; out[o + 2] = 0; out[o + 3] = a;
+      }
+    }
+    return Object.assign({}, bm, { pixels: out, w, h });
+  }
+
+  function bakeBox(box, maxSize, density) {    const size = boxSize(box, maxSize || 512, density || 1024);
     const bw = size.w, bh = size.h, R = size.R;
     const c = document.createElement('canvas');
     c.width = bw; c.height = bh;
@@ -508,7 +529,7 @@
 
   NS.textBake = {
     bake, layoutOf, renderGlyphs, apply, buildPath, glyphSig, composite, atlasSig,
-    boxSize, bakeBox, compositeAtlas, layoutBox, sampleAlpha,
+    boxSize, bakeBox, downsampleBitmap, compositeAtlas, layoutBox, sampleAlpha,
     _test: { buildPath, rotatePath, glyphSig, BASE, atlasSig, boxSize, sampleAlpha },
   };
 })();
