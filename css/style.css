@@ -182,6 +182,50 @@ body {
 }
 .canvas-wrap canvas { position: absolute; inset: 0; display: block; }
 
+/* ---------- 选框覆盖层（P0-7） ---------- */
+.sel-overlay { position: absolute; inset: 0; z-index: 2; pointer-events: none; overflow: visible; }
+.box-hit {
+  position: absolute; transform-origin: 50% 50%; pointer-events: auto;
+  cursor: move; box-sizing: border-box;
+}
+.box-hit .box-outline { position: absolute; inset: -1px; pointer-events: none; }
+.box-hit.selected .box-outline { border: 1px dashed #2F6FED; }
+.box-hit:hover:not(.selected) .box-outline { border: 1px dashed rgba(47, 111, 237, .45); }
+.box-hit .handle {
+  position: absolute; width: 8px; height: 8px; background: #fff;
+  border: 1px solid #2F6FED; border-radius: 50%; pointer-events: auto;
+  box-sizing: border-box;
+}
+.box-hit .handle::before { content: ''; position: absolute; inset: -4px; }
+.box-hit .h-nw { left: -4px; top: -4px; cursor: nwse-resize; }
+.box-hit .h-n  { left: calc(50% - 4px); top: -4px; cursor: ns-resize; }
+.box-hit .h-ne { right: -4px; top: -4px; cursor: nesw-resize; }
+.box-hit .h-e  { right: -4px; top: calc(50% - 4px); cursor: ew-resize; }
+.box-hit .h-se { right: -4px; bottom: -4px; cursor: nwse-resize; }
+.box-hit .h-s  { left: calc(50% - 4px); bottom: -4px; cursor: ns-resize; }
+.box-hit .h-sw { left: -4px; bottom: -4px; cursor: nesw-resize; }
+.box-hit .h-w  { left: -4px; top: calc(50% - 4px); cursor: ew-resize; }
+.box-hit .h-rot {
+  left: calc(50% - 6px); top: -28px; width: 12px; height: 12px;
+  background: #2F6FED; border: 2px solid #fff; cursor: crosshair;
+}
+.box-hit .rot-line {
+  position: absolute; left: 50%; top: -20px; width: 1px; height: 20px;
+  background: #2F6FED; pointer-events: none;
+}
+.box-hit .box-readout {
+  position: absolute; left: 50%; bottom: -22px; transform: translateX(-50%);
+  white-space: nowrap; font-size: 11px; line-height: 1.4; padding: 1px 6px;
+  border-radius: 4px; background: rgba(47, 111, 237, .9); color: #fff;
+  pointer-events: none;
+}
+.box-hit.outside .box-readout { background: #E5484D; }
+.box-hit.locked { pointer-events: none; }
+.sel-overlay .marquee {
+  position: absolute; border: 1px solid #2F6FED; background: rgba(47, 111, 237, .10);
+  pointer-events: none; z-index: 1;
+}
+
 /* ---------- 面板区块（折叠卡片） ---------- */
 .sec {
   border: 1px solid var(--border); border-radius: 12px;

@@ -47,6 +47,7 @@
   let onPick = null;          /* 画布点击回调（干净点击时触发，含 shiftKey） */
   let onHover = null;         /* 画布悬浮回调（非拖拽时触发，clientX/clientY） */
   let onLayerDragEnd = null;  /* 拖拽结束回调（文本框预览合回 atlas） */
+  let onOverlayPointerDown = null; /* 覆盖层优先接管 pointerdown（返回 true 则不启动图层/相机拖拽） */
   let onLayerZoom = null;     /* 滚轮缩放当前图层（f, clientX, clientY） */
   let onLayerDrag = null;     /* 拖拽移动当前图层（dx, dy CSS 像素） */
   let extentProvider = null;  /* 返回徽章 UV 的取景包围盒 [x0,y0,x1,y1] */
@@ -192,6 +193,7 @@
     view.addEventListener('pointerdown', e => {
       const camera = e.button === 1 || (e.button === 0 && spaceDown);
       if (!camera && e.button !== 0) return; /* 右键不绑定任何动作 */
+      if (!camera && onOverlayPointerDown && onOverlayPointerDown(e)) return;
       drag = { mode: camera ? 'camera' : 'layer', x: e.clientX, y: e.clientY };
       press = { x0: e.clientX, y0: e.clientY, moved: false };
       try { view.setPointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
@@ -213,6 +215,7 @@
       if (drag.mode === 'camera' || !onLayerDrag) {
         viewPos.x += dx;
         viewPos.y += dy;
+        if (onViewChange) onViewChange();
       } else {
         onLayerDrag(dx, dy);
       }
@@ -618,6 +621,12 @@
     return { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
   }
 
+  /* 覆盖层坐标口径：D = 1 UV 对应 CSS 像素；left/top = badge UV(0,0) 在 canvas-wrap 内的 CSS 坐标 */
+  function getViewMetrics() {
+    const D = displaySize();
+    return { D, left: viewPos.x - D / 2, top: viewPos.y - D / 2 };
+  }
+
   /* 渲染自检：渲染一帧后读回像素，统计可见像素数（alpha > 8） */
   function readStats() {
     if (!app || !initialized) return null;
@@ -723,7 +732,7 @@
     setTextTexture, setTextVisible,    readStats, diagnose, captureThumbnail, screenToSdfUv, setFillMode,
     setLayerVisibility, extentOf,
     setLayerAlpha, captureLayerThumbnail,
-    setPreviewBox, updatePreviewBox, clearPreview,
+    setPreviewBox, updatePreviewBox, clearPreview, getViewMetrics,
     get previewUniforms() { return previewFilter ? previewFilter.uniforms : previewUniforms; },
     get aaPx() { return aaPx; },
     get sdfVisible() { return !!((patternSprite && patternSprite.visible) || (baseSprite && baseSprite.visible)); },
@@ -740,6 +749,7 @@
     set onPick(fn) { onPick = fn; },
     set onHover(fn) { onHover = fn; },
     set onLayerDragEnd(fn) { onLayerDragEnd = fn; },
+    set onOverlayPointerDown(fn) { onOverlayPointerDown = fn; },
     set onLayerZoom(fn) { onLayerZoom = fn; },
     set onLayerDrag(fn) { onLayerDrag = fn; },
     set extentProvider(fn) { extentProvider = fn; },

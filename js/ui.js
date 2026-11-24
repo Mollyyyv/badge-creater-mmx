@@ -408,6 +408,7 @@
       $('text-status').textContent = '尚无文本图层：点「＋ 文本层」开始';
       $('text-anchor-sliders').style.display = 'none';
       updateLayerStack();
+      if (NS.selectionOverlay) NS.selectionOverlay.render();
       return;
     }
 
@@ -487,6 +488,7 @@
       + ` · 字号 ${fsPx}px@2048`
       + overflow + atlasInfo + counts + (layers.length >= 8 ? ' · 已达 8 层上限' : '');
     updateLayerStack();
+    if (NS.selectionOverlay) NS.selectionOverlay.render();
   }
 
   /* 内容提交结果的常驻提示（main 提交后调用；toast 之外的持久反馈） */
@@ -1403,6 +1405,7 @@
     // 文本图层面板（模板 / 层列表 / 全参数）
     initTextPanel();
     if (NS.layerStack) NS.layerStack.init({ getState: () => state, handlers });
+    if (NS.selectionOverlay) NS.selectionOverlay.init({ getState: () => state, handlers });
     updateTextPanel();
 
     // 底座

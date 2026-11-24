@@ -78,6 +78,7 @@
        * boxBaked = { 'layerId:boxId' → { pixels,w,h,coverage,alphaMax,glyphs } } 框级像素缓存 */
       textLayers: [],
       textSelection: null,
+      selectedBoxIds: [],   /* 当前选中的文本框 id（P0-7） */
       boxBaked: {},         /* 'layerId:boxId' → 框位图（像素缓存） */
       boxPrev: {},          /* 'layerId:boxId' → 上次烘焙所用的框快照 */
       boxVersion: {},       /* 'layerId:boxId' → 每次重光栅化 +1 */
@@ -292,6 +293,7 @@
     if (dbg === 3) bv = false;
     else if (dbg === 1 || dbg === 2) pv = false;
     NS.renderer.setLayerVisibility(pv, bv);
+    if (NS.selectionOverlay) NS.selectionOverlay.sync();
   }
 
   /* ================= 文本图层（uPass=2，框级烘焙 / 合成） ================= */
@@ -436,6 +438,7 @@
     NS.textLayers.clampLayer(layer);   // 预设/克隆进层前先按契约夹紧
     state.textLayers.push(layer);
     state.textSelection = layer.id;
+    state.selectedBoxIds = layer.boxes.length ? [layer.boxes[0].id] : [];
     state.layerMode = 'text';
     if (state.fill.tool !== 'off') { state.fill.tool = 'off'; NS.renderer.setFillMode(false); }
     if (NS.renderer.setLayerAlpha) NS.renderer.setLayerAlpha(0.35, 0.35);
@@ -481,6 +484,10 @@
     const box = NS.textLayers.clampBox(Object.assign(NS.textLayers.defaultBox('b' + n), patch || {}));
     box.z = l.boxes.length;
     l.boxes.push(box);
+    state.textSelection = l.id;
+    state.layerMode = 'text';
+    state.selectedBoxIds = [box.id];
+    if (NS.renderer.setLayerAlpha) NS.renderer.setLayerAlpha(0.35, 0.35);
     NS.textLayers.clampLayer(l);
     syncLayerMirror(l);
     refreshBox(l, box, true);
@@ -496,6 +503,7 @@
     const i = l.boxes.findIndex(b => b.id === boxId);
     if (i < 0) return;
     l.boxes.splice(i, 1);
+    state.selectedBoxIds = (state.selectedBoxIds || []).filter(id => id !== boxId);
     delete state.boxBaked[boxKey(layerId, boxId)];
     delete state.boxPrev[boxKey(layerId, boxId)];
     delete state.boxVersion[boxKey(layerId, boxId)];
@@ -516,6 +524,7 @@
     if (state.textSelection === id) {
       state.textSelection = state.textLayers.length
         ? state.textLayers[Math.min(i, state.textLayers.length - 1)].id : null;
+      state.selectedBoxIds = [];
     }
     syncTextPass();
     sync();
@@ -570,6 +579,7 @@
       if (!state.textSelection) mode = 'pattern';
     }
     state.layerMode = mode;
+    state.selectedBoxIds = [];
     if (mode !== 'pattern' && state.fill.tool !== 'off') {
       state.fill.tool = 'off';
       NS.renderer.setFillMode(false);
@@ -593,7 +603,7 @@
   function commitTextContent(id, text) {
     const l = findTextLayer(id);
     if (!l) return { ok: false, message: '未选中文本图层' };
-    const b = firstBox(l);
+    const b = activeBox(l);
     if (!b) return { ok: false, message: '该图层没有文本框' };
     const draft = NS.textCommit.input(NS.textCommit.create(id, b.content), text);
     const res = NS.textCommit.commit(draft, { layoutMode: b.layout.kind, fontSize: b.fontSize });
@@ -626,10 +636,18 @@
   }
 
   /* 设置参数：框级 key 写首框，层/旧兼容 key 写层；按变更层级决定重烘或只重合成 */
+  /* 当前操作框：优先多选中的第一个，否则首框（兼容旧单框 API） */
+  function activeBox(l) {
+    if (!l) return null;
+    const ids = state.selectedBoxIds || [];
+    for (const b of (l.boxes || [])) if (ids.includes(b.id)) return b;
+    return firstBox(l);
+  }
+
   function setTextParam(id, key, val) {
     const l = findTextLayer(id);
     if (!l) return null;
-    const b = firstBox(l);
+    const b = activeBox(l);
     if (!b) return l;
 
     let level = 'shape';
@@ -638,6 +656,10 @@
     else if (key === 'name') { l.name = String(val); level = 'layer'; }
     else if (key === 'z') { l.z = Number(val) || 0; level = 'layer'; }
     else if (key === 'opacity') { l.opacity = Number(val); level = 'layer'; }
+    else if (key === 'rectX') { b.rect.x = Number(val); level = 'transform'; }
+    else if (key === 'rectY') { b.rect.y = Number(val); level = 'transform'; }
+    else if (key === 'rectW') { b.rect.w = Number(val); level = 'shape'; }
+    else if (key === 'rectH') { b.rect.h = Number(val); level = 'shape'; }
     else if (key === 'material') { b.material = Number(val) || 0; level = 'transform'; }
     else if (key === 'heightOffset') { b.heightOffset = Number(val); level = 'transform'; }
     else if (key === 'rotation') { b.rotation = Number(val) || 0; level = 'transform'; }
@@ -767,6 +789,7 @@
         textVisible: state.textVisible, layerMode: state.layerMode,
         textSelection: state.textSelection,
       },
+      selectedBoxIds: [...(state.selectedBoxIds || [])],
     };
   }
 
@@ -797,6 +820,11 @@
     }
     if (state.layerMode === 'text' && !state.textSelection) state.layerMode = 'group';
 
+    const keep = new Set();
+    const activeLayer = findTextLayer(state.textSelection);
+    if (activeLayer) for (const b of activeLayer.boxes) keep.add(b.id);
+    state.selectedBoxIds = (snap.selectedBoxIds || []).filter(id => keep.has(id));
+
     /* 像素缓存全部失效：按当前模型重烘（未变的框仍可复用，但先清空保证正确） */
     state.boxBaked = {};
     state.boxPrev = {};
@@ -807,6 +835,7 @@
     sync();
     if (NS.ui.updateTextPanel) NS.ui.updateTextPanel();
     if (NS.ui.updateLayerBar) NS.ui.updateLayerBar();
+    if (NS.selectionOverlay) NS.selectionOverlay.render();
   }
 
   function withHistory(label, fn, opts) {
@@ -840,6 +869,195 @@
       if (history) history.commit({ merge: true });
       dragHistoryTx = null;
     }, 500);
+  }
+
+  /* ================= 框选择与变换手势（P0-7） ================= */
+
+  let boxGesture = null;
+
+  function selectBox(boxId, additive, keep) {
+    const l = findTextLayer(state.textSelection);
+    if (!l) return [];
+    let ids = [...(state.selectedBoxIds || [])].filter(id => l.boxes.some(b => b.id === id));
+    if (keep && ids.includes(boxId)) {
+      /* 已选中的框再次按下：保留多选，用于整组拖拽 */
+    } else if (additive) {
+      ids = ids.includes(boxId) ? ids.filter(id => id !== boxId) : ids.concat(boxId);
+    } else {
+      ids = [boxId];
+    }
+    state.selectedBoxIds = ids;
+    if (NS.selectionOverlay) NS.selectionOverlay.render();
+    return ids;
+  }
+
+  function clearBoxSelection() {
+    state.selectedBoxIds = [];
+    if (NS.selectionOverlay) NS.selectionOverlay.render();
+  }
+
+  function selectBoxes(ids, additive) {
+    const l = findTextLayer(state.textSelection);
+    if (!l) return [];
+    const valid = new Set((l.boxes || []).map(b => b.id));
+    const picked = (ids || []).filter(id => valid.has(id));
+    if (additive) {
+      const cur = new Set(state.selectedBoxIds || []);
+      for (const id of picked) cur.add(id);
+      state.selectedBoxIds = [...cur];
+    } else {
+      state.selectedBoxIds = picked;
+    }
+    if (NS.selectionOverlay) NS.selectionOverlay.render();
+    return state.selectedBoxIds;
+  }
+
+  function nudgeSelectedBoxes(dxPx, dyPx) {
+    const l = findTextLayer(state.textSelection);
+    const ids = (state.selectedBoxIds || []).slice();
+    if (!l || !ids.length) return;
+    const d = NS.renderer.pixelSize || 1;
+    return withHistory('微调文本框', () => {
+      for (const b of l.boxes) {
+        if (!ids.includes(b.id)) continue;
+        b.rect.x += dxPx / d;
+        b.rect.y += dyPx / d;
+        NS.textLayers.clampBox(b);
+        b.legacy = b.legacy || {};
+        b.legacy.anchor = { mode: 'percent', x: b.rect.x + b.rect.w / 2, y: b.rect.y + b.rect.h / 2 };
+      }
+      syncLayerMirror(l);
+      state.textAtlas = null;
+      syncTextPass();
+      sync();
+      NS.ui.updateTextPanel();
+    }, { merge: true });
+  }
+
+  function deleteSelectedBoxes() {
+    const l = findTextLayer(state.textSelection);
+    const ids = (state.selectedBoxIds || []).slice();
+    if (!l || !ids.length) return;
+    return withHistory('删除文本框', () => {
+      for (const id of ids) removeTextBox(l.id, id);
+      state.selectedBoxIds = [];
+      NS.ui.updateTextPanel();
+    });
+  }
+
+  /* 手势开始：历史 begin + 单框 GPU 预览（沿用 P0-5 的预览通道） */
+  function beginBoxGesture(layerId, boxId) {
+    const l = findTextLayer(layerId || state.textSelection);
+    if (!l) return null;
+    const b = (l.boxes || []).find(x => x.id === boxId);
+    if (!b) return null;
+    let ids = (state.selectedBoxIds || []).filter(id => l.boxes.some(x => x.id === id));
+    if (!ids.includes(b.id)) ids = [b.id];
+    const beforeBoxes = {};
+    for (const id of ids) {
+      const x = l.boxes.find(o => o.id === id);
+      if (x) beforeBoxes[id] = JSON.parse(JSON.stringify(x));
+    }
+    boxGesture = {
+      layerId: l.id, boxId: b.id, ids, beforeBoxes,
+      before: JSON.parse(JSON.stringify(b)), changed: false,
+    };
+    flushDragHistory();
+    if (history) history.begin('变换文本框');
+    const bm = state.boxBaked[boxKey(l.id, b.id)];
+    if (ids.length === 1 && bm && NS.renderer.setPreviewBox) {
+      if (NS.renderer.setPreviewBox(b, bm)) {
+        previewBoxId = b.id;
+        rebuildAtlas(b.id);
+      }
+    } else {
+      state.textAtlas = null;
+      syncTextPass();
+    }
+    return b;
+  }
+
+  /* 手势中：只改模型 + 预览/合成，不写历史、不重烘（松手再落盘） */
+  function updateBoxGesture(patch) {
+    if (!boxGesture) return null;
+    const l = findTextLayer(boxGesture.layerId);
+    if (!l) return null;
+    const b = (l.boxes || []).find(x => x.id === boxGesture.boxId);
+    if (!b) return null;
+    if (patch.delta) {
+      const dx = patch.delta.dx || 0, dy = patch.delta.dy || 0;
+      for (const id of boxGesture.ids) {
+        const cur = l.boxes.find(o => o.id === id);
+        const base = boxGesture.beforeBoxes[id];
+        if (!cur || !base) continue;
+        cur.rect.x = base.rect.x + dx;
+        cur.rect.y = base.rect.y + dy;
+        NS.textLayers.clampBox(cur);
+        cur.legacy = cur.legacy || {};
+        cur.legacy.anchor = { mode: 'percent', x: cur.rect.x + cur.rect.w / 2, y: cur.rect.y + cur.rect.h / 2 };
+      }
+    } else {
+      if (patch.rect) b.rect = Object.assign({}, b.rect, patch.rect);
+      if (patch.rotation != null) b.rotation = patch.rotation;
+      if (patch.fontSize != null) b.fontSize = patch.fontSize;
+      NS.textLayers.clampBox(b);
+    }
+    syncLayerMirror(l);
+    if (previewBoxId === b.id) {
+      NS.renderer.updatePreviewBox(b);
+    } else {
+      state.textAtlas = null;
+      syncTextPass();
+    }
+    sync();
+    boxGesture.changed = true;
+    return b;
+  }
+
+  function endBoxGesture(cancel) {
+    const g = boxGesture;
+    boxGesture = null;
+    if (!g) return;
+    if (previewBoxId) {
+      previewBoxId = null;
+      NS.renderer.clearPreview();
+    }
+    if (cancel) {
+      if (history) { history.cancel(); return; }
+      const l = findTextLayer(g.layerId);
+      if (l) {
+        const i = (l.boxes || []).findIndex(x => x.id === g.boxId);
+        if (i >= 0) l.boxes[i] = g.before;
+        syncLayerMirror(l);
+        refreshBox(l, l.boxes[i], true);
+        rebuildAtlas();
+        sync();
+        NS.ui.updateTextPanel();
+      }
+      return;
+    }
+    if (history) history.commit();
+    const l = findTextLayer(g.layerId);
+    if (l) {
+      const b = (l.boxes || []).find(x => x.id === g.boxId);
+      if (b) refreshBox(l, b, false);   // 尺寸/字号变化需要重烘；纯移动命中缓存
+    }
+    rebuildAtlas();
+    sync();
+    NS.ui.updateTextPanel();
+    if (NS.selectionOverlay) NS.selectionOverlay.render();
+  }
+
+  /* 画布空白处 pointerdown（覆盖层未命中时由 renderer 转来） */
+  function onOverlayPointerDown(e) {
+    if (state.layerMode !== 'text') return false;
+    if (e.button !== 0) return false;
+    if (NS.selectionOverlay && NS.selectionOverlay.startMarquee) {
+      NS.selectionOverlay.startMarquee(e);
+      return true;
+    }
+    if ((state.selectedBoxIds || []).length) clearBoxSelection();
+    return true;   // 文本层内空白不启动整层拖拽
   }
 
   /* 徽章 UV → 指定图层内容 UV（与片元 layerUv 同式：平移 → 缩放 → 反向旋转） */
@@ -1714,6 +1932,13 @@
     },
     onSetTextParam(id, key, val) { return withHistory('改' + key, () => setTextParam(id, key, val), { merge: true }); },
     onCommitTextContent(id, text) { return withHistory('改文字', () => commitTextContent(id, text)); },
+    onSelectBox(layerId, boxId, additive, keep) { return selectBox(boxId, !!additive, !!keep); },
+    onSelectBoxes(ids, additive) { return selectBoxes(ids, !!additive); },
+    onBoxGestureStart(layerId, boxId) { return beginBoxGesture(layerId, boxId); },
+    onBoxGestureUpdate(patch) { return updateBoxGesture(patch); },
+    onBoxGestureEnd(cancel) { endBoxGesture(!!cancel); },
+    onNudgeSelected(dx, dy) { return nudgeSelectedBoxes(dx, dy); },
+    onDeleteSelected() { return deleteSelectedBoxes(); },
     onTextStats() { return textStats(); },
 
     /* ---- 快照 ---- */
@@ -1859,6 +2084,7 @@
     NS.renderer.onLayerZoom = zoomLayersAt;
     NS.renderer.onLayerDrag = dragLayers;
     NS.renderer.onLayerDragEnd = endTextDrag;
+    NS.renderer.onOverlayPointerDown = onOverlayPointerDown;
     NS.renderer.extentProvider = layerExtent;
     initShortcuts();
     NS.ui.resetAll();
