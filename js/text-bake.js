@@ -474,7 +474,9 @@
 
     let alphaCount = 0;
     for (let i = 0; i < out.length; i += 4) if (out[i] > 0) alphaCount++;
-    const sig = (layers || []).map(l => `${l.id}:${l.visible !== false}:${l.opacity == null ? 1 : l.opacity}:${l.z || 0}:` +
+    const sig = (opts.excludeBoxId ? 'x:' + opts.excludeBoxId + '|' : '') +
+      (opts.onlyLayerId ? 'o:' + opts.onlyLayerId + '|' : '') +
+      (layers || []).map(l => `${l.id}:${l.visible !== false}:${l.opacity == null ? 1 : l.opacity}:${l.z || 0}:` +
       (l.boxes || []).map(b => `${b.id}:${b.z || 0}:${b.visible !== false}:${b.material || 0}:${b.heightOffset == null ? 0.2 : b.heightOffset}:${b.rotation || 0}:${b.rect && b.rect.x},${b.rect && b.rect.y},${b.rect && b.rect.w},${b.rect && b.rect.h}:${bmVer(boxBaked, l.id, b.id)}`).join(',')).join('|');
     return { pixels: out, res, count: touched.size, alphaCount, sig };
   }

@@ -21,6 +21,9 @@
   let baseFilter = null;   // 底板层
   let textSprite = null;   // 文本层（uPass = 2）
   let textFilter = null;   // 文本层 Pass
+  let previewSprite = null; // 单框拖拽预览（uPass = 3）
+  let previewFilter = null;
+  let previewTexture = null;
   let textPassError = null; // 文本 Pass 初始化失败原因（null = 正常）
   let contextLost = false;  // WebGL 上下文是否已丢失（丢失时编译日志为空、画布无图元）
   let textTexture = null;  // 文本层合成图（单张 RGBA，uTextTex）
@@ -43,6 +46,7 @@
   let onViewChange = null;
   let onPick = null;          /* 画布点击回调（干净点击时触发，含 shiftKey） */
   let onHover = null;         /* 画布悬浮回调（非拖拽时触发，clientX/clientY） */
+  let onLayerDragEnd = null;  /* 拖拽结束回调（文本框预览合回 atlas） */
   let onLayerZoom = null;     /* 滚轮缩放当前图层（f, clientX, clientY） */
   let onLayerDrag = null;     /* 拖拽移动当前图层（dx, dy CSS 像素） */
   let extentProvider = null;  /* 返回徽章 UV 的取景包围盒 [x0,y0,x1,y1] */
@@ -61,6 +65,7 @@
   const uniforms = NS.shader.createUniforms();
   const baseUniforms = NS.shader.createUniforms();
   const textUniforms = NS.shader.createUniforms();
+  const previewUniforms = NS.shader.createUniforms();
 
   function init(wrap) {
     wrapEl = wrap;
@@ -86,7 +91,8 @@
     uniforms.uPass = 1;      /* 图案层 Pass */
     baseUniforms.uPass = 0;  /* 底板层 Pass */
     textUniforms.uPass = 2;  /* 文本层 Pass（按 z 合成最多 6 层） */
-    [uniforms, baseUniforms, textUniforms].forEach(u => {
+    previewUniforms.uPass = 3; /* 单框拖拽预览 Pass */
+    [uniforms, baseUniforms, textUniforms, previewUniforms].forEach(u => {
       u.uSdfTex = PIXI.Texture.WHITE;
       u.uBaseSdfTex = PIXI.Texture.WHITE;
       u.uBaseInnerTex = PIXI.Texture.WHITE;
@@ -115,6 +121,13 @@
       console.error('[徽章工作台] 文本层 Pass 初始化失败：', err);
       if (NS.ui && NS.ui.appendLog) NS.ui.appendLog('文本层 Pass 初始化失败（图案/底板不受影响）：' + err.message);
     }
+    try {
+      previewFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, previewUniforms);
+      previewFilter.resolution = 0;
+    } catch (err) {
+      previewFilter = null;
+      console.warn('[徽章工作台] 单框预览 Pass 初始化失败（退回 CPU 合成）：', err);
+    }
 
     baseSprite = new PIXI.Sprite(PIXI.Texture.WHITE);
     baseSprite.position.set(0, 0);
@@ -135,6 +148,13 @@
       textSprite.filters = [textFilter];
       textSprite.visible = false;
       layerRoot.addChild(textSprite);
+      if (previewFilter) {
+        previewSprite = new PIXI.Sprite(PIXI.Texture.WHITE);
+        previewSprite.position.set(0, 0);
+        previewSprite.filters = [previewFilter];
+        previewSprite.visible = false;
+        layerRoot.addChild(previewSprite);
+      }
     }
     app.stage.addChild(layerRoot);
 
@@ -200,6 +220,7 @@
     const endDrag = () => {
       drag = null;
       view.style.cursor = idleCursor();
+      if (onLayerDragEnd) onLayerDragEnd();
     };
     view.addEventListener('pointerup', e => {
       const p = press;
@@ -234,13 +255,14 @@
     if (baseSprite) { baseSprite.width = w; baseSprite.height = h; }
     if (patternSprite) { patternSprite.width = w; patternSprite.height = h; }
     if (textSprite) { textSprite.width = w; textSprite.height = h; }
+    if (previewSprite) { previewSprite.width = w; previewSprite.height = h; }
   }
 
   function tick() {
     if (!app || !filter) return;
     const view = computeView();
     const t = (performance.now() - t0) / 1000;
-    [uniforms, baseUniforms, textUniforms].forEach(u => {
+    [uniforms, baseUniforms, textUniforms, previewUniforms].forEach(u => {
       u.uTime = t;
       u.uAaPx = aaPx;
       u.uViewScale = view.scale;
@@ -335,6 +357,53 @@
     });
     if (textFilter) textFilter.uniforms.uTextTex = textTexture;
     applyVisibility();
+  }
+
+  /* ================= 单框拖拽预览（uPass = 3） ================= */
+
+  function previewInv(box) {
+    const r = box.rect || { x: 0, y: 0, w: 0.2, h: 0.12 };
+    const w = Math.max(r.w, 1e-6), h = Math.max(r.h, 1e-6);
+    const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+    const rad = (box.rotation || 0) * Math.PI / 180;
+    const c = Math.cos(rad), s = Math.sin(rad);
+    return [
+      c / w, -s / h, 0,
+      s / w, c / h, 0,
+      0.5 - c * cx / w - s * cy / w,
+      0.5 + s * cx / h - c * cy / h,
+      1,
+    ];
+  }
+
+  function setPreviewBox(box, bm) {
+    if (!previewFilter || !previewSprite || !bm || !bm.pixels) return false;
+    if (previewTexture && previewTexture !== PIXI.Texture.WHITE) previewTexture.destroy(true);
+    previewTexture = PIXI.Texture.fromBuffer(bm.pixels, bm.w, bm.h, {
+      scaleMode: PIXI.SCALE_MODES.LINEAR,
+      mipmap: PIXI.MIPMAP_MODES.OFF,
+      alphaMode: PIXI.ALPHA_MODES.NPM,
+    });
+    previewUniforms.uTextTex = previewTexture;
+    previewUniforms.uTextOn = 1;
+    previewUniforms.uBoxMat = box.material || 0;
+    previewUniforms.uBoxHeight = box.heightOffset == null ? 0.2 : box.heightOffset;
+    previewUniforms.uBoxPx = Math.max(bm.w, bm.h);
+    previewUniforms.uBoxInv = previewInv(box);
+    previewSprite.visible = true;
+    return true;
+  }
+
+  function updatePreviewBox(box) {
+    if (!previewFilter || !previewSprite) return;
+    previewUniforms.uBoxInv = previewInv(box);
+  }
+
+  function clearPreview() {
+    if (previewSprite) previewSprite.visible = false;
+    if (previewFilter) previewUniforms.uTextOn = 0;
+    if (previewTexture && previewTexture !== PIXI.Texture.WHITE) previewTexture.destroy(true);
+    previewTexture = null;
   }
 
   /* 图层显隐（预览用；导出由 main 决定是否跟随） */
@@ -629,6 +698,8 @@
     init, setSdf, setBaseSdf, setBaseInner, setPaint, setRegionTextures, clearSdf, fit, zoomBy, updateAa, viewCenter,
     setTextTexture, setTextVisible,    readStats, diagnose, captureThumbnail, screenToSdfUv, setFillMode,
     setLayerVisibility, extentOf,
+    setPreviewBox, updatePreviewBox, clearPreview,
+    get previewUniforms() { return previewFilter ? previewFilter.uniforms : previewUniforms; },
     get aaPx() { return aaPx; },
     get sdfVisible() { return !!((patternSprite && patternSprite.visible) || (baseSprite && baseSprite.visible)); },
     get uniforms() { return filter ? filter.uniforms : uniforms; },
@@ -643,6 +714,7 @@
     set onViewChange(fn) { onViewChange = fn; },
     set onPick(fn) { onPick = fn; },
     set onHover(fn) { onHover = fn; },
+    set onLayerDragEnd(fn) { onLayerDragEnd = fn; },
     set onLayerZoom(fn) { onLayerZoom = fn; },
     set onLayerDrag(fn) { onLayerDrag = fn; },
     set extentProvider(fn) { extentProvider = fn; },

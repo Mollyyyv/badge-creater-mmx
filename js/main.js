@@ -279,6 +279,11 @@
     NS.shader.syncUniforms(tu, state, state.sdf || NS.baseSdf.blankShape(64), { base: state.baseSdf });
     NS.shader.syncTextLayers(tu, state.textLayers);
     if (NS.renderer.setTextVisible) NS.renderer.setTextVisible(state.textVisible !== false);
+    /* 单框预览 Pass：相机/底板裁切/材质光照与主 Pass 同源（uBoxInv 由拖拽更新） */
+    if (NS.renderer.previewUniforms) {
+      NS.shader.syncUniforms(NS.renderer.previewUniforms, state,
+        state.sdf || NS.baseSdf.blankShape(64), { base: state.baseSdf });
+    }
 
     /* 图层显隐 + 图层调试视图：只底色/只边框时隐藏图案，只图案时隐藏底板并取消裁切 */
     const dbg = state.baseDebug || 0;
@@ -369,7 +374,7 @@
   }
 
   /* 合成一张 RGBA（R/G/B/A）→ 单张纹理。签名未变复用旧纹理，零上传。 */
-  function rebuildAtlas() {
+  function rebuildAtlas(excludeBoxId) {
     const active = state.layerMode === 'text' ? state.textSelection
       : (state.layerMode === 'group' ? null : state.layerMode);
     const out = NS.textBake.compositeAtlas(state.textLayers, state.boxBaked, TEXT_ATLAS_RES, {
@@ -377,6 +382,7 @@
       ghost: state.layerMode === 'text',
       editScope: state.layerMode === 'group' ? 'global' : 'layer',
       activeLayerId: active,
+      excludeBoxId: excludeBoxId || null,
     });
     const prev = state.textAtlas;
     if (prev && prev.sig === out.sig) {
@@ -614,7 +620,18 @@
     if (!l) return false;
     const b = firstBox(l);
     if (!b) return false;
+    const key = boxKey(l.id, b.id);
     if (history && !dragHistoryTx) { history.begin('移动文本框'); dragHistoryTx = { timer: null }; }
+
+    /* 首次移动：剔除该框 + 起 GPU 预览；失败则走 CPU 重合成 */
+    if (NS.renderer.setPreviewBox && previewBoxId !== b.id) {
+      const bm = state.boxBaked[key];
+      if (bm && NS.renderer.setPreviewBox(b, bm)) {
+        previewBoxId = b.id;
+        rebuildAtlas(b.id);
+      }
+    }
+
     const d = NS.renderer.pixelSize || 1;
     b.rect.x += dx / d;
     b.rect.y += dy / d;
@@ -622,12 +639,29 @@
     b.legacy = b.legacy || {};
     b.legacy.anchor = { mode: 'percent', x: b.rect.x + b.rect.w / 2, y: b.rect.y + b.rect.h / 2 };
     syncLayerMirror(l);
-    state.textAtlas = null;
-    syncTextPass();
+
+    if (previewBoxId === b.id) {
+      NS.renderer.updatePreviewBox(b);
+    } else {
+      state.textAtlas = null;
+      syncTextPass();
+    }
     sync();
     NS.ui.updateTextPanel();
     dragHistoryCommitLater();
     return true;
+  }
+
+  /* 拖拽结束：合回 atlas、清预览、落历史 */
+  function endTextDrag() {
+    if (previewBoxId) {
+      previewBoxId = null;
+      NS.renderer.clearPreview();
+      rebuildAtlas();
+      sync();
+      NS.ui.updateTextPanel();
+    }
+    flushDragHistory();
   }
 
   /* 文本层整体缩放（滚轮 / Z 键）：缩放首框字号（px@2048） */
@@ -723,6 +757,7 @@
 
   /* 拖拽事务：首次移动 begin，停止 500ms 后 commit（一次拖拽 = 一步） */
   let dragHistoryTx = null;
+  let previewBoxId = null;
   function dragHistoryCommitLater() {
     if (!dragHistoryTx) return;
     if (dragHistoryTx.timer) clearTimeout(dragHistoryTx.timer);
@@ -1732,6 +1767,7 @@
     // 图层交互：滚轮缩放当前图层 / 左键拖拽移动当前图层 / 相机适配取景
     NS.renderer.onLayerZoom = zoomLayersAt;
     NS.renderer.onLayerDrag = dragLayers;
+    NS.renderer.onLayerDragEnd = endTextDrag;
     NS.renderer.extentProvider = layerExtent;
     initShortcuts();
     NS.ui.resetAll();

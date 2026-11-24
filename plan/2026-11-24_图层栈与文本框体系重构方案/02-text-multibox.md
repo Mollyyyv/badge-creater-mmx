@@ -230,7 +230,7 @@ atlasSig = layers.map(l => `${l.id}:${l.visible}:${l.opacity}:${l.z}:${l.boxes.m
 
 | 件 | 规格 | 生命周期 |
 | --- | --- | --- |
-| `previewUniforms` | `createUniforms()` + `uPass=3`；新增 `uBoxInv`(mat3)、`uBoxMat`(float)、`uBoxHeight`(float) | init 一次 |
+| `previewUniforms` | `createUniforms()` + `uPass=3`；新增 `uBoxInv`(mat3)、`uBoxMat`(float)、`uBoxHeight`(float)、`uBoxPx`(float) | init 一次 |
 | `previewFilter` | 同一份片元源码；`try/catch` 失败则禁用预览（CPU 兜底） | init 一次，永不重建 |
 | `previewSprite` | 全画布 `Texture.WHITE`，`position(0,0)`，`width/height=canvas CSS 尺寸`；加在 `textSprite` 之后 | init 一次 |
 | 框位图纹理 | 拖拽开始时按需上传该框 baked 位图（≤512²），拖拽结束不销毁（缓存） | 每框 1 张，LRU |
@@ -238,7 +238,7 @@ atlasSig = layers.map(l => `${l.id}:${l.visible}:${l.opacity}:${l.z}:${l.boxes.m
 **必须同步的状态**：
 
 - `renderer.tick()` 的 uniform 列表加上 `previewUniforms`（`uTime/uAaPx/uViewScale/uViewOffset`），否则 `badgeUv` 与主 Pass 不一致。
-- `main.sync()` 里对 `previewUniforms` 调用 `NS.shader.syncUniforms(...)` + `syncTextLayers(...)`（底板裁切、`uBaseClip/uClipMode/uBaseUv*` 等全部要同源），再覆盖 `uBoxInv/uBoxMat/uBoxHeight/uTextOn/uTextTex`。
+- `main.sync()` 里对 `previewUniforms` 调用 `NS.shader.syncUniforms(...)`（底板裁切、`uBaseClip/uClipMode/uBaseUv*` 等全部要同源），再覆盖 `uBoxInv/uBoxMat/uBoxHeight/uBoxPx/uTextOn/uTextTex`。
 - `uBoxInv` 以 `Float32Array(9)` 或 Pixi 支持的 `mat3` 形式上传；每次 `pointermove` 只改这 9 个数。
 
 **GLSL 分支**（必须加在 `index.html:466` 文本 Pass 之前；否则 `uPass>1.5` 会先返回。复用 `matRegion/shade`）：
@@ -251,7 +251,7 @@ if (uPass > 2.5) {
   float a = texture2D(uTextTex, luv).a;
   if (a <= 0.004) { gl_FragColor = vec4(0.0); return; }
   // 底板裁切：复用 uBaseClip/uClipMode 分支（与文本 Pass 相同）
-  float e = max(uEps, 1.5) / max(uSdfSize, 1.0);
+  float e = 1.5 / max(uBoxPx, 1.0);   // 框位图长边像素，保证梯度步长与预览分辨率匹配
   float aL = texture2D(uTextTex, luv - vec2(e,0.0)).a;
   float aR = texture2D(uTextTex, luv + vec2(e,0.0)).a;
   float aD = texture2D(uTextTex, luv - vec2(0.0,e)).a;
@@ -294,7 +294,7 @@ uBoxInv = [ct/w, -st/h, 0,
 - **z 序瞬态**：预览 Sprite 在整个文本 Pass 之上，拖拽期间活动框会盖住同层/其它层更高 z 的框。持续时间 ≤ 一次拖拽；松手立即合回。若不可接受，改为 3 段 atlas（下/活动/上），成本 +1 人日（N5）。
 - **Filter 失败**：`previewFilter` 初始化失败 → `previewEnabled=false`，退回「每帧 CPU 重合成（512）+ 纹理 update」，帧率目标降到 ≥30fps。
 - **纹理单元**：预览与主 Pass 是两次独立 draw，各自最多 10 个 sampler；**不新增第 11 个**。评审稿「单框预览 +1 = 6」的计数口径有误，以 `renderer.diagnose().caps.textureUnits` 实测为准。
-- **uniform 预算**：新增 `mat3`（3 个 vec4）+ 2 个 float；若 `diagnose().caps.fragVecs` 余量 <4，把 `uBoxMat/uBoxHeight` 打包成 `vec2`，或把槽/高度写进框位图的 G/B 通道（省 2 个 float）。
+- **uniform 预算**：新增 `mat3`（3 个 vec4）+ 3 个 float；若 `diagnose().caps.fragVecs` 余量 <4，把 `uBoxMat/uBoxHeight/uBoxPx` 打包成 `vec3`，或把槽/高度写进框位图的 G/B 通道（省 2 个 float）。
 
 ## 7. 导出（修 N6）
 
@@ -349,7 +349,7 @@ uBoxInv = [ct/w, -st/h, 0,
 | `js/renderer.js:60-140` | 新增 `previewUniforms/previewFilter/previewSprite`；`setPreviewBox(box, bitmap)`；`clearPreview()` | 中 |
 | `js/renderer.js:321-338` | `setTextTexture` 支持 `sig` 未变复用；新增 `setTextTextureFromCanvas`（CPU 兜底） | 低 |
 | `js/exporter.js:259-305` | 逐框重烘 + 新合成；删除 `min(1024,res)` | 中 |
-| `index.html:165-174` | 新增 `uBoxInv/uBoxMat/uBoxHeight` 声明；在 `:466` 文本分支**之前**加 `uPass=3` 分支（或把文本条件改为 `uPass>1.5 && uPass<2.5`） | 中：顺序错会让预览被文本分支吞掉 |
+| `index.html:165-174` | 新增 `uBoxInv/uBoxMat/uBoxHeight/uBoxPx` 声明；在 `:466` 文本分支**之前**加 `uPass=3` 分支（或把文本条件改为 `uPass>1.5 && uPass<2.5`） | 中：顺序错会让预览被文本分支吞掉 |
 | `js/shader.js:271-278` | `syncTextLayers` 不再要求逐层 baked，只按 `visible` 返回层列表并写 `uTextOn`（保持函数名/签名兼容） | 低 |
 | 测试 | 新增 `test-text-bake-v3.cjs`；回归 `test-text-bake.cjs` / `test-text-cache.cjs` | — |
 

@@ -101,6 +101,9 @@ void main(void) {
       /* 文本图层（uPass = 2）：所有可见层在 CPU 侧合成成**一张** RGBA 图（1 个 sampler），
        * 纹理由 renderer / exporter 注入；uTextOn = 合成图是否就绪 */
       uTextOn: 0,
+      /* 单框 GPU 预览（uPass = 3）：badge UV → 框局部 UV 的逆仿射 + 框材质/高度/位图边长 */
+      uBoxInv: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+      uBoxMat: 0, uBoxHeight: 0.2, uBoxPx: 256,
     };
   }
 

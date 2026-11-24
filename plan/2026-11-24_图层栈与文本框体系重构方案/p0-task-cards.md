@@ -138,9 +138,9 @@
 - 改：`index.html:165-174`（uniform 声明）、`:466` 文本分支**之前**（`uPass=3` 分支；或改文本条件为 `uPass>1.5 && uPass<2.5`）、`js/renderer.js:60-140`、`js/main.js`
 
 **步骤**
-1. GLSL：声明 `uniform mat3 uBoxInv; uniform float uBoxMat; uniform float uBoxHeight;`；在文本 Pass 分支**之前**加 02 §6.2 的分支（或把文本条件改为 `uPass>1.5 && uPass<2.5`）。
+1. GLSL：声明 `uniform mat3 uBoxInv; uniform float uBoxMat; uniform float uBoxHeight; uniform float uBoxPx;`；在文本 Pass 分支**之前**加 02 §6.2 的分支（或把文本条件改为 `uPass>1.5 && uPass<2.5`）。
 2. `renderer`：`previewUniforms=createUniforms(); previewUniforms.uPass=3`；`previewFilter=new PIXI.Filter(VERTEX_SRC, frag, previewUniforms)`（try/catch）；`previewSprite` 全画布，加在 `textSprite` 后。
-3. `setPreviewBox(box, bitmapTexture)`：计算 `uBoxInv`（02 §6.2）、`uBoxMat/uBoxHeight/uSdfSize`、`uTextOn=1`、`uTextTex=bitmap`；`previewSprite.visible=true`。
+3. `setPreviewBox(box, bitmapTexture)`：计算 `uBoxInv`（02 §6.2）、`uBoxMat/uBoxHeight/uBoxPx`、`uTextOn=1`、`uTextTex=bitmap`；`previewSprite.visible=true`。
    同时把 `previewUniforms` 加入 `renderer.tick()` 的相机同步数组，并在 `main.sync()` 里对它调用 `syncUniforms + syncTextLayers`（底板裁切/相机与主 Pass 同源）。
 4. `clearPreview()`：隐藏 + 复位 `uTextOn`。
 5. `main` 拖拽：pointerdown 时 `rebuildAtlas({excludeBoxId})` + `setPreviewBox`；pointermove 只更新 `uBoxInv`；pointerup `rebuildAtlas()` + `clearPreview()`。
