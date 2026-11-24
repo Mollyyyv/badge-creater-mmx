@@ -41,7 +41,7 @@
 // 新框
 { id:'b1', name:'', z:0, visible:true, locked:false,
   rect:{ x:0.4, y:0.44, w:0.2, h:0.12 }, rotation:0, scale:1,
-  content:'双击编辑', font:'sans-serif', weight:'bold',
+  content:'', font:'sans-serif', weight:'bold',
   fontSize:64, letterSpacing:0, lineHeight:1.2,
   align:'center', valign:'middle',
   autoShrink:{ on:true, minFontSize:20 }, overflow:'wrap',

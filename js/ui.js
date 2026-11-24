@@ -396,7 +396,7 @@
       'sel-text-dist', 'sel-text-orient', 'text-autoflip', 'sel-text-overflow', 'sel-text-material',
       'sel-text-font', 'sel-text-weight', 'sel-text-filltype', 'text-fill-color', 'text-fill-val',
       'text-grad-to', 'text-grad-val', 'text-stroke-w', 'text-stroke-color', 'text-autoshrink',
-      'btn-text-del', 'btn-text-up', 'btn-text-down'];
+      'btn-text-del', 'btn-text-up', 'btn-text-down', 'btn-text-add-box'];
     ids.forEach(id => { const e = $(id); if (e) e.disabled = disabled; });
     Object.values(textSliders).forEach(s => { s.slider.disabled = disabled; s.num.disabled = disabled; });
     Object.values(textAnchorSliders).forEach(s => { s.slider.disabled = disabled; s.num.disabled = disabled; });
@@ -464,7 +464,8 @@
     if (textSliders.arcRadius) textSliders.arcRadius.row.style.display = isArc ? '' : 'none';
     if (textSliders.lineHeight) textSliders.lineHeight.row.style.display = isArc ? 'none' : '';
 
-    const baked = state.textBaked && state.textBaked[l.id];
+    const b0 = l.boxes && l.boxes[0];
+    const baked = b0 && state.boxBaked && state.boxBaked[l.id + ':' + b0.id];
     const stats = handlers.onTextStats ? handlers.onTextStats() : null;
     const overflow = baked && baked.overflowed ? ' · ⚠ 文本溢出' : '';
     const counts = stats && stats.bake[l.id] != null ? ` · 重烘 ${stats.bake[l.id]} 次` : '';
@@ -478,7 +479,7 @@
     $('text-status').textContent = last
       + `${l.name || l.id} · ${l.layoutMode === 'arc' ? '弧排' : l.layoutMode === 'straight' ? '直排' : '贝塞尔'}`
       + ` · 字号 ${fsPx}px@2048`
-      + overflow + atlasInfo + counts + (layers.length >= 6 ? ' · 已达 6 层上限' : '');
+      + overflow + atlasInfo + counts + (layers.length >= 8 ? ' · 已达 8 层上限' : '');
   }
 
   /* 内容提交结果的常驻提示（main 提交后调用；toast 之外的持久反馈） */
@@ -501,6 +502,9 @@
     }
     $('sel-text-layer').addEventListener('change', e => handlers.onSelectTextLayer(e.target.value || null));
     $('btn-text-new').addEventListener('click', () => handlers.onAddTextLayer(null));
+    $('btn-text-add-box').addEventListener('click', () => {
+      if (state.textSelection) handlers.onAddTextBox(state.textSelection);
+    });
     $('btn-text-del').addEventListener('click', () => { if (state.textSelection) handlers.onRemoveTextLayer(state.textSelection); });
     $('btn-text-up').addEventListener('click', () => { if (state.textSelection) handlers.onMoveTextLayer(state.textSelection, +1); });
     $('btn-text-down').addEventListener('click', () => { if (state.textSelection) handlers.onMoveTextLayer(state.textSelection, -1); });

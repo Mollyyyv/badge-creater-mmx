@@ -121,7 +121,7 @@ editScope     = layerMode === 'group' ? 'global' : 'layer';
 
 ### 4.1 卡片信息优先级
 
-> 幽灵化实现：底板/图案 sprite 设 `alpha=0.35`；文本层在 `compositeAtlas` 里对非活动层 `sa*=0.35`（仍是同一张 atlas，不新建 sprite）。导出恒 `ghost=false`。
+> 幽灵化实现：底板/图案 sprite 设 `alpha=0.35`；文本层仅在**进入文本层**时对非活动文本层 `sa*=0.35`（仍是同一张 atlas，不新建 sprite）；图案/底板模式保持文本全亮，避免默认变暗。导出恒 `ghost=false`。
 
 | 区域 | 内容 | 规则 |
 | --- | --- | --- |

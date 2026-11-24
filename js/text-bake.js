@@ -261,8 +261,232 @@
     return { pixels: out, res, count, alphaCount, sig: atlasSig(list, ver) };
   }
 
+  /* ==================== v3：框级烘焙 / 合成 ==================== */
+
+  /**
+   * 框位图像素尺寸：宽高比 = rect 宽高比，长边不超过 maxSize。
+   * @param box      TextBoxV3
+   * @param maxSize  预览 512 / 导出 2048
+   * @param density  每 UV 的像素数（预览 1024 / 导出 2048）
+   */
+  function boxSize(box, maxSize, density) {
+    const rect = (box && box.rect) || { w: 0.2, h: 0.12 };
+    const w = Math.max(1e-6, Number(rect.w) || 0.2);
+    const h = Math.max(1e-6, Number(rect.h) || 0.12);
+    const maxSide = Math.max(w, h);
+    const R = Math.max(2, Math.min(density || 1024, (maxSize || 512) / maxSide));
+    return { w: Math.max(2, Math.ceil(w * R)), h: Math.max(2, Math.ceil(h * R)), R };
+  }
+
+  /* 框内排版：直排多行走 layoutInRect；弧排/贝塞尔在框局部空间走 layoutOnPath */
+  function layoutBox(box, ctx, bw, bh) {
+    const rect = box.rect || { w: 0.2, h: 0.12 };
+    const pxFont = box.fontSize || 64;
+    const fontStr = `${box.weight || 'normal'} ${pxFont}px ${box.font || 'sans-serif'}`;
+    const measurePx = (ch) => {
+      ctx.font = fontStr;
+      return ctx.measureText(ch).width;
+    };
+    const kind = (box.layout && box.layout.kind) || 'straight';
+    if (kind === 'arc' || kind === 'bezier') {
+      const uv = box.fontSize / (BASE * Math.max(rect.w, 1e-9));
+      const uvSpacing = (box.letterSpacing || 0) / (BASE * Math.max(rect.w, 1e-9));
+      const center = [0.5, 0.5];
+      let pathPts;
+      if (kind === 'arc') {
+        const leg = box.legacy || {};
+        const r = 0.5 * 0.92;
+        pathPts = NS.textLayout.arcPath(r, leg.startAngle == null ? -60 : leg.startAngle,
+          leg.endAngle == null ? 60 : leg.endAngle, 256, center);
+      } else {
+        const pts = (box.legacy && box.legacy.path && box.legacy.path.points) || [[0.2, 0.7], [0.35, 0.3], [0.65, 0.8], [0.8, 0.4]];
+        pathPts = NS.textLayout.bezierPath(pts, 256);
+      }
+      const lay = NS.textLayout.layoutOnPath(pathPts, box.content, {
+        font: box.font, weight: box.weight, fontSize: uv, letterSpacing: uvSpacing,
+        distribution: (box.legacy && box.legacy.distribution) || 'evenArc',
+        orientation: (box.legacy && box.legacy.orientation) || 'faceCenter',
+        autoFlip: !(box.legacy && box.legacy.autoFlip === false),
+        overflow: box.overflow, lineHeight: box.lineHeight,
+        autoShrink: {
+          on: !!(box.autoShrink && box.autoShrink.on),
+          minFontSize: (box.autoShrink && box.autoShrink.minFontSize || 20) / (BASE * Math.max(rect.w, 1e-9)),
+        },
+        measure: (ch) => measurePx(ch) / (BASE * Math.max(rect.w, 1e-9)),
+      });
+      return { glyphs: lay.glyphs, shrunkFontSize: lay.shrunkFontSize, overflowed: lay.overflowed, lines: 1 };
+    }
+    const lay = NS.textLayout.layoutInRect(box, measurePx);
+    let glyphs = lay.glyphs;
+    if (NS.textWarp && NS.textWarp.warpGlyphs) {
+      try { glyphs = NS.textWarp.warpGlyphs(glyphs, box); } catch (e) { /* 形变失败回退直排 */ }
+    }
+    // 统一成 UV（与旧 bake 的 shrunkFontSize 同单位），UI 乘 2048 显示 px@2048
+    return { glyphs, shrunkFontSize: lay.shrunkFontSize / BASE, overflowed: lay.overflowed, lines: lay.lines };
+  }
+
+  /**
+   * 烘焙单个文本框：画到 bw×bh 透明位图，输出 R=A=遮罩，G/B=0。
+   * @returns { pixels, w, h, coverage, alphaMax, glyphs, shrunkFontSize, overflowed }
+   */
+  function bakeBox(box, maxSize, density) {
+    const size = boxSize(box, maxSize || 512, density || 1024);
+    const bw = size.w, bh = size.h, R = size.R;
+    const c = document.createElement('canvas');
+    c.width = bw; c.height = bh;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.clearRect(0, 0, bw, bh);
+
+    const lay = layoutBox(box, ctx, bw, bh);
+    const scale = px => (px || 0) * R / BASE;
+    const sh = box.shadow;
+    if (sh && sh.blur > 0) {
+      ctx.shadowBlur = scale(sh.blur);
+      ctx.shadowColor = sh.color || '#000000';
+      ctx.shadowOffsetX = scale(sh.dx);
+      ctx.shadowOffsetY = scale(sh.dy);
+    }
+
+    for (const g of lay.glyphs) {
+      const fontPx = g.fontSize * bw;   // layoutInRect 的 fontSize 已按框宽归一
+      if (!(fontPx > 0.01)) continue;
+      ctx.save();
+      ctx.translate(g.x * bw, g.y * bh);
+      if (g.angle) ctx.rotate(g.angle);
+      if (g.scaleY != null && g.scaleY !== 1) ctx.scale(1, g.scaleY);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `${box.weight || 'normal'} ${fontPx}px ${box.font || 'sans-serif'}`;
+      if (box.stroke && box.stroke.width > 0) {
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = scale(box.stroke.width);
+        ctx.strokeStyle = box.stroke.color || '#000000';
+        ctx.strokeText(g.ch, 0, 0);
+      }
+      ctx.fillStyle = fillStyleFor(ctx, box, fontPx);
+      ctx.fillText(g.ch, 0, 0);
+      ctx.restore();
+    }
+
+    const img = ctx.getImageData(0, 0, bw, bh);
+    const d = img.data;
+    let coverage = 0, alphaMax = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const a = d[i + 3];
+      d[i] = a; d[i + 1] = 0; d[i + 2] = 0;   // R=A=遮罩；G/B 由合成阶段按框常量写
+      if (a > 8) coverage++;
+      if (a > alphaMax) alphaMax = a;
+    }
+    return {
+      pixels: d, w: bw, h: bh,
+      coverage, alphaMax,
+      glyphs: lay.glyphs,
+      shrunkFontSize: lay.shrunkFontSize,
+      overflowed: lay.overflowed,
+    };
+  }
+
+  /* 双线性采样框位图的 alpha（只在 bbox 内调用） */
+  function sampleAlpha(bm, u, v) {
+    const w = bm.w, h = bm.h;
+    if (!w || !h) return 0;
+    const x = Math.min(w - 1, Math.max(0, u * (w - 1)));
+    const y = Math.min(h - 1, Math.max(0, v * (h - 1)));
+    const x0 = Math.floor(x), y0 = Math.floor(y);
+    const x1 = Math.min(x0 + 1, w - 1), y1 = Math.min(y0 + 1, h - 1);
+    const fx = x - x0, fy = y - y0;
+    const p = bm.pixels;
+    const A = (xx, yy) => p[(yy * w + xx) * 4 + 3];
+    const top = A(x0, y0) * (1 - fx) + A(x1, y0) * fx;
+    const bot = A(x0, y1) * (1 - fx) + A(x1, y1) * fx;
+    return top * (1 - fy) + bot * fy;
+  }
+
+  /**
+   * 把所有可见层/框合成到一张 res×res RGBA：
+   *   R = 自下而上 over 的遮罩，G = 最上层贡献像素的材质槽，B = heightOffset，A = 有无。
+   * @param opts { excludeBoxId, onlyLayerId, ghost, editScope, activeLayerId }
+   */
+  function compositeAtlas(layers, boxBaked, res, opts) {
+    res = res || 1024;
+    opts = opts || {};
+    const out = new Uint8ClampedArray(res * res * 4);
+    const list = [];
+    for (const l of (layers || [])) {
+      if (!l || l.visible === false) continue;
+      for (const b of (l.boxes || [])) {
+        if (!b || b.visible === false) continue;
+        if (opts.excludeBoxId && b.id === opts.excludeBoxId) continue;
+        if (opts.onlyLayerId && l.id !== opts.onlyLayerId) continue;
+        list.push({ l, b });
+      }
+    }
+    list.sort((x, y) => ((x.l.z || 0) - (y.l.z || 0)) || ((x.b.z || 0) - (y.b.z || 0)));
+
+    const touched = new Set();
+    for (const { l, b } of list) {
+      const bm = boxBaked && (boxBaked[l.id + ':' + b.id] || boxBaked[b.id]);
+      if (!bm || !bm.pixels) continue;
+      const rect = b.rect || { x: 0, y: 0, w: 0, h: 0 };
+      const w = rect.w, h = rect.h;
+      if (!(w > 0) || !(h > 0)) continue;
+      const cx = rect.x + w / 2, cy = rect.y + h / 2;
+      const rad = (b.rotation || 0) * Math.PI / 180;
+      const cs = Math.cos(rad), sn = Math.sin(rad);
+      const hx = (Math.abs(cs) * w + Math.abs(sn) * h) / 2;
+      const hy = (Math.abs(sn) * w + Math.abs(cs) * h) / 2;
+      let x0 = Math.floor((cx - hx) * res) - 1, x1 = Math.ceil((cx + hx) * res) + 1;
+      let y0 = Math.floor((cy - hy) * res) - 1, y1 = Math.ceil((cy + hy) * res) + 1;
+      x0 = Math.max(0, x0); y0 = Math.max(0, y0);
+      x1 = Math.min(res - 1, x1); y1 = Math.min(res - 1, y1);
+      if (x1 < x0 || y1 < y0) continue;
+
+      const slot = Math.round(Math.max(0, Math.min(6, b.material || 0)));
+      const hb = Math.round(Math.max(0, Math.min(1, b.heightOffset == null ? 0.2 : b.heightOffset)) * 255);
+      let sa0 = (l.opacity == null ? 1 : Math.max(0, Math.min(1, l.opacity)));
+      if (opts.ghost && opts.editScope === 'layer' && opts.activeLayerId &&
+          l.id !== opts.activeLayerId) sa0 *= 0.35;
+
+      let wrote = false;
+      for (let py = y0; py <= y1; py++) {
+        const v = (py + 0.5) / res;
+        const dy = v - cy;
+        for (let px = x0; px <= x1; px++) {
+          const u = (px + 0.5) / res;
+          const dx = u - cx;
+          const lx = (cs * dx + sn * dy) / w + 0.5;
+          const ly = (-sn * dx + cs * dy) / h + 0.5;
+          if (lx < 0 || lx > 1 || ly < 0 || ly > 1) continue;
+          const sa = sampleAlpha(bm, lx, ly) / 255 * sa0;
+          if (sa <= 0.004) continue;
+          const o = (py * res + px) * 4;
+          const dA = out[o] / 255;
+          const nA = sa + dA * (1 - sa);
+          out[o] = nA * 255;
+          out[o + 1] = slot;
+          out[o + 2] = hb;
+          out[o + 3] = 255;
+          wrote = true;
+        }
+      }
+      if (wrote) touched.add(l.id);
+    }
+
+    let alphaCount = 0;
+    for (let i = 0; i < out.length; i += 4) if (out[i] > 0) alphaCount++;
+    const sig = (layers || []).map(l => `${l.id}:${l.visible !== false}:${l.opacity == null ? 1 : l.opacity}:${l.z || 0}:` +
+      (l.boxes || []).map(b => `${b.id}:${b.z || 0}:${b.visible !== false}:${b.material || 0}:${b.heightOffset == null ? 0.2 : b.heightOffset}:${b.rotation || 0}:${b.rect && b.rect.x},${b.rect && b.rect.y},${b.rect && b.rect.w},${b.rect && b.rect.h}:${bmVer(boxBaked, l.id, b.id)}`).join(',')).join('|');
+    return { pixels: out, res, count: touched.size, alphaCount, sig };
+  }
+
+  function bmVer(boxBaked, layerId, id) {
+    const bm = boxBaked && (boxBaked[layerId + ':' + id] || boxBaked[id]);
+    return bm ? (bm.coverage || 0) + ':' + (bm.alphaMax || 0) : '0';
+  }
+
   NS.textBake = {
     bake, layoutOf, renderGlyphs, apply, buildPath, glyphSig, composite, atlasSig,
-    _test: { buildPath, rotatePath, glyphSig, BASE, atlasSig },
+    boxSize, bakeBox, compositeAtlas, layoutBox, sampleAlpha,
+    _test: { buildPath, rotatePath, glyphSig, BASE, atlasSig, boxSize, sampleAlpha },
   };
 })();

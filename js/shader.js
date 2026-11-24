@@ -268,9 +268,9 @@ void main(void) {
    * @param baked  { id → { pixels } } 已烘焙位图
    * @returns 参与显示的层（按 z 升序）
    */
-  function syncTextLayers(u, layers, baked) {
+  function syncTextLayers(u, layers) {
     const list = (layers || [])
-      .filter(l => l && l.visible !== false && baked && baked[l.id] && baked[l.id].pixels)
+      .filter(l => l && l.visible !== false)
       .slice()
       .sort((a, b) => (a.z || 0) - (b.z || 0));
     if (u) u.uTextOn = list.length ? 1 : 0;
