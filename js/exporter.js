@@ -266,7 +266,7 @@
         NS.ui.setStatus(`导出：烘焙文本层「${l.name || l.id}」…`);
         for (const b of (l.boxes || [])) {
           if (!b || b.visible === false) continue;
-          try { boxBaked[l.id + ':' + b.id] = NS.textBake.bakeBox(b, textRes, 1); }
+          try { boxBaked[l.id + ':' + b.id] = NS.textBake.bakeBox(b, textRes, textRes); }
           catch (err) { console.warn('[导出] 文本框烘焙失败：', err); }
         }
       }

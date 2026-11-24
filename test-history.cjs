@@ -74,6 +74,15 @@ ok(h.size() === 3, 'limit=3 只保留 3 步');
 let u = 0; while (h.undo()) u++;
 ok(u === 3 && state.n === 2, `连续撤销 3 步到 n=2（实际 n=${state.n}）`);
 
+/* ---------- 6b. 30 步往返（P0 退出标准） ---------- */
+({ h, state } = make(30));
+for (let i = 1; i <= 35; i++) { h.begin('s' + i); state.n = i; h.commit(); }
+ok(h.size() === 30, '35 次操作后只保留 30 步');
+let u30 = 0; while (h.undo()) u30++;
+ok(u30 === 30 && state.n === 5, `30 次撤销回到 n=5（实际 n=${state.n}）`);
+let r30 = 0; while (h.redo()) r30++;
+ok(r30 === 30 && state.n === 35, `30 次重做回到 n=35（实际 n=${state.n}）`);
+
 /* ---------- 7. merge 同标签 600ms 内合并 ---------- */
 ({ h, state } = make());
 h.begin('改字号'); state.n = 10; h.commit({ merge: true });

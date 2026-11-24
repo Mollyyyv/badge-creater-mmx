@@ -83,6 +83,7 @@
       boxPrev: {},          /* 'layerId:boxId' → 上次烘焙所用的框快照 */
       boxVersion: {},       /* 'layerId:boxId' → 每次重光栅化 +1 */
       textAtlas: null,      /* 合成图 { pixels, res, count, sig }（单张纹理的数据源） */
+      atlasBuf: null,       /* 预览 atlas 复用缓冲，避免每帧分配 4MB */
       textCommitMessage: '', /* 最近一次内容提交的可读提示（面板状态行常驻显示） */
       shaderTextSlots: [],  /* 当前参与显示的层（按 z 升序） */
     };
@@ -385,7 +386,9 @@
       editScope: state.layerMode === 'group' ? 'global' : 'layer',
       activeLayerId: active,
       excludeBoxId: excludeBoxId || null,
+      buffer: state.atlasBuf,
     });
+    state.atlasBuf = out.pixels;
     const prev = state.textAtlas;
     if (prev && prev.sig === out.sig) {
       NS.renderer.setTextTexture(prev);
