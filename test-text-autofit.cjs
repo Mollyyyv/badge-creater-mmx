@@ -31,21 +31,22 @@ const T = NS.textBake;
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) pass++; else { fail++; console.error('  ✗', m); } };
 
-/* ---------- 1. 默认层符合契约 v2 ---------- */
+/* ---------- 1. 默认层符合契约 v3 ---------- */
 const d = L.defaultLayer('t1');
-ok(d._v === 2, `默认层带 _v=2（实际 ${d._v}）`);
+ok(d._v === 3, `默认层带 _v=3（实际 ${d._v}）`);
 ok(d.arcRadius === 0.33, `默认 arcRadius=0.33（实际 ${d.arcRadius}）`);
 ok(d.anchor && d.anchor.mode === 'center', `默认锚点为 center（实际 ${d.anchor && d.anchor.mode}）`);
 ok(d.heightOffset === 0.2, `默认 heightOffset=0.2 归一化（实际 ${d.heightOffset}）`);
 
-/* ---------- 2. v1 → v2 迁移 ---------- */
+/* ---------- 2. v1 → v3 迁移 ---------- */
 const v1 = JSON.parse(JSON.stringify(d));
 delete v1._v;
 delete v1.arcRadius;
+v1.layoutMode = 'arc';
 v1.anchor = { mode: 'polar', radius: 0.42, angleDeg: 0 };
 v1.heightOffset = 0.06;
 const mig = L.deserialize([v1])[0];
-ok(mig._v === 2, '迁移后 _v=2');
+ok(mig._v === 3, '迁移后 _v=3（v1→v2→v3）');
 ok(mig.anchor.mode === 'center', `弧排 v1 的锚点迁移为 center（实际 ${mig.anchor.mode}）`);
 ok(Math.abs(mig.arcRadius - 0.42) < 1e-9, `arcRadius 继承旧 anchor.radius（实际 ${mig.arcRadius}）`);
 ok(Math.abs(mig.heightOffset - 0.2) < 1e-9, `heightOffset 0.06 → 归一化 0.2（实际 ${mig.heightOffset}）`);

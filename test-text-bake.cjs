@@ -63,7 +63,7 @@ const ok = (c, m) => { if (c) pass++; else { fail++; console.error('  ✗', m); 
 /* ---------- 1. 路径构建（三种 layoutMode） ---------- */
 /* 中心锚点 + 半径 0.3 的弧排：锚点 polar(0.3, 0°) 实际落在正上方 0.2 处，
  * 弧线圆心取锚点；这里为便于断言用 percent(0.5,0.5) 作圆心 */
-const arcLayer = { ...L.defaultLayer('a'), content: 'ARC', anchor: { mode: 'percent', x: 0.5, y: 0.5 }, startAngle: -150, endAngle: -30 };
+const arcLayer = { ...L.defaultLayer('a'), content: 'ARC', layoutMode: 'arc', anchor: { mode: 'percent', x: 0.5, y: 0.5 }, startAngle: -150, endAngle: -30 };
 const arcPts = T.buildPath(arcLayer);
 ok(arcPts.length === 256, '弧排路径 256 采样点');
 const ys = arcPts.map(p => p.y);
