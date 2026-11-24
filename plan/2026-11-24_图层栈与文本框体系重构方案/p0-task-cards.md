@@ -32,7 +32,7 @@
 **步骤**
 1. `history.js` 导出 `create({limit,maxBytes,capture,restore,equal})`，实现 `begin/commit/cancel/undo/redo/canUndo/canRedo`（总册 §2.2）。
 2. `main.js` 实现 `captureHistorySnapshot()`：`textLayers` 用 `NS.textLayers.serialize` 深拷贝；含 pattern/base transform、fills、regions 元数据、vis、selectedBoxIds。
-3. 实现 `restoreHistorySnapshot(snap)`：反序列化+夹紧 → 按 `boxShapeSig` 复用缓存（v3 未就绪时全量重烘）→ `compositeAtlas`（P0-4 未上线时用旧 `syncTextPass`）→ `applyRegionTextures` → `sync()` → 广播。
+3. 实现 `restoreHistorySnapshot(snap)`：反序列化+夹紧 → 清空框缓存并全量重烘（v3 未就绪时用旧 `syncTextPass`）→ `compositeAtlas` → `applyRegionTextures` → `sync()` → 广播。
 4. `applyRegionOp` 包 `begin/commit/cancel`；删掉 `regionHistory.push` 与 `regionApply` 回写逻辑。
 5. `onRegionUndo/Redo` 改调全局；`Ctrl+Z`（`:617`）改 `history.undo()`；新增 `Ctrl+Shift+Z` 重做。
 6. 区域按钮文案改「全局撤销（Ctrl+Z）」。

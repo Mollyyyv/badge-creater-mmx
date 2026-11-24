@@ -98,7 +98,7 @@ undo/redo 只能在 idle 调用；pending 时先 commit（避免半截状态）
 
 | 入口 | begin | commit | 备注 |
 | --- | --- | --- | --- |
-| 拖移/缩放/旋转框 | `pointerdown`（首次真正改变时） | `pointerup` | 一次拖拽一步；`Esc` → cancel |
+| 拖移/缩放/旋转框 | 首次 `pointermove`（真正改变时） | 停止移动 500ms（`dragHistoryTx` 定时器） | 一次拖拽 = 一步；`Esc` → cancel |
 | 方向键微调 | 首次按键 | 600ms 无按键后 | 同标签合并 |
 | 滑块（字号/强度/弧角） | 首次 `input` | `change` / `pointerup` | 拖动中不写历史 |
 | 数值输入框 | `focus` 后首次改动 | `Enter` / 失焦 | 非法值回填边界并 commit |
@@ -138,7 +138,7 @@ restore(snap):
   2. 用 deserialize + clamp 重建 textLayers（深拷贝，避免引用共享）
   3. 恢复 pattern/base transform、fills、regions 元数据、vis
   4. 校验 vis.textSelection 仍存在，否则回退到最近文本层/`group`
-  5. 逐框比对 boxShapeSig：命中缓存复用；未命中重烘（≤6ms/框）；v3 尚未上线时退回 layer 级签名/全量重烘
+  5. 像素缓存全部失效：清空 `boxBaked/boxPrev/boxVersion`，按恢复后的模型重烘全部框（≤24×6ms），再合成
   6. compositeAtlas 一次（≤8ms）→ 上传
   7. applyRegionTextures（区域元数据变了才重传）
   8. sync() + UI 广播（卡片/属性/浮动条/缩略图待刷新）

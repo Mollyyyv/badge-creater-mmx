@@ -70,11 +70,9 @@
        * boost = 增强强度（同时缩放高度收敛/宽化高光/金属补光），relief = 线条立体感 */
       lineArt: { enabled: true, boost: 1, relief: 0.35 },
       /* 区域编辑：regionGraph = regionize.build 输出（彩色区域图，与 regionFill 的空白区填色并存）；
-       * selection = 选中集 + 悬浮 id；regionHistory = 区域编辑撤销栈 */
+       * selection = 选中集 + 悬浮 id；撤销统一走全局 history */
       regionGraph: null,
       selection: { ids: new Set(), hover: 0 },
-      regionHistory: [],
-      regionRedo: [],
       /* 文本图层（独立第三类图层，与图案/底板平级）：
        * textLayers = NS.textLayers 图层数组；textSelection = 当前编辑层 id；
        * boxBaked = { 'layerId:boxId' → { pixels,w,h,coverage,alphaMax,glyphs } } 框级像素缓存 */
@@ -90,6 +88,7 @@
   }
 
   let state = defaultState();
+  let history = null;   // 全局快照事务（boot 前初始化）
 
   /* ================= 快照（方案存档） ================= */
 
@@ -226,14 +225,11 @@
             r.heightOffset = saved.heightOffset; r.visible = saved.visible; r.locked = saved.locked; r.z = saved.z;
           }
         }
-        state.regionHistory = [];
-        state.regionRedo = [];
         applyRegionTextures();
       } catch (err) {
         console.warn('[快照恢复] 区域字段恢复失败：', err);
       }
     }
-
     /* 文本图层：快照里有的按 1:1 恢复（缺省字段用默认层补齐），然后逐框重烘 */
     if (Array.isArray(p.textLayers)) {
       state.textLayers = NS.textLayers.deserialize(p.textLayers);
@@ -618,6 +614,7 @@
     if (!l) return false;
     const b = firstBox(l);
     if (!b) return false;
+    if (history && !dragHistoryTx) { history.begin('移动文本框'); dragHistoryTx = { timer: null }; }
     const d = NS.renderer.pixelSize || 1;
     b.rect.x += dx / d;
     b.rect.y += dy / d;
@@ -629,6 +626,7 @@
     syncTextPass();
     sync();
     NS.ui.updateTextPanel();
+    dragHistoryCommitLater();
     return true;
   }
 
@@ -640,8 +638,98 @@
     if (!b) return false;
     const next = Math.round(Math.max(8, Math.min(400, (b.fontSize || 64) * f)));
     if (next === b.fontSize) return true;
-    setTextParam(l.id, 'fontSize', next);
-    return true;
+    return withHistory('改字号', () => { setTextParam(l.id, 'fontSize', next); return true; }, { merge: true });
+  }
+
+  /* ================= 全局撤销（快照事务） ================= */
+
+  function captureHistorySnapshot() {
+    return {
+      textLayers: NS.textLayers.serialize(state.textLayers),
+      patternTransform: { ...state.patternTransform },
+      baseTransform: { ...state.baseTransform },
+      fills: { ...state.fill.fills },
+      regions: state.regionGraph ? state.regionGraph.regions.map(r => ({
+        id: r.id, name: r.name, colorOverride: r.colorOverride, material: r.material,
+        heightOffset: r.heightOffset, locked: r.locked, visible: r.visible, z: r.z,
+      })) : null,
+      vis: {
+        patternVisible: state.patternVisible, baseVisible: state.baseVisible,
+        textVisible: state.textVisible, layerMode: state.layerMode,
+        textSelection: state.textSelection,
+      },
+    };
+  }
+
+  function restoreHistorySnapshot(snap) {
+    if (!snap) return;
+    state.textLayers = NS.textLayers.deserialize(snap.textLayers || []);
+    state.patternTransform = { ...snap.patternTransform };
+    state.baseTransform = { ...snap.baseTransform };
+    state.fill.fills = { ...(snap.fills || {}) };
+
+    if (state.regionGraph && Array.isArray(snap.regions)) {
+      const saved = new Map(snap.regions.map(r => [r.id, r]));
+      for (const r of state.regionGraph.regions) {
+        const s = saved.get(r.id);
+        if (s) Object.assign(r, s);
+      }
+      applyRegionTextures();
+    }
+
+    const v = snap.vis || {};
+    state.patternVisible = v.patternVisible !== false;
+    state.baseVisible = v.baseVisible !== false;
+    state.textVisible = v.textVisible !== false;
+    state.layerMode = ['pattern', 'base', 'group', 'text'].includes(v.layerMode) ? v.layerMode : 'group';
+    state.textSelection = v.textSelection || null;
+    if (state.textSelection && !findTextLayer(state.textSelection)) {
+      state.textSelection = state.textLayers.length ? state.textLayers[state.textLayers.length - 1].id : null;
+    }
+    if (state.layerMode === 'text' && !state.textSelection) state.layerMode = 'group';
+
+    /* 像素缓存全部失效：按当前模型重烘（未变的框仍可复用，但先清空保证正确） */
+    state.boxBaked = {};
+    state.boxPrev = {};
+    state.boxVersion = {};
+    state.textAtlas = null;
+    for (const l of state.textLayers) refreshLayerBoxes(l, true);
+    syncTextPass();
+    sync();
+    if (NS.ui.updateTextPanel) NS.ui.updateTextPanel();
+    if (NS.ui.updateLayerBar) NS.ui.updateLayerBar();
+  }
+
+  function withHistory(label, fn, opts) {
+    if (!history) return fn();
+    flushDragHistory();
+    history.begin(label);
+    try {
+      const r = fn();
+      history.commit(opts);
+      return r;
+    } catch (err) {
+      history.cancel();
+      throw err;
+    }
+  }
+
+  function flushDragHistory() {
+    if (!dragHistoryTx) return;
+    if (dragHistoryTx.timer) clearTimeout(dragHistoryTx.timer);
+    if (history) history.commit({ merge: true });
+    dragHistoryTx = null;
+  }
+
+  /* 拖拽事务：首次移动 begin，停止 500ms 后 commit（一次拖拽 = 一步） */
+  let dragHistoryTx = null;
+  function dragHistoryCommitLater() {
+    if (!dragHistoryTx) return;
+    if (dragHistoryTx.timer) clearTimeout(dragHistoryTx.timer);
+    dragHistoryTx.timer = setTimeout(() => {
+      if (history) history.commit({ merge: true });
+      dragHistoryTx = null;
+    }, 500);
   }
 
   /* 徽章 UV → 指定图层内容 UV（与片元 layerUv 同式：平移 → 缩放 → 反向旋转） */
@@ -746,8 +834,8 @@
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {
         const k = String(e.key || '').toLowerCase();
-        if (k === 'z') { e.preventDefault(); e.shiftKey ? handlers.onRegionRedo() : handlers.onRegionUndo(); return; }
-        if (k === 'y') { e.preventDefault(); handlers.onRegionRedo(); return; }
+        if (k === 'z') { e.preventDefault(); e.shiftKey ? handlers.onRedo() : handlers.onUndo(); return; }
+        if (k === 'y') { e.preventDefault(); handlers.onRedo(); return; }
       }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const k = String(e.key || '').toLowerCase();
@@ -826,21 +914,11 @@
     if (field !== 'locked' && r.locked) { NS.ui.toast('该区域已锁定，先解锁再编辑', 'warn'); return; }
     const prev = r[field];
     if (prev === value) return;
-    state.regionHistory.push({ regionId, field, prev, next: value });
-    state.regionRedo = []; // 新编辑清空重做栈
-    r[field] = value;
-    if (field === 'colorOverride' || field === 'material' || field === 'visible') applyRegionTextures();
-    sync();
-  }
-
-  /* 区域编辑撤销/重做：把一条历史记录写回区域字段并重烘焙/同步 */
-  function regionApply(entry, value) {
-    const rg = state.regionGraph; if (!rg) return;
-    const r = rg.regions[entry.regionId - 1]; if (!r) return;
-    r[entry.field] = value;
-    if (entry.field === 'colorOverride' || entry.field === 'material' || entry.field === 'visible') applyRegionTextures();
-    sync();
-    if (NS.ui.updateRegionInspector) NS.ui.updateRegionInspector();
+    withHistory('区域：' + field, () => {
+      r[field] = value;
+      if (field === 'colorOverride' || field === 'material' || field === 'visible') applyRegionTextures();
+      sync();
+    }, { merge: true });
   }
 
   /* 画布取点 → 区域 id（与 onFillPick 同构：screenToSdfUv → sdfToShapeUv → uvTransform → regionAt） */
@@ -1124,8 +1202,7 @@
     /* 区域编辑：区域图与填色区域图并存，换图重建；识别失败则保持空（仅日志） */
     state.regionGraph = null;
     state.selection = { ids: new Set(), hover: 0 };
-    state.regionHistory = [];
-    state.regionRedo = [];
+    if (history) history.clear();
     try {
       state.regionGraph = NS.regionize.build(parsed, geom);
       applyRegionTextures();
@@ -1322,7 +1399,7 @@
       const patternTransform = state.patternTransform, baseTransform = state.baseTransform;
       const layerMode = state.layerMode, patternVisible = state.patternVisible, baseVisible = state.baseVisible;
       const region = state.region, fill = state.fill, sig = state.svgSig;
-      const regionGraph = state.regionGraph, selection = state.selection, regionHistory = state.regionHistory;
+      const regionGraph = state.regionGraph, selection = state.selection;
       /* 文本图层是用户设计选择（与图案/底板位置同属），重置时保留并重新绑定 Pass */
       const textLayers = state.textLayers, textSelection = state.textSelection;
       const textBaked = state.boxBaked, textPrevLayer = state.boxPrev;
@@ -1348,7 +1425,6 @@
       state.svgSig = sig;
       state.regionGraph = regionGraph;
       state.selection = selection;
-      state.regionHistory = regionHistory;
       state.textLayers = textLayers;
       state.textSelection = textSelection;
       state.boxBaked = textBaked;
@@ -1362,6 +1438,7 @@
       if (state.previewRes !== prevRes || !state.sdf) rebuildSdf();
       else if (state.base.enabled && !state.baseSdf) scheduleRebuild();
       else sync();
+      if (history) history.clear();
       NS.ui.toast('参数已重置为默认值');
     },
 
@@ -1380,8 +1457,7 @@
       /* 区域编辑随图案一起清空 */
       state.regionGraph = null;
       state.selection = { ids: new Set(), hover: 0 };
-      state.regionHistory = [];
-      state.regionRedo = [];
+      if (history) history.clear();
       applyRegionTextures();
       NS.renderer.setFillMode(false);
       NS.renderer.setPaint(null);
@@ -1491,27 +1567,27 @@
     onRegionLocked(regionId, v) { applyRegionOp(regionId, 'locked', !!v); },
     onRegionZ(regionId, delta) { const r = state.regionGraph && state.regionGraph.regions[regionId - 1]; if (r) applyRegionOp(regionId, 'z', r.z + delta); },
 
-    /* 区域编辑撤销/重做（只作用于区域编辑，不影响全局参数撤销） */
-    onRegionUndo() {
-      const e = state.regionHistory.pop(); if (!e) { NS.ui.toast('没有可撤销的区域编辑', 'warn'); return; }
-      state.regionRedo.push(e);
-      regionApply(e, e.prev);
+    /* 全局撤销/重做（区域按钮委托同一栈） */
+    onUndo() {
+      if (!history || !history.undo()) { NS.ui.toast('没有可撤销的操作', 'warn'); return false; }
+      return true;
     },
-    onRegionRedo() {
-      const e = state.regionRedo.pop(); if (!e) { NS.ui.toast('没有可重做的区域编辑', 'warn'); return; }
-      state.regionHistory.push(e);
-      regionApply(e, e.next);
+    onRedo() {
+      if (!history || !history.redo()) { NS.ui.toast('没有可重做的操作', 'warn'); return false; }
+      return true;
     },
+    onRegionUndo() { return handlers.onUndo(); },
+    onRegionRedo() { return handlers.onRedo(); },
 
     /* ---- 文本图层（独立第三类图层） ---- */
-    onAddTextLayer(preset) { return addTextLayer(preset || null); },
-    onAddTextBox(layerId, patch) { return addTextBox(layerId, patch); },
-    onRemoveTextBox(layerId, boxId) { removeTextBox(layerId, boxId); },
-    onRemoveTextLayer(id) { removeTextLayer(id); },
-    onMoveTextLayer(id, delta) { moveTextLayer(id, delta); },
+    onAddTextLayer(preset) { return withHistory('新建文本层', () => addTextLayer(preset || null)); },
+    onAddTextBox(layerId, patch) { return withHistory('新建文本框', () => addTextBox(layerId, patch)); },
+    onRemoveTextBox(layerId, boxId) { return withHistory('删除文本框', () => removeTextBox(layerId, boxId)); },
+    onRemoveTextLayer(id) { return withHistory('删除文本层', () => removeTextLayer(id)); },
+    onMoveTextLayer(id, delta) { return withHistory('移动文本层', () => moveTextLayer(id, delta)); },
     onSelectTextLayer(id) { selectTextLayer(id); },
-    onSetTextParam(id, key, val) { return setTextParam(id, key, val); },
-    onCommitTextContent(id, text) { return commitTextContent(id, text); },
+    onSetTextParam(id, key, val) { return withHistory('改' + key, () => setTextParam(id, key, val), { merge: true }); },
+    onCommitTextContent(id, text) { return withHistory('改文字', () => commitTextContent(id, text)); },
     onTextStats() { return textStats(); },
 
     /* ---- 快照 ---- */
@@ -1672,6 +1748,13 @@
       NS.ui.toast('脚本错误：' + e.message + '（请按 F12 查看控制台详情）', true);
       NS.ui.setStatus('脚本错误：' + e.message);
     }, 120);
+  });
+
+  history = NS.history.create({
+    limit: 30,
+    maxBytes: 4 * 1024 * 1024,
+    capture: captureHistorySnapshot,
+    restore: restoreHistorySnapshot,
   });
 
   if (document.readyState === 'loading') {
