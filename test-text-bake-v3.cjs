@@ -58,7 +58,7 @@ global.document = {
     return c;
   },
 };
-for (const f of ['text-layout', 'text-layers', 'text-bake']) {
+for (const f of ['text-layout', 'text-warp', 'text-layers', 'text-bake']) {
   (0, eval)(fs.readFileSync(path.join(__dirname, 'js', f + '.js'), 'utf8'));
 }
 const NS = global.window.Badge;
@@ -150,6 +150,14 @@ ok(T.compositeAtlas([layer({ boxes: [b1], visible: false })], { b1: fake(64, 64,
 const rot = { ...b1, rotation: 45 };
 const atlasR = T.compositeAtlas([layer({ boxes: [rot] })], { b1: fake(64, 64, 255) }, 256);
 ok(atlasR.alphaCount > 0, '旋转框仍参与合成');
+
+/* 上弯：字形 y 随 x 变化，角度非 0（text-warp 已接入 bakeBox） */
+const wb = { ...box, content: 'ABCDEFGH', layout: { kind: 'archUp', strength: 100, arcAngle: 60 } };
+const warp = T.bakeBox(wb, 512);
+ok(warp.glyphs.length === 8, '上弯仍返回 8 个字');
+const ys = warp.glyphs.map(g => g.y), angs = warp.glyphs.map(g => g.angle);
+ok(Math.max(...ys) - Math.min(...ys) > 0.005, '上弯字形 y 有弧高差');
+ok(angs.some(a => Math.abs(a) > 0.01), '上弯字形角度非 0');
 
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

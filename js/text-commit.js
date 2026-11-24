@@ -60,7 +60,7 @@
     return draft.content !== draft.base;
   }
 
-  const LAYOUT_NAMES = { arc: '弧排', straight: '直排', bezier: '贝塞尔' };
+  const LAYOUT_NAMES = { arc: '弧排', straight: '直排', bezier: '贝塞尔', archUp: '上弯', archDown: '下弯' };
   function layoutName(m) { return LAYOUT_NAMES[m] || LAYOUT_NAMES.arc; }
 
   /* 提示里的内容预览：前 12 个字符，过长加省略号 */

@@ -259,16 +259,19 @@
       /* 文本层：导出侧独立重烘（与预览同一套 text-layers / text-bake 代码，保证所见即所得），
        * 再合成成**一张** RGBA（R=遮罩/G=材质槽/B=高度/A=有无），与预览的 atlas 同构 */
       if (exportTextTexture) { exportTextTexture.destroy(true); exportTextTexture = null; }
-      const textRes = Math.min(1024, res);
-      const bakedMap = {};
+      const textRes = res;
+      const boxBaked = {};
       const textLayers = (state.textLayers || []).filter(l => l && l.visible !== false);
       for (const l of textLayers) {
         NS.ui.setStatus(`导出：烘焙文本层「${l.name || l.id}」…`);
-        try { bakedMap[l.id] = NS.textBake.bake(l, textRes); }
-        catch (err) { console.warn('[导出] 文本层烘焙失败：', err); }
+        for (const b of (l.boxes || [])) {
+          if (!b || b.visible === false) continue;
+          try { boxBaked[l.id + ':' + b.id] = NS.textBake.bakeBox(b, textRes, 1); }
+          catch (err) { console.warn('[导出] 文本框烘焙失败：', err); }
+        }
       }
-      const atlas = NS.textBake.composite(state.textLayers, bakedMap, textRes);
-      const textSlots = NS.shader.syncTextLayers(exportTextFilter.uniforms, state.textLayers, bakedMap);
+      const atlas = NS.textBake.compositeAtlas(state.textLayers, boxBaked, textRes);
+      const textSlots = NS.shader.syncTextLayers(exportTextFilter.uniforms, state.textLayers);
       if (atlas.count > 0) {
         exportTextTexture = PIXI.Texture.fromBuffer(atlas.pixels, atlas.res, atlas.res, {
           scaleMode: PIXI.SCALE_MODES.LINEAR,
@@ -300,7 +303,7 @@
       exportFilter.uniforms.uHoverId = 0;
       NS.shader.syncUniforms(exportBaseFilter.uniforms, state, out, { aaPx: 1.3, time: 1.0, base: baseOut });
       NS.shader.syncUniforms(exportTextFilter.uniforms, state, out, { aaPx: 1.3, time: 1.0, base: baseOut });
-      NS.shader.syncTextLayers(exportTextFilter.uniforms, state.textLayers, bakedMap);
+      NS.shader.syncTextLayers(exportTextFilter.uniforms, state.textLayers);
       exportTextFilter.uniforms.uSelectedId = 0;
       exportTextFilter.uniforms.uHoverId = 0;
 
