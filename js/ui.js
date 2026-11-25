@@ -1329,8 +1329,154 @@
   }
 
   function setExporting(on) {
-    $('btn-export').disabled = on;
-    $('btn-export').textContent = on ? '导出中…' : '导出透明 PNG';
+    const btn = $('btn-export');
+    const cfm = $('btn-export-confirm');
+    if (btn) { btn.disabled = on; btn.textContent = on ? '导出中…' : '导出图片'; }
+    if (cfm) cfm.disabled = on;
+  }
+
+  /* ---------- 导出设置弹层（body 级 fixed） ---------- */
+  const EXPORT_PREF_KEY = 'badge.export.v1';
+  let exportPopInit = false;
+
+  function currentExportConfig() {
+    const fmt = $('sel-export-format');
+    const res = $('sel-export-res');
+    const bg = $('sel-export-bg');
+    const q = $('sel-export-quality');
+    return {
+      format: fmt ? fmt.value : 'png',
+      size: res ? Number(res.value) : 2048,
+      background: bg ? bg.value : 'transparent',
+      quality: q ? Number(q.value) : 0.92,
+    };
+  }
+
+  function readExportPrefs() {
+    try {
+      const p = JSON.parse(localStorage.getItem(EXPORT_PREF_KEY) || 'null');
+      if (p && typeof p === 'object') return p;
+    } catch (e) { /* 忽略 */ }
+    return null;
+  }
+
+  function syncExportUI() {
+    const fmt = $('sel-export-format');
+    const bg = $('sel-export-bg');
+    const q = $('sel-export-quality');
+    if (!fmt) return;
+    const format = fmt.value;
+    const isJpeg = format === 'jpeg';
+    if (bg) {
+      bg.disabled = isJpeg;
+      if (isJpeg) bg.value = 'white';
+    }
+    if (q) q.disabled = format === 'png';
+    const cfg = NS.exportConfig.normalizeExportConfig(currentExportConfig());
+    const preview = $('export-name-preview');
+    if (preview) preview.textContent = cfg.filename;
+    const confirm = $('btn-export-confirm');
+    if (confirm) confirm.textContent = '导出 ' + String(cfg.format).toUpperCase() + ' · ' + cfg.size + 'px';
+    try {
+      localStorage.setItem(EXPORT_PREF_KEY, JSON.stringify({
+        format: cfg.format, size: cfg.size,
+        background: cfg.background, quality: cfg.quality,
+      }));
+    } catch (e) { /* 忽略 */ }
+  }
+
+  function placeExportPop() {
+    const pop = $('export-pop');
+    const btn = $('btn-export');
+    if (!pop || !btn || pop.hidden) return;
+    const r = btn.getBoundingClientRect();
+    const w = pop.offsetWidth || 300;
+    const h = pop.offsetHeight || 320;
+    let left = Math.min(window.innerWidth - w - 12, Math.max(12, r.right - w));
+    let top = r.bottom + 8;
+    if (top + h > window.innerHeight - 12) top = Math.max(12, r.top - h - 8);
+    pop.style.left = Math.round(left) + 'px';
+    pop.style.top = Math.round(top) + 'px';
+  }
+
+  function openExportPop() {
+    const pop = $('export-pop');
+    const btn = $('btn-export');
+    if (!pop) return;
+    pop.hidden = false;
+    syncExportUI();
+    placeExportPop();
+    if (btn) btn.setAttribute('aria-expanded', 'true');
+    const first = pop.querySelector('select');
+    if (first) { try { first.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ } }
+  }
+
+  function closeExportPop(restoreFocus) {
+    const pop = $('export-pop');
+    const btn = $('btn-export');
+    if (pop) pop.hidden = true;
+    if (btn) {
+      btn.setAttribute('aria-expanded', 'false');
+      if (restoreFocus) { try { btn.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ } }
+    }
+  }
+
+  function initExportPopover() {
+    if (exportPopInit) return;
+    const pop = $('export-pop');
+    const btn = $('btn-export');
+    if (!pop || !btn) return;
+    exportPopInit = true;
+
+    const pref = readExportPrefs();
+    if (pref) {
+      const fmt = $('sel-export-format');
+      const res = $('sel-export-res');
+      const bg = $('sel-export-bg');
+      const q = $('sel-export-quality');
+      if (fmt && ['png', 'jpeg', 'webp'].includes(pref.format)) fmt.value = pref.format;
+      if (res && [1024, 2048, 4096].includes(Number(pref.size))) res.value = String(pref.size);
+      if (bg && ['transparent', 'white'].includes(pref.background)) bg.value = pref.background;
+      if (q && Number.isFinite(Number(pref.quality))) q.value = String(pref.quality);
+    }
+    syncExportUI();
+
+    btn.addEventListener('click', () => {
+      if (pop.hidden) openExportPop(); else closeExportPop(false);
+    });
+    const closeBtn = $('export-pop-close');
+    if (closeBtn) closeBtn.addEventListener('click', () => closeExportPop(true));
+    const cancel = $('export-pop-cancel');
+    if (cancel) cancel.addEventListener('click', () => closeExportPop(true));
+    const confirm = $('btn-export-confirm');
+    if (confirm) confirm.addEventListener('click', () => {
+      closeExportPop(false);
+      handlers.onExport();
+    });
+
+    for (const id of ['sel-export-format', 'sel-export-res', 'sel-export-bg', 'sel-export-quality']) {
+      const elx = $(id);
+      if (!elx) continue;
+      elx.addEventListener('change', () => {
+        if (id === 'sel-export-res') handlers.onExportRes(Number(elx.value));
+        syncExportUI();
+      });
+      elx.addEventListener('input', syncExportUI);
+    }
+
+    document.addEventListener('pointerdown', e => {
+      if (pop.hidden) return;
+      if (pop.contains(e.target) || btn.contains(e.target)) return;
+      closeExportPop(false);
+    }, true);
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && !pop.hidden) {
+        e.preventDefault(); e.stopPropagation();
+        closeExportPop(true);
+      }
+    }, true);
+    window.addEventListener('resize', placeExportPop);
+    btn.setAttribute('aria-expanded', 'false');
   }
 
   function setZoomLabel(z) {
@@ -1473,8 +1619,7 @@
     if (!stash) return;
     for (const key of ['base', 'shape', 'region', 'mat', 'tex', 'text']) stashNode(paramPanelNode(key));
     stashNode(ensurePatternGroup());
-    const close = $('lpd-close');
-    if (close) close.addEventListener('click', () => handlers.onCloseLayerParams && handlers.onCloseLayerParams());
+    initParamFloat();
     window.addEventListener('keydown', e => {
       if (!state || !state.paramsLayerId) return;
       if (e.key !== 'Escape') return;
@@ -1502,25 +1647,223 @@
     if (!drawer) return;
     const node = moveParamsToSlot(layerId);
     if (!node) { closeLayerParams(); return; }
-    const isText = layerId !== 'base' && layerId !== 'pattern';
-    const l = isText && state ? (state.textLayers || []).find(x => x.id === layerId) : null;
-    $('lpd-kind').textContent = isText ? '文本' : (layerId === 'base' ? '底板' : '图案');
-    $('lpd-name').textContent = isText ? ((l && l.name) || layerId) :
-      (layerId === 'base' ? '底板层' : '图案层');
     drawer.hidden = false;
+    placeFloat(false);
     /* 值回填：沿用各面板现有的刷新入口 */
     if (layerId === 'base') updateBase();
     else if (layerId === 'pattern') {
       updateTransforms(); updateMat(); updateTexVisibility(); updateFill();
     } else updateTextPanel();
     updateLayerStack();
-    try { drawer.scrollIntoView({ block: 'nearest' }); } catch (e) { /* 忽略 */ }
   }
 
   function closeLayerParams() {
     const drawer = $('layer-params-drawer');
     if (drawer) drawer.hidden = true;
     updateLayerStack();
+  }
+
+  /* ---------- 参数浮窗：portal 到 body + 拖拽 + 位置记忆 ---------- */
+  const PARAM_POS_KEY = 'badge.paramFloat.v1';
+  let floatSaveTimer = null;
+  let suppressSummaryClick = false;
+
+  function defaultFloatPos() {
+    const draw = $('layer-params-drawer');
+    const w = (draw && draw.offsetWidth) || 340;
+    const snap = $('snapshot-panel');
+    const snapW = snap && !snap.classList.contains('collapsed')
+      ? Math.round(snap.getBoundingClientRect().width) : 0;
+    return { x: Math.max(8, window.innerWidth - w - 20 - snapW), y: 76 };
+  }
+
+  function clampFloatPos(x, y) {
+    const draw = $('layer-params-drawer');
+    const w = (draw && draw.offsetWidth) || 340;
+    return {
+      x: Math.min(window.innerWidth - 56, Math.max(8 + 56 - w, x)),
+      y: Math.min(window.innerHeight - 56, Math.max(8, y)),
+    };
+  }
+
+  function applyFloatPos(p) {
+    const draw = $('layer-params-drawer');
+    if (!draw) return;
+    draw.style.left = Math.round(p.x) + 'px';
+    draw.style.top = Math.round(p.y) + 'px';
+  }
+
+  function loadFloatPos() {
+    try {
+      const p = JSON.parse(localStorage.getItem(PARAM_POS_KEY) || 'null');
+      if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) return p;
+    } catch (e) { /* 忽略 */ }
+    return null;
+  }
+
+  function saveFloatPos() {
+    const draw = $('layer-params-drawer');
+    if (!draw) return;
+    const x = parseFloat(draw.style.left);
+    const y = parseFloat(draw.style.top);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    try {
+      localStorage.setItem(PARAM_POS_KEY, JSON.stringify({ x: Math.round(x), y: Math.round(y) }));
+    } catch (e) { /* 忽略 */ }
+  }
+
+  function saveFloatPosDebounced() {
+    if (floatSaveTimer) clearTimeout(floatSaveTimer);
+    floatSaveTimer = setTimeout(() => { floatSaveTimer = null; saveFloatPos(); }, 300);
+  }
+
+  function placeFloat(force) {
+    const draw = $('layer-params-drawer');
+    if (!draw) return;
+    const curX = parseFloat(draw.style.left);
+    const curY = parseFloat(draw.style.top);
+    let p;
+    if (!force && Number.isFinite(curX) && Number.isFinite(curY)) {
+      p = clampFloatPos(curX, curY);
+    } else {
+      const stored = loadFloatPos();
+      const base = stored || defaultFloatPos();
+      p = clampFloatPos(base.x, base.y);
+    }
+    applyFloatPos(p);
+  }
+
+  function startFloatDrag(e, fromSummary) {
+    const draw = $('layer-params-drawer');
+    if (!draw) return;
+    const rect = draw.getBoundingClientRect();
+    const start = { px: e.clientX, py: e.clientY, x: rect.left, y: rect.top };
+    /* summary 拖拽不捕获指针：否则 click 会被重定向到 drawer，details 无法折叠 */
+    const target = fromSummary ? window : draw;
+    let moved = false;
+    const onMove = ev => {
+      const dx = ev.clientX - start.px;
+      const dy = ev.clientY - start.py;
+      if (!moved && Math.hypot(dx, dy) < 4) return;
+      moved = true;
+      if (fromSummary && ev.cancelable) ev.preventDefault();
+      applyFloatPos(clampFloatPos(start.x + dx, start.y + dy));
+    };
+    const onUp = () => {
+      target.removeEventListener('pointermove', onMove);
+      target.removeEventListener('pointerup', onUp);
+      target.removeEventListener('pointercancel', onUp);
+      if (!fromSummary) {
+        try { draw.releasePointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
+      }
+      if (!moved) return;
+      saveFloatPosDebounced();
+      if (fromSummary) {
+        suppressSummaryClick = true;
+        setTimeout(() => { suppressSummaryClick = false; }, 400);
+      }
+    };
+    if (!fromSummary) {
+      try { draw.setPointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
+    }
+    target.addEventListener('pointermove', onMove);
+    target.addEventListener('pointerup', onUp);
+    target.addEventListener('pointercancel', onUp);
+  }
+
+  function initParamFloat() {
+    const draw = $('layer-params-drawer');
+    if (!draw || draw.dataset.floatInit === '1') return;
+    draw.dataset.floatInit = '1';
+    /* portal：脱离 .side-tabs 的 overflow 裁剪 */
+    document.body.appendChild(draw);
+    placeFloat(true);
+
+    const close = $('lpd-close');
+    if (close) {
+      close.addEventListener('click', e => {
+        e.preventDefault(); e.stopPropagation();
+        handlers.onCloseLayerParams && handlers.onCloseLayerParams();
+      });
+    }
+    const grip = $('lpf-grip');
+    if (grip) {
+      grip.addEventListener('pointerdown', e => {
+        if (e.button !== 0) return;
+        e.preventDefault(); e.stopPropagation();
+        startFloatDrag(e, false);
+      });
+    }
+    /* 按住 summary 拖动（未超过 4px 阈值时仍是折叠/展开） */
+    draw.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      const sum = e.target.closest('summary');
+      if (!sum || e.target.closest('.help-btn')) return;
+      startFloatDrag(e, true);
+    });
+    draw.addEventListener('click', e => {
+      if (suppressSummaryClick && e.target.closest('summary')) {
+        e.preventDefault(); e.stopPropagation();
+        suppressSummaryClick = false;
+      }
+    }, true);
+    window.addEventListener('resize', () => placeFloat(false));
+  }
+
+  /* ---------- 通用确认框（body 级 alertdialog） ---------- */
+  function confirmDialog(opts) {
+    const o = opts || {};
+    return new Promise(resolve => {
+      const mask = document.createElement('div');
+      mask.className = 'modal-mask show';
+      mask.id = 'confirm-mask';
+      const modal = document.createElement('div');
+      modal.className = 'modal';
+      modal.setAttribute('role', 'alertdialog');
+      modal.setAttribute('aria-modal', 'true');
+
+      const title = document.createElement('div');
+      title.className = 'modal-title';
+      title.textContent = o.title || '确认';
+      modal.appendChild(title);
+
+      if (o.message) {
+        const msg = document.createElement('p');
+        msg.className = 'confirm-msg';
+        msg.textContent = o.message;
+        modal.appendChild(msg);
+      }
+
+      const ops = document.createElement('div');
+      ops.className = 'modal-ops';
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'btn';
+      cancel.textContent = o.cancelText || '取消';
+      const ok = document.createElement('button');
+      ok.type = 'button';
+      ok.className = 'btn primary';
+      ok.textContent = o.okText || '确定';
+      if (o.danger) { ok.style.background = '#C0392B'; ok.style.borderColor = '#C0392B'; }
+      ops.appendChild(cancel); ops.appendChild(ok);
+      modal.appendChild(ops);
+      mask.appendChild(modal);
+      document.body.appendChild(mask);
+
+      const done = v => {
+        document.removeEventListener('keydown', onKey, true);
+        mask.remove();
+        resolve(v);
+      };
+      const onKey = e => {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(false); }
+      };
+      document.addEventListener('keydown', onKey, true);
+      mask.addEventListener('pointerdown', e => { if (e.target === mask) done(false); });
+      cancel.addEventListener('click', () => done(false));
+      ok.addEventListener('click', () => done(true));
+      setTimeout(() => { try { ok.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ } }, 0);
+    });
   }
 
   /* 新建文本框后唤醒输入光标：聚焦内容框并全选（空内容即直接输入） */
@@ -1554,6 +1897,7 @@
     initSnapshotPanel();
     initLeftPanel();
     initLayerParams();
+    initExportPopover();
 
     // 材质
     const selMat = $('sel-mat');
@@ -1966,8 +2310,6 @@
     });
 
     // 头部 / 渲染区 / 视图 / 调试
-    $('sel-export-res').addEventListener('change', e => handlers.onExportRes(+e.target.value));
-    $('btn-export').addEventListener('click', () => handlers.onExport());
     $('sel-preview-res').addEventListener('change', e => handlers.onPreviewRes(+e.target.value));
     $('chk-debug').addEventListener('change', e => handlers.onDebug(e.target.checked));
     $('sel-render-mode').addEventListener('change', e => handlers.onRenderMode(e.target.value));
@@ -2029,6 +2371,7 @@
 
   NS.ui = {
     init, setState, resetAll, toast, setStatus, setProgress, setExporting, setZoomLabel,
+    confirm: confirmDialog,
     setFileInfo, setFileInfoCleared, setThumb, updateMat, updateTexVisibility,
     updateBase, updateBaseMat, updateBaseFill, updateFill, updateRegionInspector, updateLineArt,
     updateTransforms, updateLayerBar, updateLayerStack, updateTextPanel, setTextStatus, setSideTab,

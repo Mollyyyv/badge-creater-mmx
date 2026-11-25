@@ -116,7 +116,17 @@
       '<div class="bm-row"><span class="bm-lbl">材质</span><select class="bm-mat" data-k="material" aria-label="材质"></select></div>' +
       '<div class="bm-row"><span class="bm-lbl">布局</span><select class="bm-layout" data-k="layoutKind" aria-label="布局"></select></div>' +
       '<div class="bm-sep"></div>' +
-      '<div class="bm-actions"><button type="button" data-act="more">更多参数</button><button type="button" data-act="delete">删除框</button></div>';
+      '<div class="bm-newbox"><span class="bm-lbl">新建文本框</span>' +
+        '<div class="bm-chips">' +
+          '<button type="button" data-newbox="straight" title="直排">直排</button>' +
+          '<button type="button" data-newbox="archUp" title="上弧线">上弧</button>' +
+          '<button type="button" data-newbox="archDown" title="下弧线">下弧</button>' +
+          '<button type="button" data-newbox="ring" title="整圈环字">环字</button>' +
+          '<button type="button" data-newbox="diagonal" title="斜排">斜排</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="bm-sep"></div>' +
+      '<div class="bm-actions"><button type="button" data-act="duplicate">复制框</button><button type="button" data-act="more">更多参数</button><button type="button" data-act="delete">删除框</button></div>';
     fillFontOptions();
 
     const mat = menu.querySelector('.bm-mat');
@@ -129,6 +139,16 @@
 
     menu.addEventListener('pointerdown', e => e.stopPropagation());
     menu.addEventListener('click', e => {
+      const nb = e.target.closest('[data-newbox]');
+      if (nb) {
+        e.preventDefault();
+        const st = getState && getState();
+        const l = activeLayer(st);
+        const cur = l && (l.boxes || []).find(b => b.id === menuBoxId);
+        createBoxWithLayout(nb.dataset.newbox, cur, null, null);
+        closeMenu();
+        return;
+      }
       const act = e.target.closest('[data-act]');
       if (!act) return;
       const st = getState && getState();
@@ -137,6 +157,9 @@
       if (act.dataset.act === 'more') {
         closeMenu();
         if (handlers.onOpenLayerParams) handlers.onOpenLayerParams(l.id);
+      } else if (act.dataset.act === 'duplicate') {
+        closeMenu();
+        if (handlers.onDuplicateBox && menuBoxId) handlers.onDuplicateBox(l.id, menuBoxId);
       } else if (act.dataset.act === 'delete') {
         closeMenu();
         if (handlers.onDeleteSelected) handlers.onDeleteSelected();
@@ -228,6 +251,60 @@
     if (menu) menu.hidden = true;
     menuBoxId = null;
     menuSig = '';
+  }
+
+  /* 按分布新建文本框：baseBox 有值时以其中心为锚，否则用光标 UV */
+  function createBoxWithLayout(kind, baseBox, clientX, clientY) {
+    const st = getState && getState();
+    if (!st) return;
+    let l = activeLayer(st);
+    if (!l) {
+      handlers.onAddTextLayer(null);
+      l = activeLayer(getState());
+    }
+    if (!l) return;
+    const preset = NS.textLayers.boxPresetForLayout(kind);
+    const rect = Object.assign({}, preset.rect);
+    if (baseBox && baseBox.rect) {
+      const c = baseBox.rect;
+      rect.x = c.x + c.w / 2 - rect.w / 2;
+      rect.y = c.y + c.h / 2 - rect.h / 2;
+    } else if (Number.isFinite(clientX) && Number.isFinite(clientY)) {
+      const m = metrics();
+      const wrap = $('canvas-wrap');
+      if (m && m.D > 0 && wrap) {
+        const r = wrap.getBoundingClientRect();
+        const u = (clientX - r.left - m.left) / m.D;
+        const v = (clientY - r.top - m.top) / m.D;
+        if (u >= -0.5 && u <= 1.5 && v >= -0.5 && v <= 1.5) {
+          rect.x = u - rect.w / 2;
+          rect.y = v - rect.h / 2;
+        }
+      }
+    }
+    handlers.onAddTextBox(l.id, {
+      rect, layout: preset.layout, fontSize: preset.fontSize, fill: preset.fill,
+    });
+  }
+
+  /* 画布空白处右键：文本模式下新建文本框（与图层卡同一套五项分布） */
+  function initCanvasMenu() {
+    const wrap = $('canvas-wrap');
+    if (!wrap) return;
+    wrap.addEventListener('contextmenu', e => {
+      const st = getState && getState();
+      if (!st || st.layerMode !== 'text') return;
+      if (e.target.closest('.box-hit, #box-menu, .ctx-menu')) return;
+      e.preventDefault();
+      const items = [
+        ['straight', '直排'], ['archUp', '上弧线'], ['archDown', '下弧线'],
+        ['ring', '整圈环字'], ['diagonal', '斜排'],
+      ].map(([kind, label]) => ({
+        label,
+        onSelect: () => createBoxWithLayout(kind, null, e.clientX, e.clientY),
+      }));
+      NS.contextMenu.open({ x: e.clientX, y: e.clientY, ariaLabel: '新建文本框', items });
+    });
   }
 
   /* 布局参考线：由 text-layout-v4 的字形中心生成，保证任意布局都穿字心。 */
@@ -654,6 +731,7 @@
     handlers = opts.handlers;
     root = $('sel-overlay');
     buildMenu();
+    initCanvasMenu();
     document.addEventListener('pointerdown', e => {
       if (!menu || menu.hidden) return;
       if (menu.contains(e.target)) return;

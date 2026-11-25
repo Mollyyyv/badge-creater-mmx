@@ -317,6 +317,66 @@
     ];
   }
 
+  /* ==================== 五种分布的「新建文本框」初始几何 ====================
+   * 唯一真源：UI（图层卡右键 / 画布右键 / 框菜单）只允许调用本函数，
+   * 不得各自硬编码 rect / 字号 / 布局参数。数值与方案 03 分册表 3-2 一致。 */
+  const BOX_PRESET = {
+    straight: {
+      rect: { x: 0.36, y: 0.44, w: 0.28, h: 0.12 }, fontSize: 96,
+      layout: { kind: 'straight', flowAngle: 0, glyphSkew: 0 },
+    },
+    archUp: {
+      rect: { x: 0.28, y: 0.28, w: 0.44, h: 0.20 }, fontSize: 88,
+      layout: { kind: 'archUp', curvature: 50, orientation: 'out' },
+    },
+    archDown: {
+      rect: { x: 0.28, y: 0.50, w: 0.44, h: 0.20 }, fontSize: 88,
+      layout: { kind: 'archDown', curvature: 50, orientation: 'out' },
+    },
+    ring: {
+      rect: { x: 0.25, y: 0.25, w: 0.50, h: 0.50 }, fontSize: 72,
+      layout: {
+        kind: 'ring', radius: 0.35, startAngle: 0, direction: 'cw',
+        spread: 'full', orientation: 'out',
+      },
+    },
+    diagonal: {
+      rect: { x: 0.32, y: 0.40, w: 0.36, h: 0.16 }, fontSize: 96,
+      layout: { kind: 'diagonal', flowAngle: 30, glyphSkew: 0 },
+    },
+  };
+
+  /* 按布局分布生成一个「新建文本框」初始框（已 clamp；id 仅占位，由 addTextBox 重编号） */
+  function boxPresetForLayout(kind, opts) {
+    const k = LAYOUT_KINDS.includes(kind) ? kind : 'straight';
+    const o = opts || {};
+    const p = BOX_PRESET[k];
+    const b = defaultBox('b1');
+    b.content = '';
+    b.fit = 'text';
+    if (o.font) b.font = o.font;
+    b.fontSize = num(o.fontSize, p.fontSize);
+    b.fill = o.fill ? clone(o.fill) : { type: 'solid', color: '#ffcc66' };
+    b.material = o.material != null ? o.material : 0;
+    b.rect = Object.assign({}, p.rect, o.rect || {});
+    b.layout = Object.assign({}, b.layout, p.layout);
+    return clampBox(b);
+  }
+
+  /* 在有序 id 列表中移动某项到目标项之前/之后；纯函数，不修改入参。
+   * placeAfter = true：放到目标之后（数组更靠后 = 更高层）。 */
+  function moveIdTo(ids, dragId, targetId, placeAfter) {
+    const src = Array.isArray(ids) ? ids.slice() : [];
+    const from = src.indexOf(dragId);
+    const ti = src.indexOf(targetId);
+    if (from < 0 || ti < 0 || dragId === targetId) return src;
+    src.splice(from, 1);
+    const anchor = src.indexOf(targetId);
+    if (anchor < 0) return Array.isArray(ids) ? ids.slice() : [];
+    src.splice(placeAfter ? anchor + 1 : anchor, 0, dragId);
+    return src;
+  }
+
   /* ==================== 契约 v2：约束夹紧 + v1 → v2 迁移 ==================== */
 
   /* 按总册 §3.3 约束表逐字段夹紧；未知字段不受影响（仍在对象上） */
@@ -560,6 +620,7 @@
     defaultLayer, defaultBox, createPresets, serialize, deserialize, resolveAnchor,
     isDirtyShape, isDirtyBoxShape, boxShapeSig, layerShapeSig,
     clampLayer, clampBox, migrateV1toV2, migrateV2toV3, boxFromLayer,
+    boxPresetForLayout, moveIdTo,
     SHAPE_KEYS, BOX_SHAPE_KEYS, CONTENT_MAX, LAYOUT_KINDS, BOX_MAX, LAYER_MAX, BASE,
   };
 })();

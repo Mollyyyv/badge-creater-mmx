@@ -651,7 +651,48 @@
     NS.ui.updateTextPanel();
   }
 
-  /* 参数调试抽屉：只展开面板，不改变 layerMode（进入/幽灵化仍由点卡片主体触发） */
+  /* 清空图案层：保留文本层与底板，不写历史（SVG 不在撤销快照内），也不清空历史栈 */
+  function clearPattern() {
+    state.parsed = null;
+    state.geom = null;
+    state.effectiveMode = null;
+    state.svgName = '';
+    state.svgText = '';
+    state.svgSource = 'local-upload';
+    state.region = null;
+    state.svgSig = '';
+    state.fill = { tool: 'off', color: state.fill.color, fills: {}, on: false, history: [] };
+    state.regionGraph = null;
+    state.selection = { ids: new Set(), hover: 0 };
+    applyRegionTextures();
+    NS.renderer.setFillMode(false);
+    NS.renderer.setPaint(null);
+    NS.ui.setFileInfoCleared();
+    NS.ui.setThumb(null);
+    NS.ui.updateFill();
+    rebuildSdf();
+  }
+
+  /* 清空底板层：关闭 + 复位（可撤销：历史快照含 base 配置） */
+  function clearBase() {
+    withHistory('清空底板', () => {
+      state.base = {
+        enabled: false, shape: 'circle', borderWidth: 28,
+        borderMaterial: 'gold', fillColor: [0.5, 0.38, 0.84],
+      };
+      state.baseTransform = { x: 0, y: 0, scale: 1.2, rotation: 0 };
+      state.baseSdf = null;
+      fitOnNextBuild = true;
+      NS.ui.updateBase();
+      NS.ui.updateLayerBar();
+      sync();
+      scheduleRebuild();
+    });
+    NS.ui.toast('已清空底板（可在参数面板重新启用）', 'ok');
+  }
+
+  /* 参数浮窗唯一入口：ensureLayerParams / openLayerParams / closeLayerParams（勿重复定义）。
+   * 只展开面板，不改变 layerMode（进入/幽灵化仍由点卡片主体触发）。 */
   function openLayerParams(id) {
     if (!id) return closeLayerParams();
     if (id !== 'base' && id !== 'pattern') {
@@ -674,39 +715,10 @@
     if (NS.ui.closeLayerParams) NS.ui.closeLayerParams();
   }
 
-  /* 确保某层参数抽屉处于打开状态（新建框时用，避免 toggle 语义把已开的抽屉关掉） */
+  /* 确保某层参数浮窗处于打开状态（新建框时用，避免 toggle 语义把已开的浮窗关掉） */
   function ensureLayerParams(id) {
     if (state.paramsLayerId !== id) openLayerParams(id);
     else if (NS.ui.showLayerParams) NS.ui.showLayerParams(id);
-  }
-
-  /* 确保某层参数抽屉处于打开状态（新建框时用，避免 toggle 语义把已开的抽屉关掉） */
-  function ensureLayerParams(id) {
-    if (state.paramsLayerId !== id) openLayerParams(id);
-    else if (NS.ui.showLayerParams) NS.ui.showLayerParams(id);
-  }
-
-  /* 参数调试抽屉：只展开面板，不改变 layerMode（进入/幽灵化仍由点卡片主体触发） */
-  function openLayerParams(id) {
-    if (!id) return closeLayerParams();
-    if (id !== 'base' && id !== 'pattern') {
-      const l = findTextLayer(id);
-      if (!l) return closeLayerParams();
-      if (state.textSelection !== id) {
-        state.textSelection = id;
-        state.selectedBoxIds = (l.boxes && l.boxes.length) ? [l.boxes[0].id] : [];
-      }
-    }
-    if (state.paramsLayerId === id) return closeLayerParams();
-    state.paramsLayerId = id;
-    if (NS.ui.showLayerParams) NS.ui.showLayerParams(id);
-    if (NS.ui.updateLayerStack) NS.ui.updateLayerStack();
-    if (id !== 'base' && id !== 'pattern') NS.ui.updateTextPanel();
-  }
-
-  function closeLayerParams() {
-    state.paramsLayerId = null;
-    if (NS.ui.closeLayerParams) NS.ui.closeLayerParams();
   }
 
   function selectTextLayer(id) {
@@ -1197,6 +1209,14 @@
       textLayers: NS.textLayers.serialize(state.textLayers),
       patternTransform: { ...state.patternTransform },
       baseTransform: { ...state.baseTransform },
+      /* 底板配置用于「清空底板」的撤销；不改变既有快照语义，旧快照缺该字段时跳过 */
+      base: {
+        enabled: state.base.enabled,
+        shape: state.base.shape,
+        borderWidth: state.base.borderWidth,
+        borderMaterial: state.base.borderMaterial,
+        fillColor: [...state.base.fillColor],
+      },
       fills: { ...state.fill.fills },
       regions: state.regionGraph ? state.regionGraph.regions.map(r => ({
         id: r.id, name: r.name, colorOverride: r.colorOverride, material: r.material,
@@ -1213,9 +1233,24 @@
 
   function restoreHistorySnapshot(snap) {
     if (!snap) return;
+    const prevBase = JSON.stringify([
+      state.base.enabled, state.base.shape, state.base.borderWidth,
+      state.base.borderMaterial, state.base.fillColor,
+    ]);
     state.textLayers = NS.textLayers.deserialize(snap.textLayers || []);
     state.patternTransform = { ...snap.patternTransform };
     state.baseTransform = { ...snap.baseTransform };
+    if (snap.base) {
+      state.base.enabled = !!snap.base.enabled;
+      state.base.shape = snap.base.shape || 'circle';
+      state.base.borderWidth = Number.isFinite(snap.base.borderWidth) ? snap.base.borderWidth : 28;
+      state.base.borderMaterial = snap.base.borderMaterial || 'gold';
+      state.base.fillColor = Array.isArray(snap.base.fillColor) ? [...snap.base.fillColor] : [0.5, 0.38, 0.84];
+    }
+    const nextBase = JSON.stringify([
+      state.base.enabled, state.base.shape, state.base.borderWidth,
+      state.base.borderMaterial, state.base.fillColor,
+    ]);
     state.fill.fills = { ...(snap.fills || {}) };
 
     if (state.regionGraph && Array.isArray(snap.regions)) {
@@ -1249,6 +1284,10 @@
     state.boxVersion = {};
     state.textAtlas = null;
     for (const l of state.textLayers) refreshLayerBoxes(l, true);
+    if (nextBase !== prevBase) {
+      if (NS.ui.updateBase) NS.ui.updateBase();
+      scheduleRebuild({ skipShape: true });
+    }
     syncTextPass();
     sync();
     if (NS.ui.updateTextPanel) NS.ui.updateTextPanel();
@@ -1625,6 +1664,11 @@
         const k = String(e.key || '').toLowerCase();
         if (k === 'z') { e.preventDefault(); e.shiftKey ? handlers.onRedo() : handlers.onUndo(); return; }
         if (k === 'y') { e.preventDefault(); handlers.onRedo(); return; }
+        /* 复制选中文本层：仅在文本模式且已选层时拦截，其余交给浏览器复制 */
+        if (k === 'c' && handlers.onCopySelectedLayer && handlers.onCopySelectedLayer()) {
+          e.preventDefault();
+          return;
+        }
         if ((k === ']' || k === '[') && state.textSelection) {
           e.preventDefault();
           handlers.onMoveTextLayer(state.textSelection, k === ']' ? 1 : -1);
@@ -2391,12 +2435,43 @@
     onRemoveTextBox(layerId, boxId) { return withHistory('删除文本框', () => removeTextBox(layerId, boxId)); },
     onRemoveTextLayer(id) { return withHistory('删除文本层', () => removeTextLayer(id)); },
     onDuplicateTextLayer(id) { return withHistory('复制文本层', () => duplicateTextLayer(id)); },
+    /* 图层卡复制入口（固定层不可复制） */
+    onDuplicateLayer(id) {
+      if (id === 'base' || id === 'pattern' || id === 'group') return null;
+      if (!findTextLayer(id)) return null;
+      return withHistory('复制文本层', () => duplicateTextLayer(id));
+    },
+    /* 固定层「删除」= 清空：图案二次确认且不可撤销；底板可撤销 */
+    onClearLayer(id) {
+      if (id === 'pattern') {
+        const doClear = () => {
+          clearPattern();
+          NS.ui.toast('已清空图案，需要重新导入 SVG 才能恢复', 'warn');
+        };
+        if (!NS.ui.confirm) {
+          if (window.confirm('清空图案后需要重新导入才能恢复，是否继续？')) doClear();
+          return;
+        }
+        NS.ui.confirm({
+          title: '清空图案层？',
+          message: '移除后需要重新导入 SVG 才能恢复，文本层与底板不受影响。',
+          okText: '清空图案',
+          danger: true,
+        }).then(ok => { if (ok) doClear(); });
+        return;
+      }
+      if (id === 'base') clearBase();
+    },
+    /* Ctrl+C：只在文本模式且已选文本层时生效 */
+    onCopySelectedLayer() {
+      if (state.layerMode !== 'text' || !state.textSelection) return false;
+      if (!findTextLayer(state.textSelection)) return false;
+      return !!withHistory('复制文本层', () => duplicateTextLayer(state.textSelection));
+    },
     onMoveTextLayer(id, delta) { return withHistory('移动文本层', () => moveTextLayer(id, delta)); },
     onMoveTextLayerTo(id, to) { return withHistory('重排文本层', () => moveTextLayerTo(id, to)); },
     onSelectTextLayer(id) { selectTextLayer(id); },
     onSetLayerMode(mode) { setLayerMode(mode); },
-    onOpenLayerParams(id) { openLayerParams(id); },
-    onCloseLayerParams() { closeLayerParams(); },
     onOpenLayerParams(id) { openLayerParams(id); },
     onCloseLayerParams() { closeLayerParams(); },
     onEnterLayer(id) {

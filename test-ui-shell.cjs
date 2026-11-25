@@ -1,0 +1,116 @@
+/*!
+ * test-ui-shell.cjs — 界面布局与交互重构的静态契约（不依赖浏览器）
+ * 覆盖：等宽页签、图层卡图标、浮窗单壳/portal、导出弹层、右键五分布、
+ *       Ctrl+C、历史快照 base、主进程重复函数去重。
+ * 运行：node test-ui-shell.cjs    （退出码 0 = 全绿）
+ */
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const ROOT = __dirname;
+const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
+const html = read('index.html');
+const css = read('css/style.css');
+const ui = read('js/ui.js');
+const main = read('js/main.js');
+const stack = read('js/layer-stack.js');
+const overlay = read('js/selection-overlay.js');
+const layers = read('js/text-layers.js');
+const menu = read('js/context-menu.js');
+const help = read('js/help.js');
+
+let pass = 0, fail = 0;
+function ok(cond, name) {
+  if (cond) { pass++; console.log('  ok  ' + name); }
+  else { fail++; console.log('  FAIL ' + name); }
+}
+
+/* 1. 左栏等宽页签 */
+ok(/\.side-tabbar\s*\{[^}]*display:\s*grid/s.test(css), 'CSS：side-tabbar 使用 grid');
+ok(/\.side-tabbar\s*\{[^}]*grid-template-columns:\s*1fr\s+1fr\s+28px/s.test(css),
+  'CSS：两页签 1fr 1fr + 折叠列 28px');
+ok(/\.side-tab\s*\{[^}]*min-width:\s*0/s.test(css), 'CSS：side-tab 允许收缩');
+
+/* 2. 工具栏复制/删除已移除，图标进入图层卡 */
+ok(!/id="btn-layer-dup"/.test(html), 'index.html 无 #btn-layer-dup');
+ok(!/id="btn-layer-del"/.test(html), 'index.html 无 #btn-layer-del');
+ok(/layer-copy/.test(stack) && /layer-del/.test(stack), 'layer-stack.js 渲染复制/删除图标');
+ok(/onDuplicateLayer/.test(stack), 'layer-stack.js 转发 onDuplicateLayer');
+ok(/onClearLayer/.test(stack), 'layer-stack.js 转发 onClearLayer');
+ok(/onRemoveTextLayer/.test(stack), 'layer-stack.js 删除文本层走 onRemoveTextLayer');
+ok(!/btn-layer-dup|btn-layer-del/.test(stack), 'layer-stack.js 不再绑定工具栏复制/删除');
+
+/* 3. 列表顺序与拖拽 */
+ok(/\.slice\(\)\.reverse\(\)/.test(stack), 'layer-stack.js 文本层倒序渲染（上层在前）');
+ok(/NS\.textLayers\.moveIdTo/.test(stack), 'layer-stack.js 拖拽使用 moveIdTo');
+ok(/function moveIdTo/.test(layers) && /moveIdTo,/.test(layers), 'text-layers.js 导出 moveIdTo');
+ok(/function boxPresetForLayout/.test(layers) && /boxPresetForLayout,/.test(layers),
+  'text-layers.js 导出 boxPresetForLayout');
+
+/* 4. 参数浮窗 */
+ok(/id="layer-params-drawer"/.test(html), 'index.html 保留 #layer-params-drawer');
+ok(!/lpd-head|lpd-kind|lpd-name/.test(html), 'index.html 去掉图层名壳（lpd-head/kind/name）');
+ok(/id="lpf-grip"/.test(html), 'index.html 有拖拽握把 #lpf-grip');
+ok(/id="lpd-close"/.test(html), 'index.html 保留 #lpd-close');
+ok(/\.layer-params-drawer\s*\{[^}]*position:\s*fixed/s.test(css), 'CSS：浮窗 position fixed');
+ok(/\.layer-params-drawer \.sec\s*\{[^}]*border:\s*0/s.test(css), 'CSS：浮窗内层卡边框归零（单壳）');
+ok(/\.lpf-grip\s*\{/.test(css) && /\.lpd-close\s*\{/.test(css), 'CSS：握把/关闭按钮样式存在');
+ok(/document\.body\.appendChild\(draw\)/.test(ui), 'ui.js 把浮窗 portal 到 body');
+ok(/function initParamFloat/.test(ui) && /function startFloatDrag/.test(ui), 'ui.js 浮窗拖拽实现存在');
+ok(/function placeFloat/.test(ui) && /function clampFloatPos/.test(ui), 'ui.js 定位/夹紧实现存在');
+ok(!/drawer\.scrollIntoView/.test(ui), 'ui.js 不再 scrollIntoView 浮窗');
+ok(!/lpd-kind|lpd-name/.test(ui), 'ui.js 不再写图层名壳节点');
+
+/* 5. 固定层清空与历史 */
+ok(/onClearLayer/.test(main) && /clearPattern/.test(main) && /clearBase/.test(main),
+  'main.js 有清空图案/底板实现');
+ok(/NS\.ui\.confirm/.test(main), 'main.js 图案清空走确认框');
+ok(/base:\s*\{[\s\S]{0,200}enabled:\s*state\.base\.enabled/.test(main), '历史快照包含 base 配置');
+ok(/nextBase !== prevBase/.test(main), '历史恢复按 base 是否变化触发重建');
+ok(/function confirmDialog/.test(ui) && /confirm:\s*confirmDialog/.test(ui), 'ui.js 导出 confirm()');
+
+/* 6. Ctrl+C 与去重 */
+ok(/onCopySelectedLayer/.test(main), 'main.js 有 onCopySelectedLayer');
+ok(/k === 'c'[\s\S]{0,120}onCopySelectedLayer/.test(main), '快捷键 Ctrl+C 接入复制层');
+ok((main.match(/function openLayerParams/g) || []).length === 1, 'openLayerParams 只定义 1 次');
+ok((main.match(/function closeLayerParams/g) || []).length === 1, 'closeLayerParams 只定义 1 次');
+ok((main.match(/function ensureLayerParams/g) || []).length === 1, 'ensureLayerParams 只定义 1 次');
+ok((main.match(/onOpenLayerParams\(id\)/g) || []).length === 1, 'handlers 中 onOpenLayerParams 只 1 处');
+
+/* 7. 右键菜单 + 五分布 */
+ok(/js\/context-menu\.js/.test(html), 'index.html 引入 context-menu.js');
+ok(/NS\.contextMenu\s*=\s*\{\s*open,\s*close,\s*isOpen/.test(menu), 'context-menu.js 导出 open/close/isOpen');
+ok(/ctx-menu/.test(menu) && /submenu/.test(menu), 'context-menu.js 支持二级菜单');
+ok(/contextmenu/.test(stack), 'layer-stack.js 有卡片右键');
+ok(/data-newbox="straight"/.test(overlay) && /data-newbox="archUp"/.test(overlay) &&
+  /data-newbox="archDown"/.test(overlay) && /data-newbox="ring"/.test(overlay) &&
+  /data-newbox="diagonal"/.test(overlay), '框菜单含五种分布 chip');
+ok(/initCanvasMenu/.test(overlay) && /createBoxWithLayout/.test(overlay),
+  'selection-overlay.js 有画布右键与五分布创建');
+ok(/boxPresetForLayout/.test(overlay) || /boxPresetForLayout/.test(stack),
+  '新建框走 boxPresetForLayout');
+
+/* 8. 顶栏与导出弹层 */
+const header = (html.match(/<header class="topbar">[\s\S]*?<\/header>/) || [''])[0];
+ok(header && !/sel-export-format/.test(header), '顶栏直接子元素无导出格式控件');
+ok(header && !/sel-export-res/.test(header), '顶栏无导出分辨率控件');
+ok(/id="export-pop"/.test(html), 'index.html 有 #export-pop');
+ok(/id="sel-export-format"/.test(html) && /id="sel-export-bg"/.test(html) &&
+  /id="sel-export-quality"/.test(html) && /id="sel-export-res"/.test(html),
+  '导出弹层保留四个控件 id');
+ok(/id="btn-export-confirm"/.test(html), '导出弹层有确认按钮');
+ok(/\.export-pop\s*\{[^}]*position:\s*fixed/s.test(css), 'CSS：导出弹层 fixed');
+ok(/\.topbar \.btn\s*\{[^}]*font-size:\s*13\.5px/s.test(css), 'CSS：顶栏按钮 13.5px');
+ok(/\.topbar \.btn\s*\{[^}]*color:\s*#fff/s.test(css), 'CSS：顶栏按钮白字');
+ok(/function initExportPopover/.test(ui) && /function openExportPop/.test(ui), 'ui.js 导出弹层实现');
+ok(/btn-export'\)\.addEventListener\('click', \(\) => handlers\.onExport\(\)\)/.test(ui) === false,
+  'ui.js 不再让导出按钮直接触发导出');
+ok(/导出图片/.test(ui) && !/导出透明 PNG/.test(ui), 'ui.js 导出按钮文案统一为「导出图片」');
+
+/* 9. 帮助文案 */
+ok(/Ctrl\+C/.test(help), 'help.js 说明 Ctrl+C');
+ok(/右键文本图层卡|右键.*画布/.test(help), 'help.js 说明右键新建文本框');
+ok(!/悬停.*参数调试/.test(help), 'help.js 不再写「悬停卡片点参数调试」');
+
+console.log('\n' + pass + '/' + (pass + fail) + ' 通过');
+process.exit(fail ? 1 : 0);

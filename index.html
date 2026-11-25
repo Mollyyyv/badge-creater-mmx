@@ -811,22 +811,9 @@ void main() {
     <span class="plabel" id="export-progress-label"></span>
     <button class="btn ghost" id="btn-toggle-panel" title="显示 / 隐藏参数面板">收起参数</button>
     <button class="btn ghost" id="btn-toggle-snapshot" title="显示 / 隐藏快照面板">关闭快照</button>
-    <select id="sel-export-format" title="导出格式">
-      <option value="png" selected>PNG（透明）</option>
-      <option value="jpeg">JPEG（白底）</option>
-      <option value="webp">WebP（透明）</option>
-    </select>
-    <select id="sel-export-bg" title="导出背景">
-      <option value="transparent" selected>透明</option>
-      <option value="white">白底</option>
-    </select>
-    <input id="sel-export-quality" type="number" min="0.6" max="1" step="0.05" value="0.92" title="JPEG/WebP 质量" style="width:64px">
-    <select id="sel-export-res" title="导出分辨率（导出前重新生成高分辨率 SDF）">
-      <option value="1024">1024×1024</option>
-      <option value="2048" selected>2048×2048</option>
-      <option value="4096">4096×4096</option>
-    </select>
-    <button class="btn primary" id="btn-export" title="按当前图层显隐导出（所见即所得），请先检查图层状态">导出图片</button>
+    <button class="btn primary" id="btn-export"
+            title="打开导出设置（按当前图层显隐导出）"
+            aria-haspopup="dialog" aria-expanded="false" aria-controls="export-pop">导出图片</button>
   </header>
 
   <main class="main">
@@ -842,21 +829,17 @@ void main() {
         <div class="layer-toolbar">
           <button class="btn" id="btn-layer-new-text" title="新建文本层（Ctrl+Alt+N）">＋ 文本层</button>
           <button class="btn" id="btn-text-add-box" style="flex:1" title="在本层新建文本框">＋ 文本框</button>
-          <button class="btn" id="btn-layer-dup" title="复制当前文本层" style="font-size:11px;padding:4px 6px">复制</button>
-          <button class="btn" id="btn-layer-del" title="删除当前文本层" style="font-size:11px;padding:4px 6px">删除</button>
         </div>
         <div id="text-presets" class="layer-presets"></div>
         <div class="layer-list" id="layer-list" role="listbox" aria-label="图层栈"></div>
         <div class="layer-empty" id="layer-empty" hidden>还没有文本层：点「＋ 文本层」开始</div>
 
-        <!-- 参数调试抽屉：承载从「素材与参数」迁移来的图层参数卡 -->
-        <section class="layer-params-drawer" id="layer-params-drawer" hidden aria-label="图层参数调试">
-          <header class="lpd-head">
-            <span class="lpd-kind" id="lpd-kind">图层</span>
-            <span class="lpd-name" id="lpd-name"></span>
-            <span class="lpd-sub">参数调试</span>
-            <button type="button" class="lpd-close" id="lpd-close" aria-label="关闭参数调试">×</button>
-          </header>
+        <!-- 参数调试浮窗：body 级 fixed，初始化时 portal 到 document.body；
+             只有一层卡壳，内部 details 的边框/阴影归零（见 02 分册） -->
+        <section class="layer-params-drawer" id="layer-params-drawer"
+                 hidden role="dialog" aria-modal="false" aria-label="图层参数调试">
+          <span class="lpf-grip" id="lpf-grip" title="拖动移动面板" aria-label="拖动移动面板">⠿</span>
+          <button type="button" class="lpd-close" id="lpd-close" aria-label="关闭参数调试">×</button>
           <div class="lpd-body" id="layer-param-slot"></div>
         </section>
         <div class="layer-footer">
@@ -1370,6 +1353,55 @@ void main() {
 
 <div class="drop-overlay" id="drop-overlay">松开以导入 SVG</div>
 <div class="toast" id="toast"></div>
+
+<!-- 导出设置弹层：body 级 fixed，原四个控件 id 原样保留（main.js 仍按 id 读取） -->
+<div class="export-pop" id="export-pop" role="dialog" aria-label="导出设置" hidden>
+  <div class="ep-head">
+    <span class="ep-title">导出设置</span>
+    <button class="ep-close" id="export-pop-close" type="button" aria-label="关闭导出设置">×</button>
+  </div>
+  <div class="ep-body">
+    <label class="ep-row">
+      <span class="ep-lbl">格式</span>
+      <select id="sel-export-format" title="导出格式">
+        <option value="png" selected>PNG（透明）</option>
+        <option value="jpeg">JPEG（白底）</option>
+        <option value="webp">WebP（透明）</option>
+      </select>
+    </label>
+    <label class="ep-row">
+      <span class="ep-lbl">分辨率</span>
+      <select id="sel-export-res" title="导出分辨率（导出前重新生成高分辨率 SDF）">
+        <option value="1024">1024×1024</option>
+        <option value="2048" selected>2048×2048</option>
+        <option value="4096">4096×4096</option>
+      </select>
+    </label>
+    <label class="ep-row">
+      <span class="ep-lbl">背景</span>
+      <select id="sel-export-bg" title="导出背景">
+        <option value="transparent" selected>透明</option>
+        <option value="white">白底</option>
+      </select>
+    </label>
+    <label class="ep-row">
+      <span class="ep-lbl">质量</span>
+      <input id="sel-export-quality" type="number" min="0.6" max="1" step="0.05" value="0.92" title="JPEG/WebP 质量">
+      <span class="ep-unit">JPEG / WebP</span>
+    </label>
+    <div class="ep-sep"></div>
+    <div class="ep-file">
+      <span class="ep-lbl">文件名</span>
+      <code id="export-name-preview">徽章-2048px.png</code>
+    </div>
+    <p class="ep-hint">导出按当前图层显隐生成（所见即所得）；大分辨率会重新生成 SDF，耗时更长。</p>
+  </div>
+  <div class="ep-ops">
+    <button class="btn" id="export-pop-cancel" type="button">取消</button>
+    <button class="btn primary" id="btn-export-confirm" type="button">导出</button>
+  </div>
+</div>
+
 <div id="param-stash" hidden></div>
 
 <script src="vendor/pixi-7.4.2.min.js"></script>
@@ -1392,6 +1424,7 @@ void main() {
 <script src="js/text-atlas.js"></script>
 <script src="js/history.js"></script>
 <script src="js/layer-thumb.js"></script>
+<script src="js/context-menu.js"></script>
 <script src="js/layer-stack.js"></script>
 <script src="js/text-gesture.js"></script>
 <script src="js/selection-overlay.js"></script>
