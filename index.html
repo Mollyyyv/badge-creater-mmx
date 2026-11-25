@@ -42,7 +42,10 @@ uniform vec2 uPaintUvOffset;
  * （真机报错 "Index expression can only contain const or loop symbols"），
  * 故材质预设与区域高度统一打包进一张 256×2 的 LUT 纹理 uRegionLut（texture2D 动态 UV 合法）：
  * 第 0 行（v=0.25）= 区域 id → 高度偏移（R，byte 0..255 → px@2048，乘 uRegionHeightScale）；
- * 第 1 行（v=0.75）= 材质预设，槽 s=1..6 占 texel [s*3 .. s*3+2]（打包见 regionize.regionLutPixels） */
+ * 第 1 行（v=0.75）= 材质预设，槽 s=1..6 每槽占 5 个 texel [s*5 .. s*5+4]
+ *   +0 rgb=基色 a=ambient / +1 diffuse,specular,metallic,roughness /
+ *   +2 shininess,ior,hueSpeed,holoStrength / +3 envStrength,sparkle,dispersion,transmission /
+ *   +4 facetScale,facetTilt,预留,预留        （打包见 regionize.regionLutPixels，STRIDE=5） */
 uniform sampler2D uRegionLut;
 /* 高度缩放：res/2048（与原 uniform 数组同步时的 s 一致） */
 uniform float uRegionHeightScale;
@@ -87,6 +90,18 @@ uniform float uHueSpeed;
 uniform float uHoloStrength;
 uniform float uTime;
 uniform float uAlbedoOn;
+
+/* v1.1 追加材质参数（与环境反射 / 碎面 / 火彩 / 假透底一一对应）。
+ * 六者同时为 0 时 shader 里的追加块整块跳过，已验收材质逐像素不变。
+ * 逐区域材质走 uRegionLut（stride 5），这里是全局图案材质的标量通路。 */
+uniform float uEnvStr;        /* 0..2  程序化环境反射强度 */
+uniform float uFacetScale;    /* 0..255 碎面格数（横跨图案内容 UV），0 = 关闭 */
+uniform float uFacetTilt;     /* 0..1  碎面倾斜幅度（切线斜率） */
+uniform float uSparkle;       /* 0..1  火花强度 */
+uniform float uDispersion;    /* 0..2  火彩色散强度 */
+uniform float uTransmission;  /* 0..1  假折射透底混合系数 */
+/* 材质优先（导入素材开关）：1 = 图案填充色不再覆盖材质基色 */
+uniform float uMatPriority;
 
 /* 程序化纹路参数 */
 uniform float uTexType;
@@ -139,6 +154,13 @@ uniform float uBmIor;
 uniform float uBmHoloOn;
 uniform float uBmHueSpeed;
 uniform float uBmHoloStrength;
+/* 边框材质的追加项（与图案同一套语义；边框通常不用碎面/透底，但保持结构对称） */
+uniform float uBmEnvStr;
+uniform float uBmFacetScale;
+uniform float uBmFacetTilt;
+uniform float uBmSparkle;
+uniform float uBmDispersion;
+uniform float uBmTransmission;
 
 /* 图层变换（内容 → 徽章 UV 的正向变换：b = R(rot)·((l−0.5)·scale) + 0.5 + off）
  * off 为 UV 位移（正 = 内容向右/下移动），rot = (cos, sin)，scale 为图层缩放 */
@@ -316,6 +338,29 @@ vec3 rgb2hsv(vec3 c) {
   return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
 }
 
+/* ===== 程序化环境（v1.1，无纹理）=====
+ * 金属没有漫反射，画面亮度全靠「反射环境 + 高光」；原来只有一盏灯 → 粗糙度不参与成像、
+ * 六种材质只能靠底色区分。这里用解析式摄影棚近似一张 HDRI：
+ *   ① 天空-地面梯度（R.y）→ 给金属体积感
+ *   ② 主光柔光箱（方向 = uLightDir）→ 迎光斜面出现反射带
+ *   ③ 背墙补反（-L 方向）→ 背光面不死黑
+ * 常量写成 const，不占 uniform 预算；rough 越大 lobe 越宽、峰值越低（能量守恒的近似）。 */
+const float ENV_BASE = 0.03;
+const float ENV_SKY  = 0.16;
+const float ENV_BOX  = 0.55;
+const float ENV_BACK = 0.10;
+const float ENV_EDGE = 0.55;
+
+float envLobe(vec3 R, float rough) {
+  float r = clamp(rough, 0.02, 1.0);
+  /* 屏幕 y 向下，故 R.y < 0 = 朝上（迎光侧） */
+  float sky = smoothstep(ENV_EDGE, -ENV_EDGE, R.y);
+  float shin = mix(60.0, 1.0, r);
+  float box = pow(max(dot(R, normalize(uLightDir)), 0.0), shin) * mix(1.0, 0.25, r);
+  float back = pow(max(dot(R, normalize(vec3(-uLightDir.xy, -0.5))), 0.0), mix(3.0, 1.0, r));
+  return ENV_BASE + ENV_SKY * sky + ENV_BOX * box + ENV_BACK * back;
+}
+
 /* 材质参数包：图案与底座边框两套独立材质经 Mat 传入 shade，光照逻辑复用。
  * 结构体定义与构造必须置于 shade 之前（GLSL ES 1.00 无隐式原型） */
 struct Mat {
@@ -331,20 +376,31 @@ struct Mat {
   float hueSpeed;
   float holoStrength;
   float metalFill;
+  /* v1.1 追加（顺序锁定，构造点必须逐字对应） */
+  float envStrength;
+  float sparkle;
+  float dispersion;
+  float transmission;
+  float facetScale;
+  float facetTilt;
 };
 /* 图案材质：线稿模式下宽化高光（金属 shininess 高，倾斜线面否则完全吃不到高光），
  * 并开启斜面金属补光；实心底板 uLineMode = 0 → 与原参数完全一致 */
 Mat matShape() {
   float shin = mix(uShininess, max(5.0, uShininess * 0.22), uLineMode);
   return Mat(uBaseColor, uAmbient, uDiffuse, uSpecular, shin, uMetallic,
-    uRoughness, uIor, uHoloOn, uHueSpeed, uHoloStrength, uLineMetalFill);
+    uRoughness, uIor, uHoloOn, uHueSpeed, uHoloStrength, uLineMetalFill,
+    uEnvStr, uSparkle, uDispersion, uTransmission, uFacetScale, uFacetTilt);
 }
 Mat matBase() {
   return Mat(uBmBaseColor, uBmAmbient, uBmDiffuse, uBmSpecular, uBmShininess, uBmMetallic,
-    uBmRoughness, uBmIor, uBmHoloOn, uBmHueSpeed, uBmHoloStrength, 0.0);
+    uBmRoughness, uBmIor, uBmHoloOn, uBmHueSpeed, uBmHoloStrength, 0.0,
+    uBmEnvStr, uBmSparkle, uBmDispersion, uBmTransmission, uBmFacetScale, uBmFacetTilt);
 }
 /* 图案材质：开启 albedo 时，仅对「有彩色（非黑白灰）的不透明像素」用导入原色覆盖基色；
- * 黑白线稿/描边仍用材质基色（金属），实现 P0-1 导入保色又不丢失金属线。 */
+ * 黑白线稿/描边仍用材质基色（金属），实现 P0-1 导入保色又不丢失金属线。
+ * 注意：本函数当前全仓无调用点（死代码，保留以免扩大改动面）；
+ *       若将来启用，必须同步 uMatPriority，否则「材质优先」开关对它无效。 */
 Mat matShapeShade(vec4 albedo) {
   Mat mt = matShape();
   if (uAlbedoOn > 0.5) {
@@ -359,12 +415,13 @@ Mat matShapeShade(vec4 albedo) {
 /* LUT 纹理采样（WebGL1 无动态数组索引，改用 texture2D 动态 UV）：
  * uRegionLut 为 256×2 RGBA8 + NEAREST，texel 中心 = (index + 0.5) / 256（不取整，线性插值无害）。
  *  - regionHeight：第 0 行 R = 高度偏移 byte，还原为 px@2048 后乘分辨率缩放 uRegionHeightScale
- *  - matLutFetch：第 1 行，槽 s 的 3 个 texel（行 0/1/2）分别取各组材质参数 */
+ *  - matLutFetch：第 1 行，每槽 STRIDE=5 个 texel（行 0..4）分别取各组材质参数
+ * 打包侧见 regionize.regionLutPixels；两边的乘数必须成对修改（test-materials.cjs 守护） */
 float regionHeight(float rid) {
   return texture2D(uRegionLut, vec2((clamp(rid, 0.0, 255.0) + 0.5) / 256.0, 0.25)).r * 255.0 * uRegionHeightScale;
 }
 vec4 matLutFetch(float s, float row) {
-  return texture2D(uRegionLut, vec2((s * 3.0 + row + 0.5) / 256.0, 0.75));
+  return texture2D(uRegionLut, vec2((s * 5.0 + row + 0.5) / 256.0, 0.75));
 }
 
 /* 逐区域材质（P1 区域级编辑）：槽 0 = inherit 走全局标量 uniform 现有路径，
@@ -372,12 +429,80 @@ vec4 matLutFetch(float s, float row) {
  * （值来自 NS.materials.PRESETS，LUT 打包见 regionize.regionLutPixels）。 */
 Mat matRegion(float slot) {
   if (slot < 0.5) return matShape();
-  float s = floor(slot + 0.5);
+  /* clamp 到 1..6：id 图 B 通道异常值（或占位白纹理）会解出越界槽，
+   * texture2D 的 CLAMP_TO_EDGE 会读到行尾垃圾 texel → 必须钳住 */
+  float s = clamp(floor(slot + 0.5), 1.0, 6.0);
   vec4 a = matLutFetch(s, 0.0);
   vec4 b = matLutFetch(s, 1.0);
   vec4 c = matLutFetch(s, 2.0);
+  vec4 d = matLutFetch(s, 3.0);
+  vec4 e = matLutFetch(s, 4.0);
   return Mat(a.rgb, a.a, b.x, b.y, c.x * 255.0, b.z, b.w, c.y * 2.55,
-             step(0.001, c.w), c.z * 2.0, c.w, uLineMetalFill);
+             step(0.001, c.w), c.z * 2.0, c.w, uLineMetalFill,
+             d.x * 2.0, d.y, d.z * 2.0, d.w, e.x * 255.0, e.y);
+}
+
+/* ===== 钻石增强（v1.1）=====
+ * 四层：碎面法线 → 假折射透底 → 火彩/火花 → 折射亮边。
+ * 门控：三个参数全为 0 时原样返回 → 其他材质零代价。
+ *
+ * mediump 红线（precision mediump float，10 位尾数）：
+ *   · 禁止 sin(大参数)（范围 ±2^14 会溢出）→ 用 Hoskins 无三角函数哈希，坐标先压到 <256
+ *   · pow 指数上限 96（再高在部分实现下直接归零，碎面会「全黑」）
+ *   · 禁用 dFdx/dFdy → 抗锯齿只能按已知分辨率做解析式淡出 */
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+/* badgeUv：徽章 UV（透底要回算底板 UV）
+ * puv    ：图案内容 UV（碎面频率域，随图层缩放/旋转）——定义在 UV 空间，故跨分辨率稳定
+ * m0     ：到图案边界的距离（px@当前分辨率），用于只在图案内部扰动
+ * N      ：几何法线；col：已由 shade() 算好的颜色 */
+vec3 facetEnhance(vec2 badgeUv, vec2 puv, float m0, vec3 N, vec3 col, Mat mt) {
+  if (mt.facetScale < 0.5 && mt.transmission < 0.001 && mt.sparkle < 0.001) return col;
+
+  /* ---- 1) 碎面：分片常量随机倾斜（锐利的面片边界正是「碎」的来源） ---- */
+  float fs = max(mt.facetScale, 1.0);
+  vec2 cell = floor(puv * fs);
+  float hA = hash12(cell);
+  float hB = hash12(cell + 19.19);
+  float ang = hA * 6.28318;
+  float mag = sqrt(hB) * mt.facetTilt;
+  vec2 tilt = vec2(cos(ang), sin(ang)) * mag;
+  /* 只在图案内部扰动：倒角/描边保留几何法线，否则外缘会「碎裂」 */
+  float inner = smoothstep(uEps, uEps * 8.0, m0);
+  /* 单元过小（<3px）时淡出：高 facetScale + 低分辨率下防摩尔纹（无 dFdx，用已知分辨率算） */
+  inner *= smoothstep(1.5, 3.0, uSdfSize / fs);
+  vec3 Nf = normalize(vec3(N.xy + tilt * inner, max(N.z, 0.02)));
+
+  /* ---- 2) 假折射透底：映出下方底板底色（1 次 SDF 采样区分「下方确有底板」） ---- */
+  if (mt.transmission > 0.001 && uBaseEnabled > 0.5) {
+    vec2 buv2 = layerUv(badgeUv, uBaseUvOff, uBaseUvScale, uBaseRot);
+    vec4 tb2 = texture2D(uBaseSdfTex, buv2);
+    float hasBase = step(-uAaPx, baseSolidDist(tb2));
+    vec3 underCol = uBaseFillColor * 1.15;              /* 折射提亮 */
+    float t = mt.transmission * hasBase * (0.55 + 0.45 * clamp(Nf.z, 0.0, 1.0));
+    col = mix(col, underCol, t);
+  }
+
+  /* ---- 3) 火彩 + 火花 ---- */
+  if (mt.sparkle > 0.001) {
+    vec3 H2 = normalize(uLightDir + vec3(0.0, 0.0, 1.0));
+    float sp = pow(max(dot(Nf, H2), 0.0), 96.0);
+    float spFill = pow(max(dot(Nf, normalize(uFillDir + vec3(0.0, 0.0, 1.0))), 0.0), 96.0) * 0.45;
+    /* 逐面色相：真实色散是 IOR 随波长变化，这里用面片哈希错开 RGB → 「火彩」 */
+    float hue = fract(hA + 0.37 * (Nf.x + Nf.y) * mt.dispersion);
+    vec3 fire = hsv2rgb(vec3(hue, 0.72, 1.0));
+    col += fire * (sp + spFill) * mt.sparkle * 1.6;
+  }
+
+  /* ---- 4) 折射亮边：掠射角提亮 ---- */
+  col += vec3(pow(1.0 - clamp(N.z, 0.0, 1.0), 3.0) * 0.30) * mt.transmission;
+
+  /* 追加项可能超 1.0；截断在 1.9 防止三通道同时饱和成白死块（总册 4.4） */
+  return min(col, vec3(1.9));
 }
 
 /* 简化 Blinn-Phong + 菲涅尔 + 全息色散（光照 uniform 全局共享，材质经 mt 传入） */
@@ -425,6 +550,20 @@ vec3 shade(vec3 N, Mat mt) {
    * 倾斜面拿不到高光时只剩环境色 → 近似黑。这里按倾斜程度补回基色，
    * 让线稿的每一段斜面都保持材质本色（图案层专属，底座 metalFill = 0）。 */
   col += mt.baseColor * (1.0 - max(N.z, 0.0)) * mt.metalFill;
+
+  /* ===== v1.1 追加项：环境反射 =====
+   * 严格「追加不修改」：上面所有行一字未动，这里只在 envStrength > 0 时叠加。
+   * envStrength = 0 时整块跳过，即便进入 +0.0 在 IEEE 下也不改数值
+   * → 黄金/白银/全息幻彩三个已验收材质逐像素不变（总册 M4）。
+   * 注意：原 F0（上方）是标量亮度、丢掉色相；金属的环境反射必须用**有色 F0**，
+   * 否则铜的反射不是橙色、铂金也压不暗 —— 故在此重建 vec3。 */
+  if (mt.envStrength > 0.001) {
+    vec3 F0v = mix(vec3(0.04), mt.baseColor, mt.metallic);
+    if (mt.ior > 1.0) { float tt = (mt.ior - 1.0) / (mt.ior + 1.0); F0v = vec3(tt * tt); }
+    vec3 R = reflect(-V, N);
+    float ev = envLobe(R, mt.roughness);
+    col += (F0v * ev + vec3(ev * 0.18) * fres) * mt.envStrength;
+  }
   return col;
 }
 
@@ -522,6 +661,9 @@ void main() {
     vec3 baseCol = (uTextColorOn > 0.5 && C.a > 0.5) ? C.rgb : mt.baseColor;
     if (uTextColorOn > 0.5 && C.a > 0.5) mt.baseColor = C.rgb;
     vec3 col = (uUnlit > 0.5) ? baseCol : shade(N, mt);
+    /* 钻石增强：拖动单个文本框时的 GPU 预览必须与主 Pass 同观感（否则松手会「跳变」）。
+     * m0 用 alpha 粗估"到边界距离"（框位图 R 通道是 UV 归一化距离，单位不同） */
+    if (uUnlit < 0.5) col = facetEnhance(badgeUv, luv, a * 40.0, N, col, mt);
     gl_FragColor = vec4(col * a, a);
     return;
   }
@@ -633,9 +775,13 @@ void main() {
     } else if (slot < 0.5 && uAlbedoOn > 0.5) {
       vec3 c = albedo.rgb;
       float chroma = max(max(abs(c.r - c.g), abs(c.g - c.b)), abs(c.b - c.r));
-      mt.baseColor = mix(mt.baseColor, c, step(0.05, chroma) * albedo.a);
+      /* 材质优先（uMatPriority = 1）时权重归零：图案填充色不再覆盖材质基色。
+       * OFF 时乘 1.0，与原式逐位相同。只作用于本分支（区域覆盖色 / 区域填色 / 文本层不受影响） */
+      mt.baseColor = mix(mt.baseColor, c, step(0.05, chroma) * albedo.a * (1.0 - uMatPriority));
     }
     col = shade(N, mt);
+    /* 钻石增强（碎面/火彩/假透底）：在其他材质上全为 0 → 原样返回 */
+    col = facetEnhance(badgeUv, puv, m0, N, col, mt);
     col = mix(col, paint.rgb, paintCov);
   }
 
@@ -726,6 +872,9 @@ void main() {
           <div class="dropzone" id="dropzone">拖拽 SVG 文件到这里<br><span class="dz-sub">或点击选择文件</span></div>
           <input type="file" id="file-input" accept=".svg,image/svg+xml" hidden>
           <div class="file-info" id="file-info">正在加载内置示例…</div>
+          <label class="check-row" title="开启后材质基色优先，图案填充色不再覆盖材质">
+            <input type="checkbox" id="chk-mat-priority"> 材质优先
+          </label>
           <img class="svg-thumb" id="svg-thumb" alt="原始矢量预览">
           <div class="btn-row">
             <button class="btn" id="btn-load-sample" style="flex:1">加载内置示例</button>

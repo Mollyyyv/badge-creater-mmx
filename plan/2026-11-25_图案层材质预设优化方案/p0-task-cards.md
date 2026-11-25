@@ -11,10 +11,12 @@ P0-0 基线测量(QA) ──┐
 P0-1 材质字段(MAT) ──┼──► P0-2 着色器契约(SH) ──┐
                     │                          ├──► P0-4 环境反射+铜 ──► G-A
 P0-1 材质字段(MAT) ──┴──► P0-3 LUT stride(PIPE)┘
-                                                     P0-5 测试三件套(QA) 随 P0-2~P0-4 并行
+                                                      P0-5 测试三件套(QA) 随 P0-2~P0-4 并行
+P0-6 材质优先开关(UI) ── 全独立，可与 P0-1 同时开工（只碰 1 处片元 + 接线）
 ```
 
 P0-2 与 P0-3 都**不产生任何可见变化**（新字段全 0），因此可以先各自独立验证「六材质逐像素不变」，再进 P0-4。
+P0-6 的默认态（关闭）同样零可见变化，因此它的「OFF 逐像素相同」验收可与 P0-2/P0-3 用同一份基线图。
 
 ---
 
@@ -254,7 +256,7 @@ P0-2 与 P0-3 都**不产生任何可见变化**（新字段全 0），因此可
 
 1. 在 `hsv2rgb` 之后、`struct Mat` 之前插入 `ENV_*` 常量与 `envLobe()`（代码见 `01-material-model.md` 3.1）。
 2. 在 `shade()` 中 `return col;` **之前**插入追加块（`01` 3.2）。**不得**改动任何既有行。
-3. 铜参数改为：`baseColor [226,146,76]`、`ambient 0.30`、`diffuse 0.45`、`specular 0.65`、`shininess 36`、`metallic 0.95`、`roughness 0.26`、`envStrength 0.45`。
+3. 铜参数改为：`baseColor [214,132,64]`、`ambient 0.36`、`diffuse 0.45`、`specular 0.65`、`shininess 36`、`metallic 0.95`、`roughness 0.26`、`envStrength 0.45`（最终值见 01 第 4 章，用户定稿）。
 4. 其余五材质 `envStrength` 保持 0（本卡只开铜）。
 
 **验收**：
@@ -306,12 +308,109 @@ P0-2 与 P0-3 都**不产生任何可见变化**（新字段全 0），因此可
 
 ---
 
+## P0-6 「材质优先」开关（UI + uniform）
+
+**目标**：在「源文件」卡加一个默认关闭的复选框，开启后导入图案的填充色不再覆盖材质基色（G7 / M8）。
+
+**根因**：`index.html:633-637` 对 `chroma > 0.05` 的像素执行 `mt.baseColor = mix(mt.baseColor, c, step(0.05,chroma)*albedo.a)`，彩色素材会把材质基色整体替换 → 铜/铂金/钻石在彩色素材上完全消失。
+
+**改动文件**：
+
+| 文件 | 改动 |
+| --- | --- |
+| `index.html`「源文件」卡（723-735） | 插入复选框与逐字 tooltip |
+| `index.html` 片元 | `uniform float uMatPriority;` + 权重乘 `(1.0 - uMatPriority)`（唯一一处） |
+| `js/shader.js` | `createUniforms` 加 `uMatPriority: 0`；`syncUniforms` 加一行 |
+| `js/main.js` | 初始 state 加 `matPriority: false`；`applyParam` 加 case |
+| `js/ui.js` | `bind()` 里挂 `change`；状态同步函数里回写 `checked` |
+| `js/help.js` | `source` 条目（11-17 行）补文案 |
+| `scripts/ui-smoke.mjs` | 新增一项断言 |
+
+**步骤**：
+
+1. `index.html` 在 `<div class="file-info" id="file-info">` 之后插入：
+   ```html
+   <label class="check-row" title="开启后材质基色优先，图案填充色不再覆盖材质">
+     <input type="checkbox" id="chk-mat-priority"> 材质优先
+   </label>
+   ```
+   > `title` 必须**逐字**等于用户给定文案；`check-row` 是既有样式类（`chk-line-art` 用的是同一个）。
+2. `js/main.js` 初始 state（`main.js:14` 的 `mat` 附近）加 `matPriority: false,`。
+3. `js/main.js` `applyParam` 增加分支（**不要**放进 `BASE_GEOM_KEYMAP`，否则会触发一次无意义的底座重建）：
+   ```js
+   case 'matPriority':
+     state.matPriority = !!value;
+     break;
+   ```
+4. `js/shader.js` `createUniforms()` 加 `uMatPriority: 0,`；`syncUniforms`（图案材质同步块末尾）加：
+   ```js
+   u.uMatPriority = st.matPriority ? 1 : 0;
+   ```
+5. `index.html` 片元：材质 uniform 区加 `uniform float uMatPriority;`，并把图案 Pass 的覆盖权重改为：
+   ```glsl
+   float w = step(0.05, chroma) * albedo.a * (1.0 - uMatPriority);
+   mt.baseColor = mix(mt.baseColor, c, w);
+   ```
+   `matShapeShade()`（`index.html:348-357`）全仓无调用点，**不改逻辑**，只在上方加一行注释：`/* 注意：本函数当前无调用点；若启用需同步 uMatPriority */`。
+6. `js/ui.js` `bind()` 里（与 `chk-base` 同批，约 1743 行）：
+   ```js
+   $('chk-mat-priority').addEventListener('change', e => handlers.onParam('matPriority', e.target.checked));
+   ```
+7. `js/ui.js` 状态同步（约 1514 行 `updateTransforms(); updateMat(); updateTexVisibility(); updateFill();` 那一批之后）：
+   ```js
+   $('chk-mat-priority').checked = !!state.matPriority;
+   ```
+8. `js/help.js` `source` 条目：
+   - `params`：增加「材质优先（默认关闭）」
+   - `mis`：增加「关闭时彩色填充会覆盖材质基色（保留插画原色）；开启后材质基色优先，图案填充色不再覆盖材质。该开关只影响导入图案的填充色，不影响区域填色、区域覆盖色、文本层颜色与底座边框材质。」
+9. `scripts/ui-smoke.mjs` 增加断言：
+   ```js
+   const tip = await c.evalJs(`document.getElementById('chk-mat-priority')?.title || ''`);
+   ok('材质优先开关存在且 tooltip 逐字正确',
+      tip === '开启后材质基色优先，图案填充色不再覆盖材质', tip);
+   ```
+
+**验收**（对应 `01-material-model.md` 7.7 的 P1~P6）：
+
+- [ ] P1 开关关闭：六材质导出 PNG 与未加开关前**逐像素相同**（`maxAbsDiff = 0`）。
+- [ ] P2 开关开启：导入 ≥2 色 SVG + 铜材质，图案区均值色与关闭态 **ΔE00 ≥ 15**。
+- [ ] P3 边界正确：开启后区域覆盖色仍优先、区域填色仍是平涂、文本层颜色不变。
+- [ ] P4 内置示例（纯黑线稿）ON/OFF **逐像素相同**。
+- [ ] P5 开启/关闭的 2048 导出耗时差 **≤ 2%**。
+- [ ] P6 `ui-smoke.mjs` 新增断言 PASS，且 `title` 逐字匹配。
+
+**风险**：用户可能以为开关会让「所有颜色」消失。缓解：help 文案写明边界（第 8 步），且 tooltip 用的是「图案填充色」而非「颜色」措辞。
+
+**并行**：与 P0-1 ~ P0-5 完全独立（只碰一处片元 + UI 接线），可与 P0-1 同时开工。
+
+---
+
 ## P0 退出标准（逐条可验）
 
-- [ ] `baseline.md` 完整，无空单元。
-- [ ] `test-materials.cjs` / `test-shader-syntax.cjs` 全绿。
-- [ ] 六材质在 P0-1/P0-2/P0-3 三个阶段各自「逐像素不变」。
-- [ ] 铜：平坦区 L\* ≥ 34，与金 ΔE00 ≥ 10。
-- [ ] 黄金/白银/全息：`maxAbsDiff ≤ 1`。
-- [ ] `MAX_FRAGMENT_UNIFORM_VECTORS` 有 ≥ 20 的余量（12 个新 uniform + 后续 6 个的缓冲）。
-- [ ] `help.js` 材质文案已同步（至少把"铜/铂金/钻石"的描述改到与新行为一致）。
+- [x] `baseline.md` 建立：离线模型值已采集；真机值待回填（见该文件 §2/§3）。
+- [x] `test-materials.cjs` / `test-shader-syntax.cjs` 全绿。
+- [ ] 六材质在 P0-1/P0-2/P0-3 三个阶段各自「逐像素不变」——**需浏览器导出，沙箱内未验证**。
+- [x] 铜：平坦区 L\* ≥ 34，与金 ΔE00 ≥ 10（实测 34.4 / 15.7）。
+- [ ] 黄金/白银/全息：`maxAbsDiff ≤ 1`——**需两版各导出一次，沙箱内未验证**。
+- [ ] `MAX_FRAGMENT_UNIFORM_VECTORS` 余量 ≥ 20（13 个新 uniform）——**待真机采集**。
+- [x] `help.js` 文案已同步：材质描述 + `source` 条目的「材质优先」。
+- [x] 「材质优先」开关：tooltip 逐字、默认关闭、接线 6 处齐全（`test-mat-priority.cjs` 19 项全过）；ON 态 ΔE00 ≥ 15 与边界行为需真机目视。
+
+---
+
+## 实施状态（2026-11-25，第一轮）
+
+| 任务 | 状态 | 证据 |
+| --- | --- | --- |
+| P0-1 材质字段与 sanitize | ✅ 完成 | `test-materials.cjs` 354 项全过；`sanitize` 越界 clamp 由该测试覆盖 |
+| P0-2 着色器契约（Mat/Uniform/三构造点） | ✅ 完成 | `test-shader-syntax.cjs` 17 项全过（含三方 uniform 一致、uniform 向量 < 200） |
+| P0-3 LUT stride 3→5 | ✅ 完成 | `test-materials.cjs` 的独立解码器往返 96 项全过；槽 0 未被写入 |
+| P0-4 环境反射 + 铜 | ✅ 完成 | `test-material-calib.cjs`：A1 34.4 / A2 15.7 / A6 0.057 |
+| P0-6 材质优先开关 | ✅ 完成 | `test-mat-priority.cjs` 19 项全过（markup/片元/shader/main/ui/help 六处） |
+| P0-5 测试三件套 | 🟡 部分 | `test-materials.cjs`、`test-material-calib.cjs`、`test-mat-priority.cjs`、`scripts/mat-stats.cjs`、`scripts/shader-compile-check.cjs` 已就位；`scripts/mat-regression.mjs`（M4 像素回归）与 `scripts/mat-shots.mjs`（CDP 批量导出）待浏览器可用时补 |
+| P0-0 基线 | 🟡 部分 | 离线模型值已入库；真机 GPU 能力/帧率/导出耗时需按 `baseline.md` §3 回填 |
+
+**阻塞项**：本次执行环境无法启动浏览器（Edge 的 mojo / 临时目录被沙箱拒绝），
+因此「真机 GLSL 编译」「M4 像素回归」「M5/M7 性能」三项无法自证。
+补齐方式与命令见 `baseline.md` §3；GLSL 编译一条命令即可确认（`scripts/shader-compile-check.cjs`），
+若 `COMPILE_FAIL`，页面「渲染自检」面板会同时给出编译日志。

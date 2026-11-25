@@ -12,6 +12,9 @@
   function defaultState() {
     return {
       mat: { ...NS.materials.PRESETS.gold, key: 'gold' },
+      /* 材质优先（导入素材开关）：true = 图案填充色不再覆盖材质基色。
+       * 纯渲染开关（只下发 uniform），不持久化、不进快照，重置回 false */
+      matPriority: false,
       tex: { type: 1, scope: 0, density: 10, depth: 2.2, blur: 0.35, angle: 30, falloff: 0.7 },
       layers: {
         chamferWidth: 24, chamferHeight: 22, chamferFalloff: 0.35,
@@ -156,7 +159,7 @@
   /* 把快照参数覆盖回当前状态（含材质细调、底座、图案层、光源），并触发重渲染 */
   function applySnapshotParams(p) {
     if (!p) return;
-    state.mat = { ...(NS.materials.PRESETS[p.mat.key] || NS.materials.PRESETS.gold), key: p.mat.key };
+    state.mat = NS.materials.sanitize({ ...(NS.materials.PRESETS[p.mat.key] || NS.materials.PRESETS.gold), key: p.mat.key });
     if (p.mat.specular != null) state.mat.specular = p.mat.specular;
     if (p.mat.metallic != null) state.mat.metallic = p.mat.metallic;
     if (p.mat.roughness != null) state.mat.roughness = p.mat.roughness;
@@ -1750,8 +1753,12 @@
   function applyParam(key, value) {
     switch (key) {
       case 'mat':
-        state.mat = { ...NS.materials.PRESETS[value], key: value };
+        state.mat = NS.materials.sanitize({ ...NS.materials.PRESETS[value], key: value });
         NS.ui.updateMat();
+        break;
+      case 'matPriority':
+        /* 纯渲染开关：只影响片元的 albedo 覆盖权重，不重建 SDF、不重烘焙贴图 */
+        state.matPriority = !!value;
         break;
       case 'matSpecular':
         state.mat.specular = value;

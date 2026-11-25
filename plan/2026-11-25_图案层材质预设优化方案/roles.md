@@ -14,6 +14,8 @@
 | 数据通路 | **PIPE** | `js/regionize.js` LUT 打包、`renderer/exporter` 上传、切换预设时的重上传 | stride=5 的打包/解码一对 | 不决定材质参数语义 |
 | 验收 | **QA** | 三个脚本（`test-materials.cjs`/`mat-shots.mjs`/`mat-regression.mjs`）、指标判定、`baseline.md` | 指标报告与门禁结论 | 不改业务代码（只提缺陷单） |
 
+> **P0-6（「材质优先」开关）的归属**：归 **SH** 主责——它跨片元与 UI 接线，但业务面只有「1 个 change handler + 1 行状态同步 + 1 行 uniform + 1 处权重」，不宜拆给两个角色；MAT 只负责确认它不改变材质语义。
+
 ---
 
 ## 2. 接口契约（先冻结，再并行）
@@ -60,8 +62,19 @@ NS.regionize.regionLutPixels(rg): { pixels: Uint8Array, res: 256, height: 2 }
 | --- | --- | --- |
 | `Badge.state.mat` | 运行时读 | 断言 20 字段齐全 |
 | `Badge.state.mat.key` | 运行时读 | 断言当前预设 |
+| `Badge.state.matPriority` | 运行时读 | 断言开关状态（布尔） |
+| `#chk-mat-priority` 的 `title` | DOM 读 | 断言 tooltip 逐字 |
 | 导出 PNG | `Badge.exporter.exportPng` 或 CDP 截图 | 全部视觉指标 |
 | `SelfCheck` 日志 | `ui.appendLog` 内容 | uniform 向量 / 精度能力 |
+
+### 2.5 SH → MAT/UI：「材质优先」开关
+
+```ts
+state.matPriority: boolean        // 默认 false；不持久化；重置回 false
+uMatPriority: 0 | 1               // 由 state 派生，唯一消费点在图案 Pass 的 albedo 覆盖权重
+```
+
+**边界（契约级，不许改）**：只作用于 `index.html:633-637` 的 albedo 覆盖分支。区域覆盖色（`index.html:631` 分支）、区域填色（`paint`）、文本层（`uTextColorOn`）、底座边框（`uBm*`）**一律不受影响**。任何把这些也纳入开关的改动，必须先改本契约再改代码。
 
 ---
 
@@ -69,7 +82,7 @@ NS.regionize.regionLutPixels(rg): { pixels: Uint8Array, res: 256, height: 2 }
 
 | 门 | 时点 | 通过条件 | 责任人 |
 | --- | --- | --- | --- |
-| **G-A** | P0 出口（契约 + 环境反射 + 铜） | 六材质**全部**逐像素不变（P0-2 阶段）；随后铜达标且黄金/白银/全息仍不变（P0-3 阶段） | QA 出数 + 用户目视 |
+| **G-A** | P0 出口（契约 + 环境反射 + 铜 + 材质优先开关） | 六材质**全部**逐像素不变（P0-2/P0-3 阶段）；随后铜达标且黄金/白银/全息仍不变（P0-4 阶段）；P0-6 的 OFF 态零回归、ON 态 ΔE00 ≥ 15、tooltip 逐字 | QA 出数 + 用户目视 |
 | **G-B** | P1 出口（铂金） | `01` 分册 A3/A4/A5 达标；用户目视"一眼能分" | 用户 |
 | **G-C** | P2 出口（钻石） | `02` 分册 D1~D8 达标；拖动预览不变样 | QA + 用户 |
 | **G-D** | P3 出口（收口） | 全部指标绿 + `ui-smoke` 绿 + `baseline.md` 为最终值 | 用户签字 |

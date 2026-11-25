@@ -68,6 +68,11 @@ void main(void) {
       uBaseColor: [1, 1, 1], uAmbient: 0.2, uDiffuse: 0.5, uSpecular: 0.65,
       uShininess: 42, uMetallic: 0.9, uRoughness: 0.2, uIor: 1.0,
       uHoloOn: 0, uHueSpeed: 0, uHoloStrength: 0, uTime: 0,
+      /* v1.1 追加项：环境反射 / 碎面 / 火彩 / 假透底。
+       * 六者同时为 0 时片元整块跳过 → 黄金/白银/全息幻彩逐像素不变。 */
+      uEnvStr: 0, uFacetScale: 0, uFacetTilt: 0, uSparkle: 0, uDispersion: 0, uTransmission: 0,
+      /* 「材质优先」开关（状态位，非材质字段）：1 = 导入图案的填充色不再覆盖材质基色 */
+      uMatPriority: 0,
       /* 导入图案彩色基色（P0-1）：uAlbedoTex 由 renderer/exporter 注入，uAlbedoOn 开关 */
       uAlbedoOn: 0,
       uTexType: 0, uTexScope: 0, uTexDensity: 10, uTexDepth: 0,
@@ -83,6 +88,8 @@ void main(void) {
       uBmBaseColor: [1, 1, 1], uBmAmbient: 0.2, uBmDiffuse: 0.5, uBmSpecular: 0.65,
       uBmShininess: 42, uBmMetallic: 0.9, uBmRoughness: 0.2, uBmIor: 1.0,
       uBmHoloOn: 0, uBmHueSpeed: 0, uBmHoloStrength: 0,
+      uBmEnvStr: 0, uBmFacetScale: 0, uBmFacetTilt: 0,
+      uBmSparkle: 0, uBmDispersion: 0, uBmTransmission: 0,
       /* 区域填色（uPaintTex 纹理在 renderer/exporter 构造时注入占位）：
        * 开关 + 图案层 UV → 填色贴图 UV 的仿射（区域图固定内容取景） */
       uPaintOn: 0, uPaintUvScale: [1, 1], uPaintUvOffset: [0, 0],
@@ -151,6 +158,13 @@ void main(void) {
     u.uHoloOn = M.hologram ? 1 : 0;
     u.uHueSpeed = M.hueShiftSpeed;
     u.uHoloStrength = M.hologramStrength;
+    /* v1.1 追加项（0 时片元整块跳过） */
+    u.uEnvStr = M.envStrength || 0;
+    u.uFacetScale = M.facetScale || 0;
+    u.uFacetTilt = M.facetTilt || 0;
+    u.uSparkle = M.sparkle || 0;
+    u.uDispersion = M.dispersion || 0;
+    u.uTransmission = M.transmission || 0;
 
     const T = st.tex;
     u.uTexType = T.type;
@@ -176,6 +190,8 @@ void main(void) {
     u.uDebug = st.debug ? 1 : 0;
     /* 导入图案彩色基色开关：有 albedo 时用图案原色覆盖材质基色 */
     u.uAlbedoOn = (sdf && sdf.albedo) ? 1 : 0;
+    /* 材质优先：为 1 时片元把 albedo 覆盖权重乘 0，材质基色不再被图案填充色替换 */
+    u.uMatPriority = st.matPriority ? 1 : 0;
 
     /* 底座图层：仅在真实底座输出就绪时启用（防止占位白纹理 + enabled=1 整屏填充）；
      * 边框材质与图案材质完全独立，从 PRESETS 注入 uBm* 组 */
@@ -205,6 +221,12 @@ void main(void) {
       u.uBmHoloOn = BM.hologram ? 1 : 0;
       u.uBmHueSpeed = BM.hueShiftSpeed;
       u.uBmHoloStrength = BM.hologramStrength;
+      u.uBmEnvStr = BM.envStrength || 0;
+      u.uBmFacetScale = BM.facetScale || 0;
+      u.uBmFacetTilt = BM.facetTilt || 0;
+      u.uBmSparkle = BM.sparkle || 0;
+      u.uBmDispersion = BM.dispersion || 0;
+      u.uBmTransmission = BM.transmission || 0;
     }
     /* 图层独立变换（位置 px@2048 → 徽章 UV；旋转以 cos/sin 传入，避免每像素三角函数） */
     const pt = st.patternTransform || { x: 0, y: 0, scale: 1, rotation: 0 };

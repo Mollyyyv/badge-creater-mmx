@@ -1571,6 +1571,9 @@
       matSliderEls[k] = makeSlider(matWrap, { ...SLIDERS.mat[k], value: state.mat[k] }, MAT_KEYMAP[k]);
     }
 
+    // 材质优先（导入素材）：开启后图案填充色不再覆盖材质基色
+    $('chk-mat-priority').addEventListener('change', e => handlers.onParam('matPriority', e.target.checked));
+
     // 线稿材质增强（细线自动判定，粗实心图案不生效）
     $('chk-line-art').addEventListener('change', e => handlers.onParam('lineArtEnabled', e.target.checked));
     const lineWrap = $('line-art-sliders');
@@ -2002,6 +2005,7 @@
   function resetAll() {
     $('sel-mat').value = state.mat.key;
     updateMat();
+    $('chk-mat-priority').checked = !!state.matPriority;
     $('sel-tex').value = state.tex.type;
     $('sel-tex-scope').value = state.tex.scope;
     for (const k of Object.keys(texSliderEls)) setSlider(texSliderEls[k], state.tex[k]);
