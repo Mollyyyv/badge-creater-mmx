@@ -16,8 +16,7 @@
   const BOX_MAX_UV = 4;             // 最大框 4×画布（允许越界，Q7）
   const BOX_MAX = 12;               // 单层框数上限
   const LAYER_MAX = 8;              // 文本层上限（Q2）
-  const LAYOUT_KINDS = ['straight', 'arc', 'bezier', 'archUp', 'archDown', 'wave',
-    'trapezoid', 'trapezoidInv', 'chevronL', 'chevronR'];
+  const LAYOUT_KINDS = ['straight', 'archUp', 'archDown', 'ring', 'diagonal'];
   const ALIGNS = ['left', 'center', 'right', 'justify'];
   const VALIGNS = ['top', 'middle', 'bottom'];
   const OVERFLOWS = ['shrink', 'wrap', 'clip', 'allow'];
@@ -31,7 +30,7 @@
   /* 框级形状级参数：变化 → 只重烘该框 */
   const BOX_SHAPE_KEYS = [
     'content', 'fontSize', 'font', 'weight', 'letterSpacing', 'lineHeight',
-    'align', 'valign', 'autoShrink', 'overflow', 'fill', 'stroke', 'shadow', 'layout',
+    'align', 'valign', 'autoShrink', 'overflow', 'fill', 'stroke', 'shadow', 'layout', 'fit',
   ];
 
   const num = (v, d) => (typeof v === 'number' && isFinite(v)) ? v : d;
@@ -39,6 +38,62 @@
     const n = num(v, d);
     return n < lo ? lo : (n > hi ? hi : n);
   }
+
+  /* 旧布局 → v4 五布局。保留 legacy 原始 kind，迁移不丢数据。 */
+  function normalizeLayout(lay, leg) {
+    lay = lay || {};
+    leg = leg || {};
+    const out = {
+      kind: 'straight', orientation: 'out', curvature: 50,
+      radius: 0.35, startAngle: 0, direction: 'cw', spread: 'full',
+      flowAngle: 0, glyphSkew: 0,
+    };
+    const old = lay.kind;
+    const a0 = Number(leg.startAngle), a1 = Number(leg.endAngle);
+    const span = (isFinite(a0) && isFinite(a1)) ? Math.abs(a1 - a0) : 60;
+    const face = String(leg.orientation || '').toLowerCase();
+
+    if (old === 'arc') {
+      if (span >= 330) {
+        out.kind = 'ring';
+        out.radius = clamp(Number(leg.arcRadius), 0.05, 0.49, 0.35);
+        out.startAngle = clamp(isFinite(a0) ? a0 : 0, -180, 180, 0);
+        out.direction = (isFinite(a0) && isFinite(a1) && a1 < a0) ? 'ccw' : 'cw';
+        out.orientation = face === 'facecenter' ? 'in' : 'out';
+      } else {
+        out.kind = (isFinite(a0) && isFinite(a1) && a1 > a0 && a0 > -90) ? 'archDown' : 'archUp';
+        out.orientation = face === 'facecenter' ? 'in' : 'out';
+      }
+    } else if (old === 'archUp' || old === 'archDown') {
+      out.kind = old;
+      out.curvature = clamp(Number(lay.strength), 0, 100, 50);
+      out.orientation = face ? (face === 'facecenter' ? 'in' : 'out') : (lay.orientation === 'in' ? 'in' : 'out');
+    } else if (old === 'ring' || old === 'diagonal' || old === 'straight') {
+      out.kind = old;
+      if (old === 'ring') out.orientation = face ? (face === 'facecenter' ? 'in' : 'out') : (lay.orientation === 'in' ? 'in' : 'out');
+      if (old === 'diagonal' && lay.flowAngle == null) out.flowAngle = 30;
+    } else if (old) {
+      /* bezier / wave / trapezoid / chevron / path → 直排；旧 kind 留在 legacy */
+      out.kind = 'straight';
+      if (leg.layoutKind == null) leg.layoutKind = old;
+    }
+
+    if (LAYOUT_KINDS.includes(lay.kind)) out.kind = lay.kind;
+    if (lay.orientation === 'in' || lay.orientation === 'out') out.orientation = lay.orientation;
+    out.curvature = clamp(Number(lay.curvature), 0, 100, out.curvature);
+    out.radius = clamp(Number(lay.radius), 0.05, 0.49, out.radius);
+    out.startAngle = clamp(Number(lay.startAngle), -180, 180, out.startAngle);
+    if (lay.direction === 'cw' || lay.direction === 'ccw') out.direction = lay.direction;
+    if (lay.spread === 'full' || lay.spread === 'natural') out.spread = lay.spread;
+    out.flowAngle = clamp(Number(lay.flowAngle), -60, 60, out.flowAngle);
+    out.glyphSkew = clamp(Number(lay.glyphSkew), -45, 45, out.glyphSkew);
+    /* 旧数据显式朝向优先于默认 out；新数据没有 legacy.orientation */
+    if (face && (out.kind === 'archUp' || out.kind === 'archDown' || out.kind === 'ring')) {
+      out.orientation = face === 'facecenter' ? 'in' : 'out';
+    }
+    return out;
+  }
+
   /* 角度归一化到 (-180, 180] */
   function normDeg(v) {
     let r = num(v, 0) % 360;
@@ -65,6 +120,7 @@
       locked: false,
       /* 几何：画布 UV；x/y 为未旋转矩形左上角 */
       rect: { x: 0.4, y: 0.44, w: 0.2, h: 0.12 },
+      fit: 'text',          // 'text' = 框随文字；'fixed' = 固定框
       rotation: 0,
       scale: 1,
       /* 排版 */
@@ -85,10 +141,11 @@
       shadow: { blur: 0, dx: 0, dy: 0, color: '#000000', alpha: 0.35 },
       material: 0,
       heightOffset: 0.2,
-      /* 布局 */
+      /* 布局（v4）：5 种 + 朝向/弧度/起点/走势/倾斜 */
       layout: {
-        kind: 'straight', strength: 50, arcAngle: 60, waveCount: 1,
-        skew: 25, followCurve: true, gridX: 32, gridY: 8,
+        kind: 'straight', orientation: 'out', curvature: 50,
+        radius: 0.35, startAngle: 0, direction: 'cw', spread: 'full',
+        flowAngle: 0, glyphSkew: 0,
       },
       /* 旧字段镜像（只读，v3 渲染不读取；旧版可读） */
       legacy: {},
@@ -153,7 +210,7 @@
     b.visible = l.visible !== false;
     b.z = 0;
     b.layout = Object.assign({}, b.layout, {
-      kind: LAYOUT_KINDS.includes(l.layoutMode) ? l.layoutMode : 'straight',
+      kind: l.layoutMode || 'straight',
       strength: 50,
       arcAngle: 60,
       waveCount: 1,
@@ -229,17 +286,15 @@
   function createPresets() {
     const arcTop = defaultLayer('preset-arc-top');
     arcTop.name = '上弧标题（朝内）';
-    arcTop.layoutMode = 'arc';
-    arcTop.startAngle = -60; arcTop.endAngle = 60;
-    arcTop.orientation = 'faceCenter'; arcTop.autoFlip = true;
+    arcTop.layoutMode = 'archUp';
+    arcTop.orientation = 'faceCenter';
     arcTop.content = 'TOP ARC TEXT';
     syncPresetBox(arcTop);
 
     const full = defaultLayer('preset-full');
-    full.name = '整圈环字（上下自动翻转）';
-    full.layoutMode = 'arc';
-    full.startAngle = 0; full.endAngle = 360;
-    full.orientation = 'tangent'; full.autoFlip = true;
+    full.name = '整圈环字';
+    full.layoutMode = 'ring';
+    full.orientation = 'faceOut';
     full.content = 'FULL CIRCLE RING TEXT';
     syncPresetBox(full);
 
@@ -263,23 +318,13 @@
     syncPresetBox(num);
 
     const lower = defaultLayer('preset-arc-lower');
-    lower.name = '下弧环字';
-    lower.layoutMode = 'arc';
-    lower.startAngle = 120; lower.endAngle = 240;   // 180°=正下
-    lower.orientation = 'faceOut'; lower.autoFlip = true;
+    lower.name = '下弧标题';
+    lower.layoutMode = 'archDown';
+    lower.orientation = 'faceOut';
     lower.content = 'CLASSIC ARC';
     syncPresetBox(lower);
 
-    const bez = defaultLayer('preset-bezier');
-    bez.name = '贝塞尔曲线文字';
-    bez.layoutMode = 'bezier';
-    bez.anchor = { mode: 'center' };
-    bez.path = { points: [[0.16, 0.62], [0.34, 0.30], [0.66, 0.92], [0.84, 0.56]] };
-    bez.orientation = 'tangent'; bez.autoFlip = true;
-    bez.content = 'CURVED TEXT';
-    syncPresetBox(bez);
-
-    return [arcTop, full, title, num, lower, bez];
+    return [arcTop, full, title, num, lower];
   }
 
   /* ==================== 契约 v2：约束夹紧 + v1 → v2 迁移 ==================== */
@@ -351,14 +396,16 @@
     if (typeof l.font !== 'string' || !l.font) l.font = 'sans-serif';
     if (typeof l.weight !== 'string' || !l.weight) l.weight = 'normal';
     if (typeof l.name !== 'string') l.name = '文本图层';
-    if (!['straight', 'arc', 'bezier'].includes(l.layoutMode)) l.layoutMode = 'arc';
+    if (!['straight', 'archUp', 'archDown', 'ring', 'diagonal'].includes(l.layoutMode)) l.layoutMode = 'straight';
     l.material = Math.round(clamp(l.material, 0, 6, 0));
 
     /* v3 框：最多 12 个，逐个夹紧；id 去重 */
     if (!Array.isArray(l.boxes)) l.boxes = [];
     const seen = new Set();
     l.boxes = l.boxes.slice(0, BOX_MAX).map((raw, i) => {
-      const box = clampBox(Object.assign(defaultBox('b' + (i + 1)), raw || {}));
+      /* 关键：原地 clamp（raw 存在时返回同一对象），否则外层持有的 box 引用会失效，
+       * 导致 bakeBox 更新到副本、选中框/合成仍用旧 rect。 */
+      const box = clampBox(raw || defaultBox('b' + (i + 1)));
       if (!box.id || seen.has(box.id)) box.id = 'b' + (i + 1);
       let id = box.id, k = 1;
       while (seen.has(id)) id = box.id + '_' + (k++);
@@ -452,19 +499,11 @@
 
     b.material = Math.round(clamp(b.material, 0, 6, 0));
     b.heightOffset = clamp(b.heightOffset, 0, 1, 0.2);
+    b.fit = b.fit === 'fixed' ? 'fixed' : (b.fit === 'text' ? 'text' : (b.content ? 'fixed' : 'text'));
+    b.legacy = b.legacy && typeof b.legacy === 'object' ? b.legacy : {};
 
-    const lay = b.layout = Object.assign({
-      kind: 'straight', strength: 50, arcAngle: 60, waveCount: 1,
-      skew: 25, followCurve: true, gridX: 32, gridY: 8,
-    }, b.layout || {});
+    const lay = b.layout = normalizeLayout(b.layout, b.legacy);
     lay.kind = LAYOUT_KINDS.includes(lay.kind) ? lay.kind : 'straight';
-    lay.strength = clamp(lay.strength, 0, 100, 50);
-    lay.arcAngle = clamp(lay.arcAngle, 10, 360, 60);
-    lay.waveCount = lay.waveCount <= 0.75 ? 0.5 : (lay.waveCount <= 1.5 ? 1 : 2);
-    lay.skew = clamp(lay.skew, 0, 60, 25);
-    lay.followCurve = lay.followCurve !== false;
-    lay.gridX = 32;
-    lay.gridY = 8;
 
     if (!b.legacy || typeof b.legacy !== 'object' || Array.isArray(b.legacy)) b.legacy = {};
     return b;
@@ -515,7 +554,7 @@
     return JSON.stringify([
       b.content, b.font, b.weight, b.fontSize, b.letterSpacing, b.lineHeight,
       b.align, b.valign, b.autoShrink, b.overflow, b.fill, b.stroke, b.shadow,
-      b.layout, b.rect && b.rect.w, b.rect && b.rect.h,
+      b.layout, b.fit, b.rect && b.rect.w, b.rect && b.rect.h,
     ]);
   }
   function isDirtyBoxShape(prev, next) {

@@ -278,51 +278,28 @@
     return { w: Math.max(2, Math.ceil(w * R)), h: Math.max(2, Math.ceil(h * R)), R };
   }
 
-  /* 框内排版：直排多行走 layoutInRect；弧排/贝塞尔在框局部空间走 layoutOnPath */
-  function layoutBox(box, ctx, bw, bh) {
+  /* 框内排版：统一走 text-layout-v4（5 种布局）。
+   * fit=text 时把 rect 更新为内容包围盒（以旧中心为锚），保证选中框跟随文字。 */
+  function layoutBox(box, ctx) {
     const rect = box.rect || { w: 0.2, h: 0.12 };
     const pxFont = box.fontSize || 64;
-    const fontStr = `${box.weight || 'normal'} ${pxFont}px ${box.font || 'sans-serif'}`;
-    const measurePx = (ch) => {
-      ctx.font = fontStr;
-      return ctx.measureText(ch).width;
+    const measurePx = (ch, fontPx) => {
+      ctx.font = `${box.weight || 'normal'} ${fontPx || pxFont}px ${box.font || 'sans-serif'}`;
+      const w = ctx.measureText(ch).width;
+      return isFinite(w) && w > 0 ? w : (fontPx || pxFont) * 0.6;
     };
-    const kind = (box.layout && box.layout.kind) || 'straight';
-    if (kind === 'arc' || kind === 'bezier') {
-      const uv = box.fontSize / (BASE * Math.max(rect.w, 1e-9));
-      const uvSpacing = (box.letterSpacing || 0) / (BASE * Math.max(rect.w, 1e-9));
-      const center = [0.5, 0.5];
-      let pathPts;
-      if (kind === 'arc') {
-        const leg = box.legacy || {};
-        const r = 0.5 * 0.92;
-        pathPts = NS.textLayout.arcPath(r, leg.startAngle == null ? -60 : leg.startAngle,
-          leg.endAngle == null ? 60 : leg.endAngle, 256, center);
-      } else {
-        const pts = (box.legacy && box.legacy.path && box.legacy.path.points) || [[0.2, 0.7], [0.35, 0.3], [0.65, 0.8], [0.8, 0.4]];
-        pathPts = NS.textLayout.bezierPath(pts, 256);
-      }
-      const lay = NS.textLayout.layoutOnPath(pathPts, box.content, {
-        font: box.font, weight: box.weight, fontSize: uv, letterSpacing: uvSpacing,
-        distribution: (box.legacy && box.legacy.distribution) || 'evenArc',
-        orientation: (box.legacy && box.legacy.orientation) || 'faceCenter',
-        autoFlip: !(box.legacy && box.legacy.autoFlip === false),
-        overflow: box.overflow, lineHeight: box.lineHeight,
-        autoShrink: {
-          on: !!(box.autoShrink && box.autoShrink.on),
-          minFontSize: (box.autoShrink && box.autoShrink.minFontSize || 20) / (BASE * Math.max(rect.w, 1e-9)),
-        },
-        measure: (ch) => measurePx(ch) / (BASE * Math.max(rect.w, 1e-9)),
-      });
-      return { glyphs: lay.glyphs, shrunkFontSize: lay.shrunkFontSize, overflowed: lay.overflowed, lines: 1 };
+    const lay = NS.textLayoutV4.layoutText(box, measurePx);
+    if (box.fit === 'text' && lay.frame && lay.frame.w > 0 && lay.frame.h > 0) {
+      const cx = rect.x + rect.w / 2, cy = rect.y + rect.h / 2;
+      const w = lay.frame.w / BASE, h = lay.frame.h / BASE;
+      box.rect = { x: cx - w / 2, y: cy - h / 2, w, h };
     }
-    const lay = NS.textLayout.layoutInRect(box, measurePx);
-    let glyphs = lay.glyphs;
-    if (NS.textWarp && NS.textWarp.warpGlyphs) {
-      try { glyphs = NS.textWarp.warpGlyphs(glyphs, box); } catch (e) { /* 形变失败回退直排 */ }
-    }
-    // 统一成 UV（与旧 bake 的 shrunkFontSize 同单位），UI 乘 2048 显示 px@2048
-    return { glyphs, shrunkFontSize: lay.shrunkFontSize / BASE, overflowed: lay.overflowed, lines: lay.lines };
+    return {
+      glyphs: lay.glyphs, frame: lay.frame,
+      shrunkFontSize: (lay.fontPx || pxFont) / BASE,
+      overflowed: !!lay.overflowed,
+      lines: 1,
+    };
   }
 
   /**
@@ -393,6 +370,9 @@
   }
 
   function bakeBox(box, maxSize, density) {
+    /* 先排版：fit=text 会在这里把 rect 更新为内容包围盒 */
+    const probe = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    const lay = layoutBox(box, probe);
     const size = boxSize(box, maxSize || 512, density || 1024);
     const bw = size.w, bh = size.h, R = size.R;
     const c = document.createElement('canvas');
@@ -400,7 +380,8 @@
     const ctx = c.getContext('2d', { willReadFrequently: true });
     ctx.clearRect(0, 0, bw, bh);
 
-    const lay = layoutBox(box, ctx, bw, bh);
+    const sx = bw / Math.max(1, lay.frame ? lay.frame.w : 0);
+    const sy = bh / Math.max(1, lay.frame ? lay.frame.h : 0);
     const scale = px => (px || 0) * R / BASE;
     const sh = box.shadow;
     if (sh && sh.blur > 0) {
@@ -411,11 +392,12 @@
     }
 
     for (const g of lay.glyphs) {
-      const fontPx = g.fontSize * bw;   // layoutInRect 的 fontSize 已按框宽归一
+      const fontPx = (g.fontPx || 0) * sx;
       if (!(fontPx > 0.01)) continue;
       ctx.save();
-      ctx.translate(g.x * bw, g.y * bh);
+      ctx.translate((g.x || 0) * sx, (g.y || 0) * sy);
       if (g.angle) ctx.rotate(g.angle);
+      if (g.skew) ctx.transform(1, 0, Math.tan(g.skew * Math.PI / 180), 1, 0, 0);
       if (g.scaleY != null && g.scaleY !== 1) ctx.scale(1, g.scaleY);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';

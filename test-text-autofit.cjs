@@ -150,6 +150,9 @@ const mid = topPts[Math.floor(topPts.length / 2)];
 ok(mid.y < 0.5 && Math.abs(mid.x - 0.5) < 0.01, `上弧中点在正上方（实际 ${mid.x.toFixed(3)},${mid.y.toFixed(3)}）`);
 
 const lower = byName('下弧');
+/* buildPath 是旧弧排路径的回归测试；v4 下弧走 text-layout-v4 */
+lower.layoutMode = 'arc';
+lower.startAngle = 120; lower.endAngle = 240;
 const lowPts = T.buildPath(lower);
 const lowMid = lowPts[Math.floor(lowPts.length / 2)];
 ok(lowMid.y > 0.5 && Math.abs(lowMid.x - 0.5) < 0.01, `下弧中点在正下方（实际 ${lowMid.x.toFixed(3)},${lowMid.y.toFixed(3)}）`);

@@ -403,11 +403,14 @@
     const l = currentTextLayer();
     const disabled = !l;
     const ids = ['text-content', 'text-name', 'text-visible', 'sel-text-anchor', 'sel-text-layout',
-      'sel-text-dist', 'sel-text-orient', 'text-autoflip', 'sel-text-overflow', 'sel-text-material',
+      'sel-text-orient', 'sel-text-overflow', 'sel-text-material',
       'sel-text-font', 'sel-text-weight', 'sel-text-filltype', 'text-fill-color', 'text-fill-val',
       'text-grad-to', 'text-grad-val', 'text-stroke-w', 'text-stroke-color', 'text-autoshrink',
-      'btn-text-add-box', 'btn-layer-del', 'btn-layer-dup',
-      'btn-box-dup', 'btn-box-del', 'btn-box-center-h', 'btn-box-center-v'];
+      'btn-text-add-box', 'btn-layer-del', 'btn-layer-dup', 'btn-text-fit',
+      'btn-box-dup', 'btn-box-del', 'btn-box-center-h', 'btn-box-center-v',
+      'text-warp-strength', 'text-warp-strength-num', 'text-ring-radius', 'text-ring-radius-num',
+      'text-ring-start', 'text-ring-start-num', 'sel-text-ring-dir', 'sel-text-ring-spread',
+      'text-flow-angle', 'text-flow-angle-num', 'text-glyph-skew', 'text-glyph-skew-num'];
     ids.forEach(id => { const e = $(id); if (e) e.disabled = disabled; });
     Object.values(textSliders).forEach(s => { s.slider.disabled = disabled; s.num.disabled = disabled; });
     Object.values(textAnchorSliders).forEach(s => { s.slider.disabled = disabled; s.num.disabled = disabled; });
@@ -450,19 +453,45 @@
     if (visEl) visEl.checked = l.visible !== false;
     const mode = (l.anchor && l.anchor.mode) || 'polar';
     const bx = ab || l;
-    const kind = (bx.layout && bx.layout.kind) || l.layoutMode || 'straight';
+    const lay = (bx && bx.layout) || {};
+    const kind = lay.kind || 'straight';
     $('sel-text-anchor').value = mode;
     $('sel-text-layout').value = kind;
-    $('sel-text-dist').value = l.distribution || 'evenArc';
-    $('sel-text-orient').value = l.orientation || 'faceCenter';
-    $('text-autoflip').checked = l.autoFlip !== false;
+    const isArch = kind === 'archUp' || kind === 'archDown';
+    const isRing = kind === 'ring';
+    const isLine = kind === 'straight' || kind === 'diagonal';
     const warpRow = $('text-warp-row');
-    if (warpRow) warpRow.hidden = !(kind === 'archUp' || kind === 'archDown');
-    const warp = (bx.layout && bx.layout.strength != null) ? bx.layout.strength : 50;
-    const warpRange = $('text-warp-strength'), warpNum = $('text-warp-strength-num');
-    if (warpRange && document.activeElement !== warpRange) warpRange.value = warp;
-    if (warpNum && document.activeElement !== warpNum) warpNum.value = warp;
-    $('sel-text-overflow').value = l.overflow || 'shrink';
+    if (warpRow) warpRow.hidden = !isArch;
+    const orientRow = $('text-orient-row');
+    if (orientRow) orientRow.hidden = !(isArch || isRing);
+    const ringRow = $('text-ring-row');
+    if (ringRow) ringRow.hidden = !isRing;
+    const ringStartRow = $('text-ring-start-row');
+    if (ringStartRow) ringStartRow.hidden = !isRing;
+    const ringDirRow = $('text-ring-dir-row');
+    if (ringDirRow) ringDirRow.hidden = !isRing;
+    const flowRow = $('text-flow-row');
+    if (flowRow) flowRow.hidden = !isLine;
+    const skewRow = $('text-skew-row');
+    if (skewRow) skewRow.hidden = !isLine;
+
+    const setPair = (rangeId, numId, v) => {
+      const r = $(rangeId), n = $(numId);
+      if (r && document.activeElement !== r) r.value = v;
+      if (n && document.activeElement !== n) n.value = v;
+    };
+    setPair('text-warp-strength', 'text-warp-strength-num', lay.curvature == null ? 50 : lay.curvature);
+    setPair('text-ring-radius', 'text-ring-radius-num', Math.round((lay.radius == null ? 0.35 : lay.radius) * 100));
+    setPair('text-ring-start', 'text-ring-start-num', lay.startAngle || 0);
+    setPair('text-flow-angle', 'text-flow-angle-num', lay.flowAngle || 0);
+    setPair('text-glyph-skew', 'text-glyph-skew-num', lay.glyphSkew || 0);
+    const dirSel = $('sel-text-ring-dir');
+    if (dirSel && document.activeElement !== dirSel) dirSel.value = lay.direction || 'cw';
+    const spreadSel = $('sel-text-ring-spread');
+    if (spreadSel && document.activeElement !== spreadSel) spreadSel.value = lay.spread || 'full';
+    const orientSel = $('sel-text-orient');
+    if (orientSel && document.activeElement !== orientSel) orientSel.value = lay.orientation || 'out';
+    $('sel-text-overflow').value = bx.overflow || 'shrink';
     $('sel-text-material').value = String(bx.material || 0);
     const fontSel = $('sel-text-font');
     if (fontSel) {
@@ -493,11 +522,8 @@
     if (textSliders.letterSpacing) textSliders.letterSpacing.set(bx.letterSpacing || 0);
     if (textSliders.rotation) textSliders.rotation.set(bx.rotation || 0);
     if (textSliders.lineHeight) textSliders.lineHeight.set(bx.lineHeight || 1.2);
-    if (textSliders.startAngle) textSliders.startAngle.set(l.startAngle);
-    if (textSliders.endAngle) textSliders.endAngle.set(l.endAngle);
     if (textSliders.heightOffset) textSliders.heightOffset.set(bx.heightOffset == null ? 0.2 : bx.heightOffset);
-    if (textSliders.arcRadius) textSliders.arcRadius.set(l.arcRadius == null ? 0.33 : l.arcRadius);
-    if (textSliders.minFontSize) textSliders.minFontSize.set((l.autoShrink && l.autoShrink.minFontSize) || 20);
+    if (textSliders.minFontSize) textSliders.minFontSize.set((bx.autoShrink && bx.autoShrink.minFontSize) || 20);
 
     /* 锚点滑块：按 mode 显示对应两项；center 模式无参数 */
     const anchorShow = mode === 'percent' ? ['x', 'y'] : mode === 'polar' ? ['radius', 'angleDeg'] : [];
@@ -511,12 +537,6 @@
           : k === 'x' ? (l.anchor.x != null ? l.anchor.x : 0.5) : (l.anchor.y != null ? l.anchor.y : 0.5);
       textAnchorSliders[k].set(v);
     }
-    /* 弧排参数只在 arc 模式显示 */
-    const isArc = (l.layoutMode || 'arc') === 'arc';
-    if (textSliders.startAngle) textSliders.startAngle.row.style.display = isArc ? '' : 'none';
-    if (textSliders.endAngle) textSliders.endAngle.row.style.display = isArc ? '' : 'none';
-    if (textSliders.arcRadius) textSliders.arcRadius.row.style.display = isArc ? '' : 'none';
-    if (textSliders.lineHeight) textSliders.lineHeight.row.style.display = isArc ? 'none' : '';
 
     const b0 = ab || (l.boxes && l.boxes[0]);
     const baked = b0 && state.boxBaked && state.boxBaked[l.id + ':' + b0.id];
@@ -735,6 +755,8 @@
     if (centerH) centerH.addEventListener('click', () => handlers.onCenterSelectedBox('h'));
     const centerV = $('btn-box-center-v');
     if (centerV) centerV.addEventListener('click', () => handlers.onCenterSelectedBox('v'));
+    const fitBtn = $('btn-text-fit');
+    if (fitBtn) fitBtn.addEventListener('click', () => setP('fit', 'text'));
 
     const nameInput = $('text-name');
     if (nameInput) nameInput.addEventListener('change', e => setP('name', e.target.value));
@@ -752,11 +774,29 @@
       }
       setP('anchor', base);
     });
+    const setLay = patch => setP('layout', patch);
+    const bindPair = (rangeId, numId, makePatch) => {
+      const r = $(rangeId), n = $(numId);
+      const fire = e => {
+        const v = Number(e.target.value);
+        if (!isFinite(v)) return;
+        if (r && e.target !== r) r.value = v;
+        if (n && e.target !== n) n.value = v;
+        setLay(makePatch(v));
+      };
+      if (r) r.addEventListener('input', fire);
+      if (n) n.addEventListener('change', fire);
+    };
     $('sel-text-layout').addEventListener('change', e => setP('layoutMode', e.target.value));
-    $('sel-text-dist').addEventListener('change', e => setP('distribution', e.target.value));
-    $('sel-text-orient').addEventListener('change', e => setP('orientation', e.target.value));
-    $('text-autoflip').addEventListener('change', e => setP('autoFlip', e.target.checked));
+    $('sel-text-orient').addEventListener('change', e => setLay({ orientation: e.target.value }));
     $('sel-text-overflow').addEventListener('change', e => setP('overflow', e.target.value));
+    bindPair('text-warp-strength', 'text-warp-strength-num', v => ({ curvature: v }));
+    bindPair('text-ring-radius', 'text-ring-radius-num', v => ({ radius: Math.max(5, Math.min(49, v)) / 100 }));
+    bindPair('text-ring-start', 'text-ring-start-num', v => ({ startAngle: v }));
+    bindPair('text-flow-angle', 'text-flow-angle-num', v => ({ flowAngle: v }));
+    bindPair('text-glyph-skew', 'text-glyph-skew-num', v => ({ glyphSkew: v }));
+    $('sel-text-ring-dir').addEventListener('change', e => setLay({ direction: e.target.value }));
+    $('sel-text-ring-spread').addEventListener('change', e => setLay({ spread: e.target.value }));
     $('sel-text-material').addEventListener('change', e => setP('material', +e.target.value));
     $('sel-text-weight').addEventListener('change', e => setP('weight', e.target.value));
     $('sel-text-font').addEventListener('change', e => {
@@ -796,7 +836,7 @@
 
     /* 参数滑块 */
     const pWrap = $('text-param-sliders');
-    for (const k of ['fontSize', 'letterSpacing', 'rotation', 'startAngle', 'endAngle', 'arcRadius', 'lineHeight', 'heightOffset']) {
+    for (const k of ['fontSize', 'letterSpacing', 'rotation', 'lineHeight', 'heightOffset']) {
       const v = 0;
       textSliders[k] = makeSlider(pWrap, { ...TEXT_SLIDERS[k], value: v }, null, val => setP(k, val));
     }

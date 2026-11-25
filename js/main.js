@@ -339,7 +339,7 @@
     l.material = b.material;
     l.heightOffset = b.heightOffset;
     l.rotation = b.rotation;
-    l.layoutMode = ['straight', 'arc', 'bezier', 'archUp', 'archDown'].includes(b.layout.kind) ? b.layout.kind : 'straight';
+    l.layoutMode = NS.textLayers.LAYOUT_KINDS.includes(b.layout.kind) ? b.layout.kind : 'straight';
     const leg = b.legacy || {};
     if (leg.anchor) l.anchor = JSON.parse(JSON.stringify(leg.anchor));
     if (leg.arcRadius != null) l.arcRadius = leg.arcRadius;
@@ -383,15 +383,10 @@
     for (const b of (l.boxes || [])) refreshBox(l, b, force);
   }
 
-  /* 合成一张 RGBA（R/G/B/A）→ 单张纹理。签名未变复用旧纹理，零上传。 */
+  /* 合成一张 RGBA → 单张纹理。签名未变复用旧纹理，零上传。
+   * 不再对非活动文本层做 ghost：未隐藏图层始终满透明度渲染，交互隔离只靠命中层。 */
   function rebuildAtlas(excludeBoxId) {
-    const active = state.layerMode === 'text' ? state.textSelection
-      : (state.layerMode === 'group' ? null : state.layerMode);
     const out = NS.textBake.compositeAtlas(state.textLayers, state.boxBaked, TEXT_ATLAS_RES, {
-      /* 仅进入文本层时把其它文本层压到 35%；图案/底板模式保持文本全亮（避免默认变暗） */
-      ghost: state.layerMode === 'text',
-      editScope: state.layerMode === 'group' ? 'global' : 'layer',
-      activeLayerId: active,
       excludeBoxId: excludeBoxId || null,
       buffer: state.atlasBuf,
     });
@@ -451,7 +446,7 @@
     state.selectedBoxIds = layer.boxes.length ? [layer.boxes[0].id] : [];
     state.layerMode = 'text';
     if (state.fill.tool !== 'off') { state.fill.tool = 'off'; NS.renderer.setFillMode(false); }
-    if (NS.renderer.setLayerAlpha) NS.renderer.setLayerAlpha(0.35, 0.35);
+    if (NS.renderer.setLayerAlpha) NS.renderer.setLayerAlpha(1, 1);
     refreshTextLayer(layer.id, true);
     sync();
     NS.ui.updateLayerBar();
@@ -473,7 +468,7 @@
     state.textLayers.push(copy);
     state.textSelection = copy.id;
     state.layerMode = 'text';
-    if (NS.renderer.setLayerAlpha) NS.renderer.setLayerAlpha(0.35, 0.35);
+    if (NS.renderer.setLayerAlpha) NS.renderer.setLayerAlpha(1, 1);
     refreshTextLayer(copy.id, true);
     sync();
     NS.ui.updateLayerBar();
@@ -497,7 +492,7 @@
     state.textSelection = l.id;
     state.layerMode = 'text';
     state.selectedBoxIds = [box.id];
-    if (NS.renderer.setLayerAlpha) NS.renderer.setLayerAlpha(0.35, 0.35);
+    if (NS.renderer.setLayerAlpha) NS.renderer.setLayerAlpha(1, 1);
     NS.textLayers.clampLayer(l);
     syncLayerMirror(l);
     refreshBox(l, box, true);
@@ -648,6 +643,35 @@
     else if (NS.ui.showLayerParams) NS.ui.showLayerParams(id);
   }
 
+  /* 确保某层参数抽屉处于打开状态（新建框时用，避免 toggle 语义把已开的抽屉关掉） */
+  function ensureLayerParams(id) {
+    if (state.paramsLayerId !== id) openLayerParams(id);
+    else if (NS.ui.showLayerParams) NS.ui.showLayerParams(id);
+  }
+
+  /* 参数调试抽屉：只展开面板，不改变 layerMode（进入/幽灵化仍由点卡片主体触发） */
+  function openLayerParams(id) {
+    if (!id) return closeLayerParams();
+    if (id !== 'base' && id !== 'pattern') {
+      const l = findTextLayer(id);
+      if (!l) return closeLayerParams();
+      if (state.textSelection !== id) {
+        state.textSelection = id;
+        state.selectedBoxIds = (l.boxes && l.boxes.length) ? [l.boxes[0].id] : [];
+      }
+    }
+    if (state.paramsLayerId === id) return closeLayerParams();
+    state.paramsLayerId = id;
+    if (NS.ui.showLayerParams) NS.ui.showLayerParams(id);
+    if (NS.ui.updateLayerStack) NS.ui.updateLayerStack();
+    if (id !== 'base' && id !== 'pattern') NS.ui.updateTextPanel();
+  }
+
+  function closeLayerParams() {
+    state.paramsLayerId = null;
+    if (NS.ui.closeLayerParams) NS.ui.closeLayerParams();
+  }
+
   function selectTextLayer(id) {
     state.textSelection = id || null;
     NS.ui.updateTextPanel();
@@ -673,9 +697,7 @@
       NS.renderer.setFillMode(false);
     }
     if (NS.renderer.setLayerAlpha) {
-      const pa = (mode === 'pattern' || mode === 'group') ? 1 : 0.35;
-      const ba = (mode === 'base' || mode === 'group') ? 1 : 0.35;
-      NS.renderer.setLayerAlpha(pa, ba);
+      NS.renderer.setLayerAlpha(1, 1);
     }
     state.textAtlas = null;
     syncTextPass();
@@ -685,6 +707,88 @@
     if (NS.ui.updateLayerStack) NS.ui.updateLayerStack();
     NS.ui.updateTextPanel();
     NS.ui.updateFill();
+  }
+
+  /* 输入会话：进入编辑时捕获 before（含内容与历史快照），预览可自由写模型，提交只入 1 条历史 */
+  function beginTextEdit(layerId, boxId) {
+    const l = findTextLayer(layerId);
+    if (!l) return;
+    const b = (l.boxes || []).find(x => x.id === boxId);
+    if (!b) return;
+    if (textEditSession && textEditSession.layerId === layerId && textEditSession.boxId === boxId) return;
+    textEditSession = {
+      layerId, boxId,
+      beforeBox: JSON.parse(JSON.stringify(b)),
+      beforeSnapshot: captureHistorySnapshot(),
+    };
+  }
+
+  function previewTextContent(layerId, text) {
+    const l = findTextLayer(layerId);
+    if (!l) return;
+    const b = activeBox(l);
+    if (!b) return;
+    beginTextEdit(layerId, b.id);
+    const next = String(text == null ? '' : text);
+    if (b.content === next) return;
+    b.content = next;
+    NS.textLayers.clampBox(b);
+    syncLayerMirror(l);
+    refreshBox(l, b, false);
+    syncTextPass();
+    sync();
+    NS.ui.updateTextPanel();
+  }
+
+  function commitTextEdit(layerId, boxId, text) {
+    const l = findTextLayer(layerId);
+    if (!l) return { ok: false, message: '未选中文本图层' };
+    const b = (l.boxes || []).find(x => x.id === boxId) || activeBox(l);
+    if (!b) return { ok: false, message: '该图层没有文本框' };
+    const session = (textEditSession && textEditSession.layerId === l.id && textEditSession.boxId === b.id)
+      ? textEditSession : null;
+    const beforeSnap = session ? session.beforeSnapshot : captureHistorySnapshot();
+    const next = String(text == null ? '' : text);
+    let message = '';
+    let truncated = false;
+    if (next.length === 0) {
+      b.content = '';
+      message = '内容为空，画布已清空';
+    } else {
+      const draft = NS.textCommit.input(NS.textCommit.create(l.id, b.content), next);
+      const res = NS.textCommit.commit(draft, { layoutMode: b.layout.kind, fontSize: b.fontSize });
+      b.content = res.content;
+      truncated = !!res.truncated;
+      message = res.message;
+    }
+    NS.textLayers.clampBox(b);
+    syncLayerMirror(l);
+    state.textCommitMessage = message;
+    refreshBox(l, b, false);
+    syncTextPass();
+    sync();
+    if (session && history) history.record('改文字', beforeSnap);
+    textEditSession = null;
+    NS.ui.updateTextPanel();
+    NS.ui.toast(message, truncated ? 'warn' : 'ok');
+    NS.ui.setTextStatus(message);
+    return { ok: true, message, truncated };
+  }
+
+  function cancelTextEdit(layerId, boxId) {
+    const s = textEditSession;
+    textEditSession = null;
+    if (!s) return;
+    const l = findTextLayer(layerId);
+    const b = l && (l.boxes || []).find(x => x.id === boxId);
+    if (!l || !b) return;
+    b.content = s.beforeBox.content;
+    NS.textLayers.clampBox(b);
+    syncLayerMirror(l);
+    refreshBox(l, b, false);
+    syncTextPass();
+    sync();
+    NS.ui.updateTextPanel();
   }
 
   /* 输入会话：进入编辑时捕获 before（含内容与历史快照），预览可自由写模型，提交只入 1 条历史 */
@@ -842,8 +946,8 @@
     else if (key === 'opacity') { l.opacity = Number(val); level = 'layer'; }
     else if (key === 'rectX') { b.rect.x = Number(val); level = 'transform'; }
     else if (key === 'rectY') { b.rect.y = Number(val); level = 'transform'; }
-    else if (key === 'rectW') { b.rect.w = Number(val); level = 'shape'; }
-    else if (key === 'rectH') { b.rect.h = Number(val); level = 'shape'; }
+    else if (key === 'rectW') { b.rect.w = Number(val); b.fit = 'fixed'; level = 'shape'; }
+    else if (key === 'rectH') { b.rect.h = Number(val); b.fit = 'fixed'; level = 'shape'; }
     else if (key === 'material') { b.material = Number(val) || 0; level = 'transform'; }
     else if (key === 'heightOffset') { b.heightOffset = Number(val); level = 'transform'; }
     else if (key === 'rotation') { b.rotation = Number(val) || 0; level = 'transform'; }
@@ -869,13 +973,23 @@
       l[key] = val;
       b.legacy = b.legacy || {};
       b.legacy[key] = val;
-      if (key === 'layoutMode') b.layout.kind = val;
+      if (key === 'layoutMode') {
+        b.layout.kind = val;
+        b.legacy = b.legacy || {};
+        delete b.legacy.orientation;
+        if (val === 'diagonal' && !b.layout.flowAngle) b.layout.flowAngle = 30;
+        if (val === 'straight' && b.layout.kind === 'straight') b.layout.flowAngle = 0;
+      }
     } else if (key === 'fill' || key === 'stroke' || key === 'shadow') {
       b[key] = Object.assign({}, b[key] || {}, val || {});
     } else if (key === 'autoShrink') {
       b.autoShrink = Object.assign({}, b.autoShrink || {}, val || {});
     } else if (key === 'layout') {
       b.layout = Object.assign({}, b.layout || {}, val || {});
+      if (val && val.orientation) {
+        b.legacy = b.legacy || {};
+        delete b.legacy.orientation;
+      }
     } else if (key in b) {
       b[key] = val;
     } else if (key in l) {
@@ -892,6 +1006,46 @@
     syncTextPass();
     sync();
     NS.ui.updateTextPanel();
+    return l;
+  }
+
+  /* 字体切换：写 font/fontId + 立即按回退栈重烘；内置字体就绪后再强制重烘一次 */
+  function setTextFont(layerId, idOrStack) {
+    const l = findTextLayer(layerId);
+    if (!l) return null;
+    const b = activeBox(l);
+    if (!b) return null;
+    const def = NS.fonts ? (NS.fonts.byId(idOrStack) || NS.fonts.byStack(idOrStack)) : null;
+    const stack = def ? def.stack : (NS.fonts ? NS.fonts.stackOf(idOrStack) : idOrStack);
+    if (!stack) return null;
+    const boxId = b.id;
+    withHistory('改字体', () => {
+      b.font = stack;
+      b.fontId = def ? def.id : (b.fontId || 'custom');
+      if (def && def.weights && !def.weights.includes(b.weight)) b.weight = def.weights[0] || 'normal';
+      NS.textLayers.clampBox(b);
+      syncLayerMirror(l);
+      refreshBox(l, b, true);
+      syncTextPass();
+      sync();
+      NS.ui.updateTextPanel();
+    });
+    if (def && def.source === 'bundled' && NS.fonts) {
+      NS.ui.setStatus('字体加载中：' + def.label + '…');
+      NS.fonts.ensure(def.id).then(result => {
+        const l2 = findTextLayer(layerId);
+        const b2 = l2 && (l2.boxes || []).find(x => x.id === boxId);
+        if (result !== 'ready' || !b2) {
+          NS.ui.toast('字体不可用，已回退系统字体（内置字体需通过本地服务打开）', 'warn');
+          return;
+        }
+        refreshBox(l2, b2, true);
+        syncTextPass();
+        sync();
+        NS.ui.updateTextPanel();
+        NS.ui.setStatus('字体已加载：' + def.label);
+      });
+    }
     return l;
   }
 
@@ -1208,6 +1362,43 @@
     if (!l) return null;
     const b = (l.boxes || []).find(x => x.id === boxGesture.boxId);
     if (!b) return null;
+    if (patch.rotateGroup) {
+      const TG = NS.textGesture;
+      const delta = patch.rotateGroup.delta || 0;
+      const center = patch.rotateGroup.center || { cx: 0, cy: 0 };
+      for (const id of boxGesture.ids) {
+        const cur = l.boxes.find(o => o.id === id);
+        const base = boxGesture.beforeBoxes[id];
+        if (!cur || !base) continue;
+        cur.rect = TG.rotateRectAround(base.rect, center, delta);
+        cur.rotation = TG.normalizeDeg((base.rotation || 0) + delta);
+        NS.textLayers.clampBox(cur);
+      }
+      syncLayerMirror(l);
+      state.textAtlas = null;
+      syncTextPass();
+      sync();
+      boxGesture.changed = true;
+      return b;
+    }
+    if (patch.layout) {
+      if (previewBoxId) {
+        previewBoxId = null;
+        if (NS.renderer.clearPreview) NS.renderer.clearPreview();
+      }
+      b.layout = Object.assign({}, b.layout || {}, patch.layout);
+      NS.textLayers.clampBox(b);
+      syncLayerMirror(l);
+      const now = Date.now();
+      if (!boxGesture.lastBake || now - boxGesture.lastBake >= 40) {
+        boxGesture.lastBake = now;
+        refreshBox(l, b, false);
+        syncTextPass();
+      }
+      sync();
+      boxGesture.changed = true;
+      return b;
+    }
     if (patch.delta) {
       const dx = patch.delta.dx || 0, dy = patch.delta.dy || 0;
       for (const id of boxGesture.ids) {
@@ -1223,6 +1414,7 @@
     } else {
       if (patch.rect) b.rect = Object.assign({}, b.rect, patch.rect);
       if (patch.rotation != null) b.rotation = patch.rotation;
+      if (patch.fit) b.fit = patch.fit;
       if (patch.fontSize != null) b.fontSize = patch.fontSize;
       NS.textLayers.clampBox(b);
     }
@@ -1933,6 +2125,7 @@
       if (!geom) {
         state.renderMode = prev;
         NS.ui.resetAll();
+      closeLayerParams();
         return;
       }
       state.geom = geom;
@@ -2144,6 +2337,8 @@
     onSetLayerMode(mode) { setLayerMode(mode); },
     onOpenLayerParams(id) { openLayerParams(id); },
     onCloseLayerParams() { closeLayerParams(); },
+    onOpenLayerParams(id) { openLayerParams(id); },
+    onCloseLayerParams() { closeLayerParams(); },
     onEnterLayer(id) {
       if (id === 'pattern' || id === 'base' || id === 'group') setLayerMode(id);
       else { state.textSelection = id; setLayerMode('text'); }
@@ -2345,6 +2540,14 @@
     capture: captureHistorySnapshot,
     restore: restoreHistorySnapshot,
   });
+
+  /* 诊断出口（F12 / 自动化冒烟用；只读视图，不参与业务） */
+  NS.debug = {
+    get state() { return state; },
+    get baked() { return state.boxBaked; },
+    get atlas() { return state.textAtlas; },
+    get textUniforms() { return NS.renderer && NS.renderer.textUniforms; },
+  };
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', boot);

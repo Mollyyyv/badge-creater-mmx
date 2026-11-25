@@ -69,5 +69,23 @@ ok(/NS\.fonts\.groups/.test(ui), 'ui.js 使用字体注册表');
 ok(/onSetTextFont/.test(main), 'main.js 提供字体切换');
 ok(!/<option value="sans-serif">无衬线/.test(html), '字体下拉不再硬编码');
 
+/* 10. P0 手感：增量旋转 / PPT 缩放 / 去 ghost */
+const overlay = read('js/selection-overlay.js');
+ok(/rotationFromDrag/.test(overlay), '旋转使用增量手势（不跳角）');
+ok(/resizeRect/.test(overlay), '缩放使用纯函数 resizeRect');
+ok(/fit: 'fixed'/.test(overlay), '手动缩放切换固定框');
+ok(!/ghost: state\.layerMode === 'text'/.test(main), '文本层不再 ghost 压暗');
+ok(!/setLayerAlpha\(0\.35/.test(main), '进入文本层不压暗图案/底板');
+ok(/text-gesture\.js/.test(html), 'index.html 引入 js/text-gesture.js');
+
+/* 11. 五种布局 / 可视化手柄 */
+const bake = read('js/text-bake.js');
+ok(/value="ring"/.test(html) && /value="diagonal"/.test(html), '布局下拉含整圈/斜排');
+ok(!/value="bezier"/.test(html) && !/value="arc"/.test(html), '旧弧排/贝塞尔从 UI 移除');
+ok(/text-ring-radius/.test(html) && /text-flow-angle/.test(html) && /text-glyph-skew/.test(html), '侧栏含环字/走势/倾斜控件');
+ok(/NS\.textLayoutV4\.layoutText/.test(bake), '烘焙走 text-layout-v4');
+ok(/addLayoutGuide/.test(overlay) && /data-lh|dataset\.lh/.test(overlay), '选中框含布局参考线/控制点');
+ok(/archCurvatureFromDrag/.test(overlay) && /ringRadiusFromDrag/.test(overlay) && /skewFromDrag/.test(overlay), '布局控制点映射到参数');
+
 console.log(`\n${pass}/${pass + fail} 通过`);
 process.exit(fail ? 1 : 0);

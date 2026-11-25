@@ -45,8 +45,8 @@ ok(L.serialize(null).length === 0 && L.serialize(undefined).length === 0, 'seria
 /* ---------- 3. 预设模板（≥5，含整圈环字） ---------- */
 const presets = L.createPresets();
 ok(presets.length >= 5, '至少 5 个模板');
-ok(presets.some(p => p.layoutMode === 'arc' && p.autoFlip === true), '含整圈环字模板');
-ok(presets.filter(p => p.startAngle === 0 && p.endAngle === 360).length >= 1, '整圈模板 0..360');
+ok(presets.some(p => p.layoutMode === 'ring'), '含整圈环字模板');
+ok(presets.some(p => p.boxes[0].layout.kind === 'ring'), '整圈模板框级 layout=ring');
 ok(new Set(presets.map(p => p.id)).size === presets.length, '模板 id 互不相同');
 ok(presets.every(p => p.name && typeof p.content === 'string'), '每个模板都有名称与内容');
 

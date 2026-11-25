@@ -58,7 +58,7 @@ global.document = {
     return c;
   },
 };
-for (const f of ['sdf', 'text-layout', 'text-warp', 'text-layers', 'text-bake']) {
+for (const f of ['sdf', 'text-layout', 'text-layout-v4', 'text-warp', 'text-layers', 'text-bake']) {
   (0, eval)(fs.readFileSync(path.join(__dirname, 'js', f + '.js'), 'utf8'));
 }
 const NS = global.window.Badge;
@@ -97,11 +97,24 @@ ok(Math.abs(dsHalf.pixels[3] - 128) <= 1, 'downsampleBitmap 平均 alpha');
 
 /* ---------- 2. bakeBox：非方形像素、R=A、G/B=0 ---------- */
 const box = L.defaultBox('b1');
+box.fit = 'fixed';
 box.rect = { x: 0.4, y: 0.4, w: 0.2, h: 0.1 };
 box.content = 'AB';
 box.fontSize = 64;
 const out = T.bakeBox(box, 512);
 ok(out.w > out.h && Math.abs(out.w / out.h - 2) < 0.15, 'bakeBox 输出非方形位图');
+/* fit=text：字号变大，rect 自动跟随文字变大 */
+const fitA = L.defaultBox('fa'); fitA.fit = 'text'; fitA.content = 'AB'; fitA.fontSize = 64;
+const fitB = L.defaultBox('fb'); fitB.fit = 'text'; fitB.content = 'AB'; fitB.fontSize = 120;
+T.bakeBox(fitA, 512); T.bakeBox(fitB, 512);
+ok(fitB.rect.w > fitA.rect.w * 1.5, `fit=text 字号 64→120 框宽跟随（${fitA.rect.w.toFixed(3)}→${fitB.rect.w.toFixed(3)}）`);
+ok(fitB.rect.h > fitA.rect.h * 1.5, 'fit=text 字号变化框高跟随');
+/* 弧形 fit=text：弧度增大，包围盒变高 */
+const archA = L.defaultBox('ac'); archA.fit = 'text'; archA.content = 'ABC'; archA.layout = L.defaultBox('x').layout;
+archA.layout.kind = 'archUp'; archA.layout.curvature = 10;
+const archB = JSON.parse(JSON.stringify(archA)); archB.layout.curvature = 90;
+T.bakeBox(archA, 512); T.bakeBox(archB, 512);
+ok(archB.rect.h > archA.rect.h, `弧形 fit=text 曲率增大框变高（${archA.rect.h.toFixed(3)}→${archB.rect.h.toFixed(3)}）`);
 ok(out.pixels.length === out.w * out.h * 4, '像素数组长度 = w*h*4');
 ok(out.coverage > 0 && out.alphaMax > 0, '有覆盖率/最大 alpha');
 let channelOk = true;

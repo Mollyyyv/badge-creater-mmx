@@ -8,13 +8,11 @@
   const NS = window.Badge = window.Badge || {};
   const $ = id => document.getElementById(id);
   const MIN = 8 / 2048;
+  const TG = () => NS.textGesture;
   let getState = null;
   let handlers = null;
   let root = null;
   let gesture = null;
-
-  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-  const deg = r => r * 180 / Math.PI;
 
   function activeLayer(st) {
     if (st.layerMode !== 'text') return null;
@@ -126,7 +124,7 @@
     NS.materials.KEYS.forEach((k, i) => mat.appendChild(new Option(NS.materials.PRESETS[k].name, String(i + 1))));
 
     const layout = menu.querySelector('.bm-layout');
-    [['straight', '直排'], ['arc', '弧排'], ['bezier', '贝塞尔'], ['archUp', '上弯'], ['archDown', '下弯']]
+    [['straight', '直排'], ['archUp', '上弧线'], ['archDown', '下弧线'], ['ring', '整圈环字'], ['diagonal', '斜排']]
       .forEach(([v, label]) => layout.appendChild(new Option(label, v)));
 
     menu.addEventListener('pointerdown', e => e.stopPropagation());
@@ -232,6 +230,72 @@
     menuSig = '';
   }
 
+  /* 布局参考线 + 可视化控制点（只随被选中的单框显示） */
+  function addLayoutGuide(el, box, layerId) {
+    const lay = box.layout || {};
+    const kind = lay.kind || 'straight';
+    if (!['archUp', 'archDown', 'ring', 'straight', 'diagonal'].includes(kind)) return;
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('class', 'layout-guide');
+    svg.setAttribute('viewBox', '0 0 100 100');
+    svg.setAttribute('preserveAspectRatio', 'none');
+    svg.setAttribute('aria-hidden', 'true');
+    const mk = (tag, attrs) => {
+      const n = document.createElementNS(ns, tag);
+      for (const k in attrs) n.setAttribute(k, attrs[k]);
+      svg.appendChild(n);
+      return n;
+    };
+    const curv = Math.max(0, Math.min(100, Number(lay.curvature) || 0));
+    let handleY = 50, handle = 'flow';
+    if (kind === 'archUp') {
+      const y = 98 - curv * 0.9;
+      mk('path', { d: `M 2 98 Q 50 ${y} 98 98`, class: 'lg-line' });
+      handleY = y; handle = 'arch';
+    } else if (kind === 'archDown') {
+      const y = 2 + curv * 0.9;
+      mk('path', { d: `M 2 2 Q 50 ${y} 98 2`, class: 'lg-line' });
+      handleY = y; handle = 'arch';
+    } else if (kind === 'ring') {
+      mk('circle', { cx: 50, cy: 50, r: 48, class: 'lg-line' });
+      const a = (Number(lay.startAngle) || 0) * Math.PI / 180;
+      const sx = 50 + 48 * Math.sin(a), sy = 50 - 48 * Math.cos(a);
+      handleY = sy; handle = 'ring-start';
+      el.appendChild(svg);
+      addLayoutHandle(el, box, layerId, 'ring-radius', 92, 50, '半径');
+      addLayoutHandle(el, box, layerId, 'ring-start', sx, sy, '起点角');
+      return;
+    } else {
+      const ang = (Number(lay.flowAngle) || 0) * Math.PI / 180;
+      const dx = 36 * Math.cos(ang), dy = 36 * Math.sin(ang);
+      mk('line', { x1: 50 - dx, y1: 50 - dy, x2: 50 + dx, y2: 50 + dy, class: 'lg-line' });
+      handle = 'flow';
+      el.appendChild(svg);
+      addLayoutHandle(el, box, layerId, 'flow', 50 + dx, 50 + dy, '走势角');
+      addLayoutHandle(el, box, layerId, 'skew', 78, 12, '字体倾斜');
+      return;
+    }
+    el.appendChild(svg);
+    addLayoutHandle(el, box, layerId, handle, 50, handleY, handle === 'arch' ? '弧度' : '走势角');
+  }
+
+  function addLayoutHandle(el, box, layerId, lh, xPct, yPct, title) {
+    const h = document.createElement('div');
+    h.className = 'layout-handle lh-' + lh;
+    h.dataset.lh = lh;
+    h.style.left = xPct + '%';
+    h.style.top = yPct + '%';
+    h.title = title + '（拖拽调节，双击复位）';
+    h.addEventListener('dblclick', e => {
+      e.preventDefault(); e.stopPropagation();
+      const reset = lh === 'arch' ? { curvature: 50 } : (lh === 'ring-radius' ? { radius: 0.35 } :
+        (lh === 'ring-start' ? { startAngle: 0 } : (lh === 'flow' ? { flowAngle: (box.layout && box.layout.kind === 'diagonal') ? 30 : 0 } : { glyphSkew: 0 })));
+      handlers.onSetTextParam(layerId, 'layout', reset);
+    });
+    el.appendChild(h);
+  }
+
   function makeHit(layer, box, selected, single) {
     const el = document.createElement('div');
     el.className = 'box-hit' + (selected ? ' selected' : '') + (box.locked ? ' locked' : '');
@@ -241,23 +305,40 @@
     outline.className = 'box-outline';
     el.appendChild(outline);
 
-    if (selected && single && !box.locked) {
-      const line = document.createElement('div');
-      line.className = 'rot-line';
-      el.appendChild(line);
-      const rot = document.createElement('div');
-      rot.className = 'handle h-rot';
-      rot.dataset.h = 'rot';
-      el.appendChild(rot);
-      for (const h of ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']) {
-        const d = document.createElement('div');
-        d.className = 'handle h-' + h;
-        d.dataset.h = h;
-        el.appendChild(d);
+    if (selected && !box.locked) {
+      if (single) {
+        const center = document.createElement('div');
+        center.className = 'rot-center';
+        el.appendChild(center);
+        const line = document.createElement('div');
+        line.className = 'rot-line';
+        el.appendChild(line);
+        const rot = document.createElement('div');
+        rot.className = 'handle h-rot';
+        rot.dataset.h = 'rot';
+        rot.title = '拖拽旋转（Shift 15° 吸附）';
+        el.appendChild(rot);
+        for (const h of ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']) {
+          const d = document.createElement('div');
+          d.className = 'handle h-' + h;
+          d.dataset.h = h;
+          el.appendChild(d);
+        }
+        const read = document.createElement('div');
+        read.className = 'box-readout';
+        el.appendChild(read);
+        addLayoutGuide(el, box, layer.id);
+      } else {
+        /* 多选：每个框给一个旋转手柄，抓任意一个都绕组包围盒中心转 */
+        const line = document.createElement('div');
+        line.className = 'rot-line';
+        el.appendChild(line);
+        const rot = document.createElement('div');
+        rot.className = 'handle h-rot';
+        rot.dataset.h = 'rot';
+        rot.title = '拖拽绕组心旋转（Shift 15° 吸附）';
+        el.appendChild(rot);
       }
-      const read = document.createElement('div');
-      read.className = 'box-readout';
-      el.appendChild(read);
     }
 
     el.addEventListener('pointerdown', e => {
@@ -270,13 +351,15 @@
       e.preventDefault();
       e.stopPropagation();
       const handleEl = e.target.closest('[data-h]');
-      const h = handleEl ? handleEl.dataset.h : null;
+      const layoutEl = e.target.closest('[data-lh]');
+      const h = handleEl ? handleEl.dataset.h : (layoutEl ? ('layout:' + layoutEl.dataset.lh) : null);
       const st0 = getState();
       const already = (st0.selectedBoxIds || []).includes(b.id) && (st0.selectedBoxIds || []).length > 1;
-      const ids = handlers.onSelectBox(l.id, b.id, e.shiftKey, already && !e.shiftKey);
+      const keepGroup = h === 'rot' && (st0.selectedBoxIds || []).length > 1;
+      const ids = handlers.onSelectBox(l.id, b.id, e.shiftKey, already && !e.shiftKey && !keepGroup);
       if (e.shiftKey && !ids.includes(b.id)) return;   // Shift 取消选中，不进入拖拽
       const elNow = root.querySelector('.box-hit[data-box-id="' + b.id + '"]');
-      startGesture(e, l, b, h, elNow, ids.length > 1);
+      startGesture(e, l, b, h, elNow, ids);
     });
     el.addEventListener('dblclick', e => {
       e.preventDefault();
@@ -318,29 +401,40 @@
     sync();
   }
 
-  function startGesture(e, layer, box, handle, el, group) {
+  function startGesture(e, layer, box, handle, el, selectedIds) {
     const m = metrics();
     if (!m) return;
     const cur = handlers.onBoxGestureStart(layer.id, box.id);
     if (!cur) return;
+    const ids = Array.isArray(selectedIds) ? selectedIds.slice() : [];
+    const st = getState();
+    const layerObj = (st.textLayers || []).find(l => l.id === layer.id);
+    const groupBoxes = ids.length > 1 && layerObj
+      ? ids.map(id => (layerObj.boxes || []).find(x => x.id === id)).filter(Boolean)
+      : [];
+    const gb = TG().groupBounds(groupBoxes.map(x => x.rect));
+    const useGroupCenter = ids.length > 1 && handle === 'rot' && gb.w > 0;
+    const centerUv = useGroupCenter ? { x: gb.cx, y: gb.cy }
+      : { x: cur.rect.x + cur.rect.w / 2, y: cur.rect.y + cur.rect.h / 2 };
+    const cxPx = m.left + centerUv.x * m.D;
+    const cyPx = m.top + centerUv.y * m.D;
+    const TGm = TG();
+    const isLayout = !!(handle && handle.indexOf('layout:') === 0);
     gesture = {
       layerId: layer.id, boxId: box.id, handle: handle || null, el,
-      mode: handle === 'rot' ? 'rotate' : (handle ? 'scale' : 'move'),
-      group: !!group && !handle,
+      mode: isLayout ? 'layout' : (handle === 'rot' ? 'rotate' : (handle ? 'scale' : 'move')),
+      group: ids.length > 1 && !handle,
+      groupIds: ids, groupCenter: gb,
       startX: e.clientX, startY: e.clientY,
+      startPointer: TGm ? TGm.angleOf(e.clientX - cxPx, e.clientY - cyPx) : 0,
       rect: Object.assign({}, cur.rect), rotation: cur.rotation || 0,
+      layoutStart: JSON.parse(JSON.stringify(cur.layout || {})),
+      frameW: Math.max(40, cur.rect.w * m.D), frameH: Math.max(40, cur.rect.h * m.D),
       fontSize: cur.fontSize || 64, m,
     };
     document.addEventListener('pointermove', onMove, true);
     document.addEventListener('pointerup', onUp, true);
     document.addEventListener('pointercancel', onCancel, true);
-  }
-
-  function localDelta(dxPx, dyPx, rotation) {
-    const rad = (rotation || 0) * Math.PI / 180;
-    const c = Math.cos(rad), s = Math.sin(rad);
-    const dx = dxPx / (gesture.m.D || 1), dy = dyPx / (gesture.m.D || 1);
-    return { lx: c * dx + s * dy, ly: -s * dx + c * dy, dx, dy };
   }
 
   function onMove(e) {
@@ -354,41 +448,53 @@
       let dx = dxPx / g.m.D, dy = dyPx / g.m.D;
       if (e.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
       patch = g.group ? { delta: { dx, dy } } : { rect: { x: g.rect.x + dx, y: g.rect.y + dy } };
-    } else if (g.mode === 'rotate') {
-      const cx = g.m.left + (g.rect.x + g.rect.w / 2) * g.m.D;
-      const cy = g.m.top + (g.rect.y + g.rect.h / 2) * g.m.D;
-      let a = deg(Math.atan2(e.clientX - cx, -(e.clientY - cy)));
-      if (e.shiftKey) a = Math.round(a / 15) * 15;
-      patch = { rotation: a };
-    } else {
-      const { lx, ly } = localDelta(dxPx, dyPx, g.rotation);
-      const h = g.handle;
-      const hx = h.includes('e') ? 1 : (h.includes('w') ? -1 : 0);
-      const hy = h.includes('s') ? 1 : (h.includes('n') ? -1 : 0);
-      let nw = g.rect.w + hx * lx;
-      let nh = g.rect.h + hy * ly;
-      nw = clamp(nw, MIN, 4); nh = clamp(nh, MIN, 4);
-      if (hx !== 0 && hy !== 0 && !e.shiftKey) {
-        const k = Math.max(0.05, Math.max(nw / g.rect.w, nh / g.rect.h));
-        nw = clamp(g.rect.w * k, MIN, 4);
-        nh = clamp(g.rect.h * k, MIN, 4);
+    } else if (g.mode === 'layout') {
+      const TGm = TG();
+      const lh = g.handle.slice(7);
+      const start = g.layoutStart || {};
+      const rad0 = (g.rotation || 0) * Math.PI / 180;
+      const c0 = Math.cos(rad0), s0 = Math.sin(rad0);
+      const ldx = c0 * dxPx + s0 * dyPx;
+      const ldy = -s0 * dxPx + c0 * dyPx;
+      let lay = null;
+      if (lh === 'arch') {
+        lay = { curvature: TGm.archCurvatureFromDrag(start.curvature == null ? 50 : start.curvature, ldy, g.frameH) };
+      } else if (lh === 'ring-radius') {
+        lay = { radius: TGm.ringRadiusFromDrag(start.radius == null ? 0.35 : start.radius, ldx, g.frameW) };
+      } else if (lh === 'ring-start' || lh === 'flow') {
+        const cx = g.m.left + (g.rect.x + g.rect.w / 2) * g.m.D;
+        const cy = g.m.top + (g.rect.y + g.rect.h / 2) * g.m.D;
+        const curP = TGm.angleOf(e.clientX - cx, e.clientY - cy);
+        const base = lh === 'ring-start' ? (start.startAngle || 0) : (start.flowAngle || 0);
+        lay = lh === 'ring-start'
+          ? { startAngle: TGm.rotationFromDrag(base, g.startPointer, curP, e.shiftKey) }
+          : { flowAngle: TGm.rotationFromDrag(base, g.startPointer, curP, e.shiftKey) };
+      } else if (lh === 'skew') {
+        lay = { glyphSkew: TGm.skewFromDrag(start.glyphSkew || 0, ldx, g.frameW) };
       }
-      const rad = g.rotation * Math.PI / 180;
-      const c = Math.cos(rad), s = Math.sin(rad);
-      const cx0 = g.rect.x + g.rect.w / 2, cy0 = g.rect.y + g.rect.h / 2;
-      const ax = cx0 + c * (-hx * g.rect.w / 2) - s * (-hy * g.rect.h / 2);
-      const ay = cy0 + s * (-hx * g.rect.w / 2) + c * (-hy * g.rect.h / 2);
-      const ncx = ax + c * (hx * nw / 2) - s * (hy * nh / 2);
-      const ncy = ay + s * (hx * nw / 2) + c * (hy * nh / 2);
-      const kf = hx !== 0 ? nw / g.rect.w : nh / g.rect.h;
-      patch = {
-        rect: { x: ncx - nw / 2, y: ncy - nh / 2, w: nw, h: nh },
-        fontSize: Math.round(g.fontSize * kf),
-      };
+      if (lay) patch = { layout: lay };
+    } else if (g.mode === 'rotate') {
+      const groupRotate = g.groupIds && g.groupIds.length > 1 && g.groupCenter && g.groupCenter.w > 0;
+      const cx = g.m.left + (groupRotate ? g.groupCenter.cx : g.rect.x + g.rect.w / 2) * g.m.D;
+      const cy = g.m.top + (groupRotate ? g.groupCenter.cy : g.rect.y + g.rect.h / 2) * g.m.D;
+      const TGm = TG();
+      const curPointer = TGm.angleOf(e.clientX - cx, e.clientY - cy);
+      const a = TGm.rotationFromDrag(g.rotation, g.startPointer, curPointer, e.shiftKey);
+      if (groupRotate) {
+        patch = { rotateGroup: { delta: TGm.normalizeDeg(a - g.rotation), center: g.groupCenter } };
+      } else {
+        patch = { rotation: a };
+      }
+    } else {
+      const TGm = TG();
+      const res = TGm.resizeRect(g.rect, g.handle, dxPx / g.m.D, dyPx / g.m.D, g.rotation, e.shiftKey, MIN);
+      /* 手动缩放 = 固定框；字号不变（与 PPT 一致，文字在框内重排） */
+      patch = { rect: res.rect, fit: 'fixed' };
     }
     if (!patch) return;
     const b = handlers.onBoxGestureUpdate(patch);
     if (b) {
+      if (patch.rotateGroup) { sync(); return; }
       const el = root && root.querySelector('.box-hit[data-box-id="' + b.id + '"]');
       applyEl(el, b, metrics());
     }

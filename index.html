@@ -946,6 +946,7 @@ void main() {
             <button class="btn" id="btn-box-del" title="删除选中的文本框">删除框</button>
             <button class="btn" id="btn-box-center-h" title="水平居中">水平居中</button>
             <button class="btn" id="btn-box-center-v" title="垂直居中">垂直居中</button>
+            <button class="btn" id="btn-text-fit" title="框随文字大小（自动适配）">适配文字</button>
           </div>
           <div class="ctrl-row">
             <span class="lbl">锚点</span>
@@ -957,37 +958,58 @@ void main() {
           </div>
           <div id="text-anchor-sliders"></div>
           <div class="ctrl-row">
-            <span class="lbl">排版</span>
+            <span class="lbl">布局</span>
             <select id="sel-text-layout" style="flex:1">
-              <option value="arc">弧排</option>
               <option value="straight">直排</option>
-              <option value="bezier">贝塞尔</option>
-              <option value="archUp">上弯（弓形）</option>
-              <option value="archDown">下弯（碗形）</option>
+              <option value="archUp">上弧线</option>
+              <option value="archDown">下弧线</option>
+              <option value="ring">整圈环字</option>
+              <option value="diagonal">斜排</option>
             </select>
           </div>
           <div class="ctrl-row" id="text-warp-row" hidden>
-            <span class="lbl">弯曲</span>
+            <span class="lbl">弧度</span>
             <input type="range" id="text-warp-strength" min="0" max="100" step="1" style="flex:1">
             <input type="number" class="num" id="text-warp-strength-num" min="0" max="100" step="1" style="width:56px">
           </div>
-          <div class="ctrl-row">
-            <span class="lbl">字分布</span>
-            <select id="sel-text-dist" style="flex:1">
-              <option value="evenAngle">按极角等分</option>
-              <option value="evenArc">按弧长等距</option>
-              <option value="justify">首尾撑满</option>
+          <div class="ctrl-row" id="text-ring-row" hidden>
+            <span class="lbl">半径</span>
+            <input type="range" id="text-ring-radius" min="5" max="49" step="1" style="flex:1">
+            <input type="number" class="num" id="text-ring-radius-num" min="5" max="49" step="1" style="width:56px">
+          </div>
+          <div class="ctrl-row" id="text-ring-start-row" hidden>
+            <span class="lbl">起点角</span>
+            <input type="range" id="text-ring-start" min="-180" max="180" step="1" style="flex:1">
+            <input type="number" class="num" id="text-ring-start-num" min="-180" max="180" step="1" style="width:56px">
+          </div>
+          <div class="ctrl-row" id="text-ring-dir-row" hidden>
+            <span class="lbl">方向</span>
+            <select id="sel-text-ring-dir" style="flex:1">
+              <option value="cw">顺时针</option>
+              <option value="ccw">逆时针</option>
+            </select>
+            <select id="sel-text-ring-spread" style="flex:1">
+              <option value="full">整圈铺满</option>
+              <option value="natural">自然字距</option>
             </select>
           </div>
-          <div class="ctrl-row">
+          <div class="ctrl-row" id="text-flow-row" hidden>
+            <span class="lbl">走势角</span>
+            <input type="range" id="text-flow-angle" min="-60" max="60" step="1" style="flex:1">
+            <input type="number" class="num" id="text-flow-angle-num" min="-60" max="60" step="1" style="width:56px">
+          </div>
+          <div class="ctrl-row" id="text-skew-row" hidden>
+            <span class="lbl">字体倾斜</span>
+            <input type="range" id="text-glyph-skew" min="-45" max="45" step="1" style="flex:1">
+            <input type="number" class="num" id="text-glyph-skew-num" min="-45" max="45" step="1" style="width:56px">
+          </div>
+          <div class="ctrl-row" id="text-orient-row" hidden>
             <span class="lbl">朝向</span>
             <select id="sel-text-orient" style="flex:1">
-              <option value="faceCenter">朝向圆心</option>
-              <option value="faceOut">背离圆心</option>
-              <option value="tangent">沿切线</option>
+              <option value="out">字顶朝外</option>
+              <option value="in">字顶朝内</option>
             </select>
           </div>
-          <label class="check-row"><input type="checkbox" id="text-autoflip"> 自动翻转（上弧不倒置）</label>
           <div class="ctrl-row">
             <span class="lbl">溢出</span>
             <select id="sel-text-overflow" style="flex:1">
@@ -1192,6 +1214,7 @@ void main() {
 <script src="js/base-sdf.js"></script>
 <script src="js/fonts.js"></script>
 <script src="js/text-layout.js"></script>
+<script src="js/text-layout-v4.js"></script>
 <script src="js/text-warp.js"></script>
 <script src="js/text-layers.js"></script>
 <script src="js/text-commit.js"></script>
@@ -1199,6 +1222,7 @@ void main() {
 <script src="js/history.js"></script>
 <script src="js/layer-thumb.js"></script>
 <script src="js/layer-stack.js"></script>
+<script src="js/text-gesture.js"></script>
 <script src="js/selection-overlay.js"></script>
 <script src="js/region-fill.js"></script>
 <script src="js/regionize.js"></script>

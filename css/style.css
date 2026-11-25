@@ -252,17 +252,47 @@ body {
   justify-content: center; font-size: 10px; line-height: 1; color: #fff;
 }
 .box-hit .h-rot::before { inset: -6px; }
-.box-hit .rot-line { top: -22px; height: 22px; }
 .box-hit .rot-line {
-  position: absolute; left: 50%; top: -20px; width: 1px; height: 20px;
+  position: absolute; left: 50%; top: -22px; width: 1px; height: 22px;
   background: #2F6FED; pointer-events: none;
 }
+/* 旋转中心十字：让用户知道绕哪里转 */
+.box-hit .rot-center {
+  position: absolute; left: 50%; top: 50%; width: 13px; height: 13px;
+  transform: translate(-50%, -50%); pointer-events: none; opacity: .9;
+}
+.box-hit .rot-center::before,
+.box-hit .rot-center::after {
+  content: ''; position: absolute; background: #2F6FED;
+}
+.box-hit .rot-center::before { left: 50%; top: 0; width: 1px; height: 100%; transform: translateX(-50%); }
+.box-hit .rot-center::after { top: 50%; left: 0; height: 1px; width: 100%; transform: translateY(-50%); }
 .box-hit .box-readout {
   position: absolute; left: 50%; bottom: -22px; transform: translateX(-50%);
   white-space: nowrap; font-size: 11px; line-height: 1.4; padding: 1px 6px;
   border-radius: 4px; background: rgba(47, 111, 237, .9); color: #fff;
   pointer-events: none;
 }
+/* 布局参考线 + 可视化控制点 */
+.layout-guide {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  pointer-events: none; overflow: visible;
+}
+.layout-guide .lg-line {
+  fill: none; stroke: #C8763F; stroke-width: 1.2;
+  stroke-dasharray: 4 3; vector-effect: non-scaling-stroke;
+}
+.layout-handle {
+  position: absolute; width: 14px; height: 14px; border-radius: 50%;
+  background: #C8763F; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .35);
+  transform: translate(-50%, -50%); cursor: grab; z-index: 5;
+}
+.layout-handle:hover { background: #a85f2f; }
+.layout-handle:active { cursor: grabbing; }
+.lh-arch { cursor: ns-resize; }
+.lh-ring-radius { cursor: ew-resize; }
+.lh-ring-start, .lh-flow { cursor: crosshair; }
+.lh-skew { cursor: ew-resize; }
 .box-hit.outside .box-readout { background: #E5484D; }
 .box-hit.locked { pointer-events: none; }
 /* 属性面板：两列输入自适应，窄侧栏不撑破 */
