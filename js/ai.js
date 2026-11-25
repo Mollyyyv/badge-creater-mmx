@@ -1,32 +1,40 @@
 /*!
  * ai.js — AI 文生图模块（砺安工作台左侧面板）
- * 链路：提示词输入 → 后端代理生成（mock/doubao/openai）→ 预览校验
+ * 链路：提示词输入 → 后端代理逐张生成（mock/doubao/openai）→ 预览校验
  *       → 后端 vtracer 矢量化（可调阈值）→ 自动载入源文件并触发 SDF 渲染
+ *
+ * P0 变更：主体前置提示词（后端组装）、逐张批量、取消/计时、模型与额度诚实。
  * 依赖：NS.ui（toast）、handlers.onFile（复用 loadSvg 装载 SVG）
  */
 (function () {
   'use strict';
   const NS = window.Badge = window.Badge || {};
 
-  let state = null;
   let handlers = null;
   let batchSlider = null;
-  let strengthSlider = null;
-  let vectorizeCtx = null; // { result, svg, threshold, overlay }
 
   const $ = id => document.getElementById(id);
   const el = (tag, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; return e; };
 
   const PROMPT_KEY = 'badge.aiPrompt';
+  const DETAIL_KEY = 'badge.aiDetail';
   const API = '/api/ai';
+  const DEFAULT_LIMITS = { max_prompt: 120, max_batch: 2, sizes: ['1024x1024', '2048x2048'] };
 
   const ai = {
-    batch: 2,
-    strength: 0.5,
+    batch: 1,
+    detail: 'standard',
     results: [],
     generating: false,
     quota: null,
     provider: '',
+    configured: null,
+    limits: { ...DEFAULT_LIMITS },
+    controller: null,
+    cancelled: false,
+    startedAt: 0,
+    timer: 0,
+    lastElapsed: 0,
   };
 
   function fmtVal(v, step) {
@@ -36,7 +44,7 @@
   }
   function clampRange(v, min, max) { return Math.min(max, Math.max(min, v)); }
 
-  /* 本地滑块（batch / strength，不进全局参数 Store） */
+  /* 本地滑块（batch，不进全局参数 Store） */
   function makeLocalSlider(parent, cfg, onChange) {
     const row = el('div', 'slider-ctrl');
     const lbl = el('span', 'lbl'); lbl.textContent = cfg.label;
@@ -66,24 +74,76 @@
     return { row, slider, num, set(v) { const c = snap(v); slider.value = c; num.value = fmtVal(c, cfg.step); last = c; } };
   }
 
-  function styleHint(strength) {
-    if (strength < 0.4) return '，图案尽量简洁';
-    if (strength > 0.6) return '，图案可包含较多细节';
-    return '';
+  /* ---------- 状态与按钮 ---------- */
+  function modelLabel() {
+    const sel = $('ai-model');
+    if (!sel) return '—';
+    const opt = sel.options[sel.selectedIndex];
+    if (!opt) return '—';
+    return opt.dataset.base || opt.textContent;
   }
 
-  /* ---------- 状态栏 ---------- */
+  function selectedConfigured() {
+    const sel = $('ai-model');
+    if (!sel) return true;
+    return !ai.configured || ai.configured[sel.value] !== false;
+  }
+
+  function canGenerate() {
+    if (ai.generating) return false;
+    if (!selectedConfigured()) return false;
+    if (ai.quota && ai.quota.remain <= 0) return false;
+    return true;
+  }
+
+  function syncButtons() {
+    const b = $('ai-generate');
+    if (b) {
+      b.disabled = !canGenerate();
+      b.textContent = ai.generating ? '生成中…' : '开始生成';
+    }
+    const c = $('ai-cancel');
+    if (c) c.hidden = !ai.generating;
+  }
+
   function updateStatus() {
     const s = $('ai-status');
     if (!s) return;
-    const q = ai.quota;
-    if (q) {
-      s.textContent = `模型：${ai.provider || '—'} · 今日 ${q.today_used} 次 · 剩余 ${q.remain} · 额度 ${q.today_limit}/日`;
-      s.classList.toggle('warn', q.remain <= 2);
-    } else {
-      s.textContent = '模型：— · 今日 0 次 · 剩余 — · 合规 —';
+    if (ai.generating) {
+      const sec = ((Date.now() - ai.startedAt) / 1000).toFixed(1);
+      const remain = ai.quota ? ai.quota.remain : '—';
+      s.textContent = `模型：${modelLabel()} · 生成中 · 已用 ${sec}s · 剩余 ${remain}`;
       s.classList.remove('warn');
+      return;
     }
+    const q = ai.quota;
+    const used = q ? q.today_used : 0;
+    const limit = q ? q.today_limit : '—';
+    const remain = q ? q.remain : '—';
+    const last = ai.lastElapsed ? ai.lastElapsed.toFixed(1) + 's' : '—';
+    s.textContent = `模型：${modelLabel()} · 今日 ${used}/${limit} · 剩余 ${remain} · 上次 ${last}`;
+    s.classList.toggle('warn', !!q && q.remain <= 2);
+  }
+
+  function startTimer() { stopTimer(); ai.timer = setInterval(updateStatus, 200); }
+  function stopTimer() { if (ai.timer) { clearInterval(ai.timer); ai.timer = 0; } }
+
+  function applyConfigured() {
+    const sel = $('ai-model');
+    if (!sel) return;
+    for (const opt of sel.options) {
+      if (!opt.dataset.base) opt.dataset.base = opt.textContent;
+      const ok = !ai.configured || ai.configured[opt.value] !== false;
+      opt.disabled = !ok;
+      opt.textContent = opt.dataset.base + (ok ? '' : '（未配置）');
+    }
+    const hint = $('ai-config-hint');
+    const ok = selectedConfigured();
+    if (hint) {
+      hint.hidden = ok;
+      if (!ok) hint.textContent = '当前模型未配置密钥：请在 server/.env 填写，或选择「内置示例（离线）」。';
+    }
+    syncButtons();
   }
 
   async function refreshStatus() {
@@ -92,99 +152,191 @@
       const d = await r.json();
       if (d && d.code === 0) {
         ai.provider = d.provider || '';
-        ai.quota = d.quota;
+        ai.quota = d.quota || null;
+        ai.configured = d.configured || null;
+        ai.limits = d.limits || ai.limits;
+        applyConfigured();
         updateStatus();
+        syncButtons();
+        syncPromptCount();
       }
-    } catch (e) { /* 忽略 */ }
+    } catch (e) {
+      const s = $('ai-status');
+      if (s) {
+        s.textContent = '后端未启动：请运行 node server/server.js';
+        s.classList.add('warn');
+      }
+    }
+  }
+
+  /* ---------- 提示词 ---------- */
+  function syncPromptCount() {
+    const t = $('ai-prompt');
+    const c = $('ai-prompt-count');
+    if (!t || !c) return;
+    const max = (ai.limits && ai.limits.max_prompt) || 120;
+    c.textContent = t.value.length + '/' + max;
+    c.classList.toggle('over', t.value.length > max);
+  }
+
+  function setDetail(v, persist) {
+    if (!['simple', 'standard', 'rich'].includes(v)) return;
+    ai.detail = v;
+    document.querySelectorAll('#ai-detail-seg button').forEach(b => {
+      b.classList.toggle('active', b.dataset.detail === v);
+    });
+    if (persist) { try { localStorage.setItem(DETAIL_KEY, v); } catch (e) { /* 忽略 */ } }
   }
 
   /* ---------- 生成 ---------- */
-  async function generate(batch) {
+  async function generateBatch(n) {
     if (ai.generating) return;
-    const prompt = $('ai-prompt').value.trim();
-    if (!prompt) { NS.ui.toast('请先输入徽章图案描述', 'warn'); return; }
+    const promptEl = $('ai-prompt');
+    const prompt = (promptEl.value || '').trim();
+    if (!prompt) { NS.ui.toast('请先输入徽章图案描述', 'warn'); promptEl.focus(); return; }
+    const maxPrompt = (ai.limits && ai.limits.max_prompt) || 120;
+    if (prompt.length > maxPrompt) { NS.ui.toast(`提示词最多 ${maxPrompt} 字`, 'warn'); return; }
+    if (!selectedConfigured()) { NS.ui.toast('当前模型未配置，请先在 server/.env 填写或切换内置示例', 'err'); return; }
 
     const model = $('ai-model').value;
     const size = $('ai-size').value;
-    const fullPrompt = prompt + styleHint(ai.strength);
+    const detail = ai.detail;
+    const maxBatch = (ai.limits && ai.limits.max_batch) || 2;
+    const count = Math.max(1, Math.min(maxBatch, Number(n) || 1));
 
     ai.generating = true;
-    setGenerateButton(true);
-    showLoading(true);
+    ai.cancelled = false;
+    ai.startedAt = Date.now();
+    const banner = $('ai-banner');
+    if (banner) banner.hidden = true;
+    startTimer();
+    syncButtons();
+
     try {
-      const resp = await fetch(API + '/text2image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model, prompt: fullPrompt, size, batch }),
-      });
-      const d = await resp.json().catch(() => ({}));
-      if (d.code !== 0) {
-        NS.ui.toast(d.msg || '生成失败', 'err');
-        if (d.quota) { ai.quota = d.quota; updateStatus(); }
-        return;
+      for (let i = 0; i < count; i++) {
+        if (ai.cancelled) break;
+        if (ai.quota && ai.quota.remain <= 0) { NS.ui.toast('今日额度已用完', 'warn'); break; }
+
+        const ctrl = new AbortController();
+        ai.controller = ctrl;
+        const timeout = setTimeout(() => { try { ctrl.abort('timeout'); } catch (e) { /* 忽略 */ } }, 130000);
+        try {
+          const resp = await fetch(API + '/text2image', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model, prompt, size, detail }),
+            signal: ctrl.signal,
+          });
+          const d = await resp.json().catch(() => ({}));
+          if (d.code !== 0) {
+            NS.ui.toast(d.msg || '生成失败', 'err');
+            if (d.quota) { ai.quota = d.quota; updateStatus(); }
+            if (d.code === 10001) break;
+            continue;
+          }
+          ai.quota = d.quota || ai.quota;
+          ai.provider = d.provider || ai.provider;
+          if (d.elapsed_ms) ai.lastElapsed = d.elapsed_ms / 1000;
+
+          const item = (d.data && d.data[0]) || null;
+          if (item) {
+            addResult({
+              id: item.id || String(item.img_url || '').split('/').pop(),
+              img_url: item.img_url,
+              is_valid: item.is_valid,
+              color_ratio: item.color_ratio,
+              note: item.note,
+              provider: d.provider,
+              model: d.model,
+              prompt,
+              size,
+              detail,
+              created_at: new Date().toISOString(),
+            });
+          }
+          if (banner) banner.hidden = d.provider !== 'mock';
+        } catch (err) {
+          if (ai.cancelled) break;
+          if (ctrl.signal.reason === 'timeout') NS.ui.toast('请求超时（130s），请重试', 'err');
+          else NS.ui.toast('请求失败：请确认后端已启动（node server/server.js）', 'err');
+          break;
+        } finally {
+          clearTimeout(timeout);
+        }
       }
-      ai.quota = d.quota;
-      ai.provider = d.provider;
-      ai.results = (d.data || []).map(it => ({ id: it.img_url.split('/').pop(), img_url: it.img_url, is_valid: it.is_valid !== false }));
-      if (d.fallback) NS.ui.toast('当前模型未配置，已回退内置示例', 'warn');
-      else NS.ui.toast('已生成 ' + ai.results.length + ' 张线稿', 'ok');
-      renderResults();
-    } catch (e) {
-      NS.ui.toast('请求失败：请确认已通过 node server/server.js 启动后端', 'err');
     } finally {
       ai.generating = false;
-      setGenerateButton(false);
-      showLoading(false);
+      ai.controller = null;
+      stopTimer();
+      syncButtons();
       updateStatus();
+      refreshStatus();
     }
   }
 
-  function setGenerateButton(on) {
-    const b = $('ai-generate');
-    if (!b) return;
-    b.disabled = on;
-    b.textContent = on ? '生成中…' : '开始生成';
-  }
-
-  function showLoading(on) {
-    const wrap = $('ai-results');
-    if (!wrap) return;
-    wrap.querySelectorAll('.ai-loading').forEach(n => n.remove());
-    if (on) {
-      const l = el('div', 'ai-loading');
-      const sp = el('div', 'ai-spinner');
-      const t = el('span');
-      t.textContent = '正在生成，请稍候（排队 / 额度状态见上方）…';
-      l.append(sp, t);
-      wrap.appendChild(l);
-    }
+  function cancelGenerate() {
+    if (!ai.generating) return;
+    ai.cancelled = true;
+    if (ai.controller) { try { ai.controller.abort('user'); } catch (e) { /* 忽略 */ } }
+    NS.ui.toast('已取消', 'warn');
   }
 
   /* ---------- 结果渲染 ---------- */
+  function compliance(v, note) {
+    if (v === null || v === undefined) return { cls: 'muted', text: '未校验', title: note || '无法解码，未做灰度校验' };
+    if (v) return { cls: 'ok', text: '合规 · 黑白线稿', title: '' };
+    return { cls: 'warn', text: '校验异常', title: note || '检测到彩色像素' };
+  }
+
+  function createCard(r) {
+    const card = el('div', 'ai-card');
+    const img = el('img', 'ai-thumb');
+    img.src = r.img_url;
+    img.alt = 'AI 生成线稿';
+
+    const meta = el('div', 'ai-card-meta');
+    const badgeInfo = compliance(r.is_valid, r.note);
+    const badge = el('span', 'ai-badge ' + badgeInfo.cls);
+    badge.textContent = badgeInfo.text;
+    if (badgeInfo.title) badge.title = badgeInfo.title;
+    const right = el('span', 'ai-card-right');
+    const provider = el('span', 'ai-card-provider');
+    provider.textContent = r.provider || '—';
+    const idx = el('span', 'ai-badge muted');
+    idx.textContent = '#' + (ai.results.indexOf(r) + 1);
+    right.append(provider, idx);
+    meta.append(badge, right);
+
+    const ops = el('div', 'btn-row');
+    const vBtn = el('button', 'btn primary'); vBtn.type = 'button'; vBtn.textContent = '矢量化转 SVG'; vBtn.style.flex = '1';
+    vBtn.addEventListener('click', () => openVectorize(r));
+    const reBtn = el('button', 'btn'); reBtn.type = 'button'; reBtn.textContent = '重生成';
+    reBtn.addEventListener('click', () => regenerate(r));
+    ops.append(vBtn, reBtn);
+    card.append(img, meta, ops);
+    return card;
+  }
+
+  function addResult(r) {
+    ai.results.unshift(r);
+    const wrap = $('ai-results');
+    if (wrap) wrap.prepend(createCard(r));
+  }
+
   function renderResults() {
     const wrap = $('ai-results');
+    if (!wrap) return;
     wrap.innerHTML = '';
-    if (!ai.results.length) return;
-    for (const r of ai.results) {
-      const card = el('div', 'ai-card');
-      const img = el('img', 'ai-thumb');
-      img.src = r.img_url;
-      img.alt = 'AI 生成线稿';
-      const meta = el('div', 'ai-card-meta');
-      const badge = el('span', 'ai-badge ' + (r.is_valid ? 'ok' : 'warn'));
-      badge.textContent = r.is_valid ? '合规 · 黑白线稿' : '校验异常';
-      const idx = el('span', 'ai-badge ' + (r.is_valid ? 'ok' : 'warn'));
-      idx.textContent = '#' + (ai.results.indexOf(r) + 1);
-      meta.append(badge);
-      const ops = el('div', 'btn-row');
-      const vBtn = el('button', 'btn primary'); vBtn.textContent = '矢量化转 SVG'; vBtn.style.flex = '1';
-      vBtn.addEventListener('click', () => openVectorize(r));
-      const reBtn = el('button', 'btn'); reBtn.textContent = '重生成';
-      reBtn.addEventListener('click', () => generate(1));
-      ops.append(vBtn, reBtn);
-      card.append(img, meta, ops);
-      wrap.appendChild(card);
-    }
+    for (const r of ai.results) wrap.appendChild(createCard(r));
+  }
+
+  function regenerate(r) {
+    if (ai.generating) return;
+    const t = $('ai-prompt');
+    if (t) { t.value = r.prompt || ''; syncPromptCount(); }
+    if (r.size) $('ai-size').value = r.size;
+    setDetail(r.detail || 'standard', true);
+    generateBatch(1);
   }
 
   /* ---------- 矢量化弹窗 ---------- */
@@ -203,8 +355,8 @@
     const pimg = el('img'); pimg.alt = '矢量化预览';
     preview.appendChild(pimg);
     const ops = el('div', 'modal-ops');
-    const cancel = el('button', 'btn'); cancel.textContent = '取消';
-    const confirm = el('button', 'btn primary'); confirm.textContent = '确认加载到画布';
+    const cancel = el('button', 'btn'); cancel.type = 'button'; cancel.textContent = '取消';
+    const confirm = el('button', 'btn primary'); confirm.type = 'button'; confirm.textContent = '确认加载到画布';
     ops.append(cancel, confirm);
 
     modal.append(title, note, ctrl, preview, ops);
@@ -265,26 +417,35 @@
   }
 
   /* ---------- 初始化 ---------- */
-  function init(st, h) {
-    state = st;
+  function init(_state, h) {
     handlers = h;
 
-    // 提示词持久化
+    // 提示词与细节度持久化
     try {
       const saved = localStorage.getItem(PROMPT_KEY);
-      if (saved) $('ai-prompt').value = saved;
+      if (saved) { $('ai-prompt').value = saved.slice(0, DEFAULT_LIMITS.max_prompt); }
+      const savedDetail = localStorage.getItem(DETAIL_KEY);
+      if (savedDetail) setDetail(savedDetail, false);
     } catch (e) { /* 忽略 */ }
+    syncPromptCount();
+    setDetail(ai.detail, false);
+
     let promptTimer = 0;
     $('ai-prompt').addEventListener('input', () => {
+      syncPromptCount();
       clearTimeout(promptTimer);
       promptTimer = setTimeout(() => {
         try { localStorage.setItem(PROMPT_KEY, $('ai-prompt').value); } catch (e) { /* 忽略 */ }
       }, 300);
     });
 
-    // 高级参数滑块
-    batchSlider = makeLocalSlider($('ai-batch-slider'), { label: '生成数量', min: 1, max: 4, step: 1, value: ai.batch }, v => { ai.batch = Math.round(v); });
-    strengthSlider = makeLocalSlider($('ai-strength-slider'), { label: '风格强度', min: 0, max: 1, step: 0.05, value: ai.strength }, v => { ai.strength = v; });
+    // 高级参数：生成数量 1–2（上游 n 不可用，逐张请求）
+    batchSlider = makeLocalSlider($('ai-batch-slider'), { label: '生成数量', min: 1, max: 2, step: 1, value: ai.batch }, v => { ai.batch = Math.round(v); });
+
+    // 细节程度三档
+    document.querySelectorAll('#ai-detail-seg button').forEach(b => {
+      b.addEventListener('click', () => setDetail(b.dataset.detail, true));
+    });
 
     // 快捷模板
     $('ai-template').addEventListener('change', () => {
@@ -292,15 +453,19 @@
       if (!v) return;
       $('ai-prompt').value = v;
       $('ai-template').value = '';
+      syncPromptCount();
       try { localStorage.setItem(PROMPT_KEY, v); } catch (e) { /* 忽略 */ }
     });
 
     // 按钮
-    $('ai-generate').addEventListener('click', () => generate(ai.batch));
+    $('ai-generate').addEventListener('click', () => generateBatch(ai.batch));
+    $('ai-cancel').addEventListener('click', cancelGenerate);
     $('ai-clear').addEventListener('click', () => {
       $('ai-prompt').value = '';
+      syncPromptCount();
       try { localStorage.removeItem(PROMPT_KEY); } catch (e) { /* 忽略 */ }
     });
+    $('ai-model').addEventListener('change', () => { applyConfigured(); updateStatus(); });
 
     refreshStatus();
   }

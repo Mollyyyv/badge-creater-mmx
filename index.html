@@ -878,21 +878,31 @@ void main() {
             </select>
           </div>
           <div class="ai-field">
-            <textarea id="ai-prompt" rows="3" maxlength="500" placeholder="描述徽章图案，例如：五角星、盾牌、麦穗、公安纹样"></textarea>
-            <div class="hint">系统自动追加黑白线稿约束，无需手动描述轮廓、黑白相关内容。</div>
+            <textarea id="ai-prompt" rows="3" maxlength="120" placeholder="描述徽章图案，例如：五角星、盾牌、麦穗、公安纹样"></textarea>
+            <div class="ai-field-foot">
+              <span class="hint">主体先说，系统自动补黑白线稿约束（不画外框/文字）。</span>
+              <span class="ai-count" id="ai-prompt-count">0/120</span>
+            </div>
           </div>
           <div class="ctrl-row">
             <span class="lbl">图像尺寸</span>
             <select id="ai-size" style="flex:1">
               <option value="1024x1024" selected>1024 × 1024</option>
-              <option value="2048x2048">2048 × 2048</option>
+              <option value="2048x2048">2048 × 2048（较慢）</option>
             </select>
           </div>
           <details class="sec sub" id="ai-advanced">
             <summary>高级参数</summary>
             <div class="sec-body">
               <div id="ai-batch-slider"></div>
-              <div id="ai-strength-slider"></div>
+              <div class="ctrl-row">
+                <span class="lbl">细节程度</span>
+                <div class="seg sub-seg ai-detail" id="ai-detail-seg">
+                  <button type="button" data-detail="simple">简洁</button>
+                  <button type="button" data-detail="standard" class="active">标准</button>
+                  <button type="button" data-detail="rich">丰富</button>
+                </div>
+              </div>
             </div>
           </details>
           <div class="ctrl-row">
@@ -900,16 +910,19 @@ void main() {
             <select id="ai-template" style="flex:1">
               <option value="">选择模板一键填充…</option>
               <option value="盾牌纹样，中央五角星，两侧麦穗环绕">盾牌纹样</option>
-              <option value="麦穗环绕五角星，圆形徽章构图">麦穗五角星</option>
+              <option value="麦穗环绕五角星">麦穗五角星</option>
               <option value="简约校徽，书本与火炬">简约校徽</option>
               <option value="书本、火炬、橄榄枝环绕">书本火炬</option>
             </select>
           </div>
+          <div class="hint ai-config-hint" id="ai-config-hint" hidden></div>
           <div class="btn-row">
             <button class="btn primary" id="ai-generate" style="flex:1">开始生成</button>
+            <button class="btn" id="ai-cancel" hidden>取消</button>
             <button class="btn" id="ai-clear">清空提示词</button>
           </div>
-          <div class="ai-status" id="ai-status">模型：— · 今日 0 次 · 剩余 — · 合规 —</div>
+          <div class="ai-banner" id="ai-banner" hidden>内置示例，非真实生成</div>
+          <div class="ai-status" id="ai-status">模型：— · 今日 0 次 · 剩余 — · 上次 —</div>
           <div class="ai-results" id="ai-results"></div>
         </div>
       </details>

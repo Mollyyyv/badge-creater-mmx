@@ -27,6 +27,8 @@ const fs = require('fs');
 const path = require('path');
 const { PNG } = require('pngjs');
 const { convertBuffer } = require('@visioncortex/vtracer');
+const { assemblePrompt, PROMPT_LIMITS } = require('./ai/prompt');
+const { callProvider, pickProvider, isConfigured, DEFAULTS } = require('./ai/providers');
 
 const ROOT = path.resolve(__dirname, '..');
 const PORT = Number(process.env.PORT || 8080);
@@ -52,6 +54,8 @@ const PORT = Number(process.env.PORT || 8080);
   } catch (e) { /* 忽略 .env 解析错误 */ }
 })();
 
+const HOST = process.env.HOST || '127.0.0.1';
+
 const config = {
   provider: process.env.AI_PROVIDER || 'mock',
   dailyLimit: Number(process.env.AI_DAILY_LIMIT || 10),
@@ -67,9 +71,7 @@ const config = {
   },
 };
 
-/* ---------- 固定提示词约束（系统内置，用户不可修改） ---------- */
-const POSITIVE_CONSTRAINT = '生成一张黑白单线轮廓图，白底黑线，仅轮廓，无填充、无渐变、无阴影、无噪点、无透视、无背景装饰；线条连续闭合，适合矢量化转为SVG；构图居中，图案简洁，适合制作徽章；不要写实光影，不要上色，不要渐变，不要纹理。';
-const NEGATIVE_PROMPT = '彩色，上色，渐变，阴影，光影，写实，3D渲染，纹理，噪点，背景，虚化，透视，填充，复杂笔触，水彩，油画';
+/* ---------- 固定提示词约束：已迁移至 server/ai/prompt.js（主体前置） ---------- */
 
 /* ---------- 简易工具 ---------- */
 function json(res, code, obj) {
@@ -99,7 +101,9 @@ function readJsonBody(req) {
 }
 
 /* ---------- 额度统计（每日计数 + 文件兜底持久化） ---------- */
-const QUOTA_FILE = path.join(__dirname, '.quota.json');
+const QUOTA_FILE = process.env.AI_QUOTA_FILE
+  ? path.resolve(ROOT, process.env.AI_QUOTA_FILE)
+  : path.join(__dirname, '.quota.json');
 function todayStr() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -167,200 +171,60 @@ function vectorize(buffer, threshold) {
   });
 }
 
-/* ---------- Mock provider：内置黑白线稿（SDF 绘制，供离线演示全链路） ---------- */
-function segDist(px, py, ax, ay, bx, by) {
-  const dx = bx - ax, dy = by - ay;
-  const len2 = dx * dx + dy * dy;
-  let t = len2 > 1e-9 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
-  t = Math.max(0, Math.min(1, t));
-  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
-}
-function distToPolyline(px, py, pts) {
-  let d = Infinity;
-  for (let i = 0; i < pts.length; i++) {
-    const a = pts[i], b = pts[(i + 1) % pts.length];
-    d = Math.min(d, segDist(px, py, a[0], a[1], b[0], b[1]));
-  }
-  return d;
-}
-function starPts(cx, cy, R, r, n) {
-  const pts = [];
-  for (let i = 0; i < n * 2; i++) {
-    const ang = -Math.PI / 2 + (i * Math.PI) / n;
-    const rad = i % 2 === 0 ? R : r;
-    pts.push([cx + rad * Math.cos(ang), cy + rad * Math.sin(ang)]);
-  }
-  return pts;
-}
-function renderLineArtPng(shapeIdx, w, h) {
-  const png = new PNG({ width: w, height: h });
-  const d = png.data;
-  const cx = w / 2, cy = h / 2;
-  const scale = Math.min(w, h) * 0.42;
-  const halfW = Math.max(1.5, scale * 0.035);
-
-  const star = starPts(cx, cy, scale, scale * 0.5, 5);
-  const ring = (px, py) => Math.abs(Math.hypot(px - cx, py - cy) - scale * 0.8);
-  const shield = [
-    [cx - scale * 0.72, cy - scale * 0.9],
-    [cx + scale * 0.72, cy - scale * 0.9],
-    [cx + scale * 0.72, cy - scale * 0.2],
-    [cx, cy + scale * 0.95],
-    [cx - scale * 0.72, cy - scale * 0.2],
-  ];
-
-  function dist(px, py) {
-    switch (shapeIdx) {
-      case 0: return distToPolyline(px, py, star);
-      case 1: return ring(px, py);
-      case 2: return distToPolyline(px, py, shield);
-      default: return Math.min(distToPolyline(px, py, star), ring(px, py));
-    }
-  }
-
-  const r2 = scale * scale * 2.4;
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const px = x + 0.5, py = y + 0.5;
-      const dx = px - cx, dy = py - cy;
-      let black = false;
-      if (dx * dx + dy * dy < r2) black = dist(px, py) < halfW;
-      const idx = (y * w + x) * 4;
-      const v = black ? 0 : 255;
-      d[idx] = d[idx + 1] = d[idx + 2] = v;
-      d[idx + 3] = 255;
-    }
-  }
-  return PNG.sync.write(png);
-}
-
-/* ---------- Providers ---------- */
-/* 组装文生图端点：baseUrl 既可填基地址，也可直接填完整 /images/generations 端点（自动去重） */
-function imageGenUrl(baseUrl, defaultBase) {
-  const base = (baseUrl || defaultBase).replace(/\/$/, '');
-  return base.endsWith('/images/generations') ? base : base + '/images/generations';
-}
-
-async function providerMock(prompt, size, batch) {
-  const [w, h] = size.split('x').map(Number);
-  const out = [];
-  for (let i = 0; i < batch; i++) {
-    out.push({ buffer: renderLineArtPng(i % 4, w, h), mime: 'image/png' });
-  }
-  return out;
-}
-
-async function providerOpenAI(prompt, size, batch) {
-  const c = config.openai;
-  if (!c.apiKey) throw { code: 10003, msg: 'OpenAI 兼容 provider 未配置 OPENAI_API_KEY（请在 server/.env 填写，或切换为 mock）' };
-  const url = imageGenUrl(c.baseUrl, 'https://api.openai.com/v1');
-  const body = {
-    model: c.model || 'gpt-image-1',
-    prompt: POSITIVE_CONSTRAINT + '\n用户需求：' + prompt,
-    n: batch,
-    size: size,
-    response_format: 'b64_json',
-  };
-  const resp = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + c.apiKey },
-    body: JSON.stringify(body),
-  });
-  const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) throw { code: 10003, msg: '上游错误：' + ((data.error && data.error.message) || resp.statusText) };
-  const items = (data.data || []).filter(it => it.b64_json);
-  if (!items.length) throw { code: 10004, msg: '上游未返回有效图片数据' };
-  return items.map(it => ({ buffer: Buffer.from(it.b64_json, 'base64'), mime: 'image/png' }));
-}
-
-async function providerDoubao(prompt, size, batch) {
-  const c = config.doubao;
-  if (!c.apiKey) throw { code: 10003, msg: 'Doubao 文生图 provider 未配置 DOUBAO_API_KEY（请在 server/.env 填写，或切换为 mock）' };
-  const url = imageGenUrl(c.baseUrl, 'https://ark.cn-beijing.volces.com/api/v3');
-  const body = {
-    model: c.model || 'doubao-seedream-3-0-t2i-250415',
-    prompt: POSITIVE_CONSTRAINT + '\n用户需求：' + prompt,
-    n: batch,
-    size: size,
-    response_format: 'b64_json',
-  };
-  const resp = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + c.apiKey },
-    body: JSON.stringify(body),
-  });
-  const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) throw { code: 10003, msg: '上游错误：' + ((data.error && data.error.message) || resp.statusText) };
-  const items = (data.data || []).map(it => {
-    if (it.b64_json) return { buffer: Buffer.from(it.b64_json, 'base64'), mime: 'image/png' };
-    return null;
-  }).filter(Boolean);
-  if (!items.length) throw { code: 10004, msg: '上游未返回有效图片数据（可能返回了 url 形式，请改用返回 base64 的配置）' };
-  return items;
-}
-
-const PROVIDERS = {
-  mock: providerMock,
-  openai: providerOpenAI,
-  doubao: providerDoubao,
-};
-
-/* 前端「模型」下拉值 → 后端 provider 键的映射 */
-const MODEL_TO_PROVIDER = { 'doubao-image': 'doubao', 'openai': 'openai', 'mock': 'mock' };
-
-function isConfigured(provider) {
-  if (provider === 'mock') return true;
-  if (provider === 'openai') return !!config.openai.apiKey;
-  if (provider === 'doubao') return !!config.doubao.apiKey;
-  return false;
-}
-
-function pickProvider(requestedModel) {
-  // 前端传入的 model 可覆盖服务端默认；该 provider 未配置密钥时回退 mock（离线演示）
-  const mapped = MODEL_TO_PROVIDER[requestedModel] || config.provider;
-  let active = PROVIDERS[mapped] ? mapped : 'mock';
-  if (!isConfigured(active)) active = 'mock';
-  const fallback = active !== mapped;
-  return { active, fallback };
-}
-
 /* ---------- 文生图主流程 ---------- */
 async function text2image(req, res) {
+  const t0 = Date.now();
   const payload = await readJsonBody(req);
   const model = String(payload.model || '');
-  const prompt = String(payload.prompt || '').trim();
-  const size = /^\d{3,4}x\d{3,4}$/.test(String(payload.size || '')) ? String(payload.size) : '1024x1024';
-  const batch = Math.min(4, Math.max(1, Number(payload.batch) || 1));
+  const size = String(payload.size || '');
+  const detail = payload.detail == null ? 'standard' : String(payload.detail);
+  const batchRequested = Number(payload.batch) || 1;
 
-  if (!prompt) return json(res, 400, { code: 10002, msg: '提示词不能为空' });
-
-  const q = quotaInfo();
-  if (q.remain <= 0) {
-    return json(res, 429, { code: 10001, msg: '额度已耗尽，禁止继续调用', quota: q });
+  if (size !== '1024x1024' && size !== '2048x2048') {
+    return json(res, 400, { code: 10005, msg: '仅支持 1024x1024 / 2048x2048' });
   }
 
-  const { active, fallback } = pickProvider(model);
   try {
-    const images = await PROVIDERS[active](prompt, size, batch);
-    consumeQuota(images.length);
-    const data = images.map(img => {
-      const id = 'img_' + (++imageSeq);
-      imageStore.set(id, img);
-      const valid = validateGrayscale(img.buffer);
-      return { img_url: '/api/ai/image/' + id, is_valid: valid.is_valid, color_ratio: valid.colorRatio, note: valid.note };
-    });
+    const { active, model: modelName } = pickProvider(model, config);
+    const promptUsed = assemblePrompt(active, { prompt: payload.prompt, detail });
+
+    const q = quotaInfo();
+    if (q.remain <= 0) {
+      return json(res, 429, { code: 10001, msg: '额度已耗尽，禁止继续调用', quota: q });
+    }
+
+    const img = await callProvider({ provider: active, prompt: promptUsed, size, config });
+    consumeQuota(1);
+
+    const id = 'img_' + (++imageSeq);
+    imageStore.set(id, img);
+    const valid = validateGrayscale(img.buffer);
+
     json(res, 200, {
       code: 0,
       msg: 'success',
       provider: active,
-      fallback,
-      data,
+      model: modelName,
+      fallback: false,
+      elapsed_ms: Date.now() - t0,
+      prompt_used: promptUsed,
+      batch_ignored: batchRequested > 1,
+      data: [{
+        id,
+        img_url: '/api/ai/image/' + id,
+        mime: img.mime,
+        bytes: img.buffer.length,
+        is_valid: valid.is_valid,
+        color_ratio: valid.colorRatio,
+        note: valid.note || '',
+      }],
       quota: quotaInfo(),
     });
   } catch (err) {
     const code = (err && err.code) || 10003;
     const msg = (err && err.msg) || (err && err.message) || '上游调用失败';
-    json(res, code === 10004 ? 422 : 502, { code, msg, quota: quotaInfo() });
+    const http = (err && err.http) || (code === 10001 ? 429 : code === 10002 ? 400 : code === 10005 ? 400 : code === 10004 ? 422 : 502);
+    json(res, http, { code, msg, quota: quotaInfo() });
   }
 }
 
@@ -428,7 +292,22 @@ const server = http.createServer(async (req, res) => {
       code: 0,
       provider: config.provider,
       quota: quotaInfo(),
-      configured: { mock: true, openai: isConfigured('openai'), doubao: isConfigured('doubao') },
+      configured: {
+        mock: true,
+        openai: isConfigured('openai', config),
+        doubao: isConfigured('doubao', config),
+      },
+      models: {
+        mock: '内置示例',
+        openai: config.openai.model || DEFAULTS.openai.model,
+        doubao: config.doubao.model || DEFAULTS.doubao.model,
+      },
+      limits: {
+        max_prompt: PROMPT_LIMITS.max,
+        max_batch: 2,
+        sizes: ['1024x1024', '2048x2048'],
+      },
+      version: 2,
     });
   }
   if (p === '/api/ai/text2image' && req.method === 'POST') {
@@ -452,7 +331,8 @@ const server = http.createServer(async (req, res) => {
   res.end('Method Not Allowed');
 });
 
-server.listen(PORT, () => {
-  console.log(`[徽章工作台] 服务已启动：http://localhost:${PORT}`);
-  console.log(`[徽章工作台] AI provider：${config.provider}（每日额度 ${config.dailyLimit} 次）${config.apiKey ? '' : '，未配置密钥时 mock 离线演示'}`);
+server.listen(PORT, HOST, () => {
+  console.log(`[徽章工作台] 服务已启动：http://${HOST}:${PORT}`);
+  const configured = ['openai', 'doubao'].filter(k => isConfigured(k, config)).join(',') || '无';
+  console.log(`[徽章工作台] AI 默认 provider：${config.provider}（每日额度 ${config.dailyLimit} 次；已配置：${configured}；未配置的模型会直接报错，不回退 mock）`);
 });
