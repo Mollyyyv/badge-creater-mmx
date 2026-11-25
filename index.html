@@ -171,6 +171,7 @@ uniform float uBaseDebug;
  * 只用 1 个 sampler（不是 6 个）——WebGL1 纹理单元下限是 8，且 ANGLE 对 sampler 数组
  * 按循环变量索引很挑剔，合成成一张图同时避开两个坑。 */
 uniform sampler2D uTextTex;
+uniform float uTextTexSize;      /* 文本合成图实际边长（1024/2048/4096），用于法线差分步长 */
 /* 文本颜色复用已声明的 uAlbedoTex 采样器（文本 Pass 里不读图案 albedo），
  * 避免新增第 10 个纹理单元（WebGL1 历史的 9 单元上限）。 */
 uniform float uTextColorOn;
@@ -550,7 +551,7 @@ void main() {
     }
     /* 字面内部法线：由距离场高度差求（4 邻域 + 主采样），与图案 heightAt 同式。
      * 旧实现只用法线梯度，字面内部是平法线，金属材质只剩环境色 */
-    float e = max(uEps, 1.5) / max(uSdfSize, 1.0);
+    float e = max(uEps, 1.5) / max(uTextTexSize, 1.0);
     float hL = textHeightAt(badgeUv - vec2(e, 0.0));
     float hR = textHeightAt(badgeUv + vec2(e, 0.0));
     float hD = textHeightAt(badgeUv - vec2(0.0, e));
@@ -561,7 +562,7 @@ void main() {
     Mat mt = matRegion(slot);
     vec3 baseCol = (uTextColorOn > 0.5 && C.a > 0.5) ? C.rgb : mt.baseColor;
     if (uTextColorOn > 0.5 && C.a > 0.5) mt.baseColor = C.rgb;
-    vec3 col = (uUnlit > 0.5) ? baseCol : shade(N, mt);
+    vec3 col = baseCol * (0.78 + 0.22 * smoothstep(0.0, 0.025, T.r));  /* 平涂 + 边缘压暗，避免 R 场法线网格 */
     gl_FragColor = vec4(col * a, a);
     return;
   }
@@ -664,12 +665,22 @@ void main() {
     <span class="plabel" id="export-progress-label"></span>
     <button class="btn ghost" id="btn-toggle-panel" title="显示 / 隐藏参数面板">收起参数</button>
     <button class="btn ghost" id="btn-toggle-snapshot" title="显示 / 隐藏快照面板">关闭快照</button>
+    <select id="sel-export-format" title="导出格式">
+      <option value="png" selected>PNG（透明）</option>
+      <option value="jpeg">JPEG（白底）</option>
+      <option value="webp">WebP（透明）</option>
+    </select>
+    <select id="sel-export-bg" title="导出背景">
+      <option value="transparent" selected>透明</option>
+      <option value="white">白底</option>
+    </select>
+    <input id="sel-export-quality" type="number" min="0.6" max="1" step="0.05" value="0.92" title="JPEG/WebP 质量" style="width:64px">
     <select id="sel-export-res" title="导出分辨率（导出前重新生成高分辨率 SDF）">
       <option value="1024">1024×1024</option>
       <option value="2048" selected>2048×2048</option>
       <option value="4096">4096×4096</option>
     </select>
-    <button class="btn primary" id="btn-export" title="按当前图层显隐导出（所见即所得），请先检查图层状态">导出透明 PNG</button>
+    <button class="btn primary" id="btn-export" title="按当前图层显隐导出（所见即所得），请先检查图层状态">导出图片</button>
   </header>
 
   <main class="main">
@@ -1229,6 +1240,7 @@ void main() {
 <script src="js/text-layers.js"></script>
 <script src="js/text-commit.js"></script>
 <script src="js/text-bake.js"></script>
+<script src="js/text-atlas.js"></script>
 <script src="js/history.js"></script>
 <script src="js/layer-thumb.js"></script>
 <script src="js/layer-stack.js"></script>
@@ -1240,6 +1252,7 @@ void main() {
 <script src="js/lighting.js"></script>
 <script src="js/shader.js"></script>
 <script src="js/renderer.js"></script>
+<script src="js/export-config.js"></script>
 <script src="js/exporter.js"></script>
 <script src="js/sample-svg.js"></script>
 <script src="js/help.js"></script>

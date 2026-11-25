@@ -179,6 +179,7 @@ function fakeColor(w, h, r, g, b, a) {
 const bmColor = Object.assign(fake(64, 64, 255), { color: fakeColor(64, 64, 10, 20, 30, 255) });
 const atlasC = T.compositeAtlas([l1], { b1: bmColor }, 256);
 ok(atlasC.color && atlasC.color.pixels, 'compositeAtlas 输出颜色图');
+ok(atlasC.color && atlasC.color.res === 256, 'compositeAtlas 颜色图 res 与几何图一致');
 ok(atlasC.color && atlasC.color.pixels[idx] === 10 && atlasC.color.pixels[idx + 1] === 20 && atlasC.color.pixels[idx + 2] === 30,
   '颜色图 RGB 取最上层颜色');
 const bmColor2 = Object.assign(fake(64, 64, 255), { color: fakeColor(64, 64, 200, 210, 220, 255) });

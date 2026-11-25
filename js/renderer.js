@@ -354,6 +354,7 @@
       textColorTexture = null;
       if (textFilter) {
         textFilter.uniforms.uTextTex = PIXI.Texture.WHITE;
+        textFilter.uniforms.uTextTexSize = 1024;
         textFilter.uniforms.uAlbedoTex = PIXI.Texture.WHITE;
         textFilter.uniforms.uTextColorOn = 0;
       }
@@ -379,6 +380,7 @@
     }
     if (textFilter) {
       textFilter.uniforms.uTextTex = textTexture;
+      textFilter.uniforms.uTextTexSize = out.res;
       textFilter.uniforms.uAlbedoTex = textColorTexture || PIXI.Texture.WHITE;
       textFilter.uniforms.uTextColorOn = textColorTexture ? 1 : 0;
     }
@@ -420,6 +422,7 @@
       });
     }
     previewUniforms.uTextTex = previewTexture;
+    previewUniforms.uTextTexSize = Math.max(bm.w, bm.h);
     previewUniforms.uAlbedoTex = previewColorTexture || PIXI.Texture.WHITE;
     previewUniforms.uTextColorOn = previewColorTexture ? 1 : 0;
     previewUniforms.uTextOn = 1;
@@ -436,8 +439,12 @@
     previewUniforms.uBoxInv = previewInv(box);
   }
 
+  function setPreviewAlpha(a) {
+    if (previewSprite) previewSprite.alpha = Math.max(0, Math.min(1, Number(a) || 1));
+  }
+
   function clearPreview() {
-    if (previewSprite) previewSprite.visible = false;
+    if (previewSprite) { previewSprite.visible = false; previewSprite.alpha = 1; }
     if (previewFilter) previewUniforms.uTextOn = 0;
     if (previewTexture && previewTexture !== PIXI.Texture.WHITE) previewTexture.destroy(true);
     previewTexture = null;
@@ -765,7 +772,7 @@
 
   NS.renderer = {
     init, setSdf, setBaseSdf, setBaseInner, setPaint, setRegionTextures, clearSdf, fit, zoomBy, updateAa, viewCenter,
-    setTextTexture, setTextVisible,    readStats, diagnose, captureThumbnail, screenToSdfUv, setFillMode,
+    setTextTexture, setTextVisible, setPreviewAlpha,    readStats, diagnose, captureThumbnail, screenToSdfUv, setFillMode,
     setLayerVisibility, extentOf,
     setLayerAlpha, captureLayerThumbnail,
     setPreviewBox, updatePreviewBox, clearPreview, getViewMetrics,
@@ -777,6 +784,7 @@
     get textUniforms() { return textFilter ? textFilter.uniforms : textUniforms; },
     set textVisible(v) { setTextVisible(v); },
     get gl() { return app ? app.renderer.gl : null; },
+    get previewAlpha() { return previewSprite ? previewSprite.alpha : 1; },
     get contextLost() { return contextLost; },
     get zoom() { return zoom; },
     get pixelSize() { return displaySize(); },

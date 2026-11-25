@@ -354,7 +354,7 @@
     }
     return Object.assign({}, bm, {
       pixels: out, w, h,
-      color: colorOut ? { pixels: colorOut, w, h } : bm.color,
+      color: colorOut ? { pixels: colorOut, w, h, res: Math.max(w, h) } : bm.color,
     });
   }
 
@@ -381,6 +381,40 @@
     NS.sdf.edt2d(sites, w, h, dist);
     const scale = 1 / Math.max(1e-6, R || 1) / DIST_MAX_UV;
     return { dist, scale };
+  }
+
+  /* 距离场 3×3 低通：只平滑 R（法线高度），不碰 alpha 轮廓。
+   * 大字号/细笔画时，8bit 距离差分会形成规律网格；低通后再求法线可消除。 */
+  function smoothDistanceField(dist, w, h) {
+    if (!dist || w < 9 || h < 9) return dist;
+    const R = 4;
+    const a = new Float32Array(w * h);
+    const b = new Float32Array(w * h);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        let s = 0, n = 0;
+        for (let k = -R; k <= R; k++) {
+          const xx = x + k;
+          if (xx < 0 || xx >= w) continue;
+          s += dist[y * w + xx]; n++;
+        }
+        a[i] = s / n;
+      }
+    }
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        let s = 0, n = 0;
+        for (let k = -R; k <= R; k++) {
+          const yy = y + k;
+          if (yy < 0 || yy >= h) continue;
+          s += a[yy * w + x]; n++;
+        }
+        b[i] = s / n;
+      }
+    }
+    return b;
   }
 
   function bakeBox(box, maxSize, density) {
@@ -432,13 +466,14 @@
     /* 颜色图：保留 Canvas2D 烘焙的 RGB（fill/gradient/stroke），用于片元基色覆盖 */
     const colorPixels = new Uint8ClampedArray(d);
     const distInfo = distancePixels(d, bw, bh, R);
+    const smoothDist = distInfo ? smoothDistanceField(distInfo.dist, bw, bh) : null;
     let coverage = 0, alphaMax = 0;
     for (let i = 0; i < d.length; i += 4) {
       const a = d[i + 3];
       let r = a;
       if (distInfo) {
         const px = (i >> 2);
-        const dv = distInfo.dist[px];
+        const dv = Math.min(smoothDist[px], distInfo.dist[px]);
         const norm = Number.isFinite(dv) ? Math.min(1, dv * distInfo.scale) : 1;
         r = Math.round(norm * 255);
       }
@@ -448,7 +483,7 @@
     }
     return {
       pixels: d, w: bw, h: bh, R,
-      color: { pixels: colorPixels, w: bw, h: bh },
+      color: { pixels: colorPixels, w: bw, h: bh, res: Math.max(bw, bh) },
       colorSig: JSON.stringify([box.fill, box.stroke, box.shadow]),
       coverage, alphaMax,
       glyphs: lay.glyphs,

@@ -48,11 +48,12 @@
     wrap.className = 'export-fallback-backdrop';
     wrap.innerHTML = '<div class="export-fallback-card" role="dialog" aria-modal="true" aria-label="导出保存">' +
       '<h3>浏览器阻止了自动下载</h3>' +
-      '<p>当前是 <code>file://</code> 本地打开，Chrome 会拦截自动下载。请用下面任一方式保存 PNG：</p>' +
+      '<p>当前是 <code>file://</code> 本地打开，Chrome 会拦截自动下载。请用下面任一方式保存图片：</p>' +
       '<img class="export-fallback-img" alt="导出预览">' +
       '<div class="export-fallback-actions">' +
       '<button type="button" data-act="tab">在新标签页打开</button>' +
       '<button type="button" data-act="copy">复制图片</button>' +
+      '<button type="button" data-act="share">系统分享</button>' +
       '<button type="button" data-act="download">仍尝试下载</button>' +
       '<button type="button" data-act="close">关闭</button>' +
       '</div>' +
@@ -69,9 +70,19 @@
       if (a === 'close') close();
       else if (a === 'tab') window.open(url, '_blank', 'noopener');
       else if (a === 'download') downloadBlob(blob, name);
+      else if (a === 'share') {
+        const file = new File([blob], name, { type: blob.type || 'image/png' });
+        if (navigator.share && (!navigator.canShare || navigator.canShare({ files: [file] }))) {
+          navigator.share({ files: [file], title: name }).catch(err => {
+            if (err && err.name !== 'AbortError') NS.ui.toast('分享失败：' + err.message, true);
+          });
+        } else {
+          NS.ui.toast('当前浏览器不支持系统分享，请用新标签/下载', true);
+        }
+      }
       else if (a === 'copy') {
         if (navigator.clipboard && window.ClipboardItem) {
-          navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+          navigator.clipboard.write([new ClipboardItem({ [blob.type || 'image/png']: blob })])
             .then(() => NS.ui.toast('PNG 已复制到剪贴板'))
             .catch(err => NS.ui.toast('复制失败：' + err.message, true));
         } else {
@@ -209,18 +220,41 @@
     return octx.getImageData(0, 0, res, res).data;
   }
 
-  async function exportPng(state) {
+  async function renderCanvasBlob(canvas, config) {
+    let src = canvas;
+    if (config.background === 'white') {
+      const bg = document.createElement('canvas');
+      bg.width = canvas.width; bg.height = canvas.height;
+      const c = bg.getContext('2d');
+      c.fillStyle = '#ffffff';
+      c.fillRect(0, 0, bg.width, bg.height);
+      c.drawImage(canvas, 0, 0);
+      src = bg;
+    }
+    const mime = 'image/' + (config.format === 'jpeg' ? 'jpeg' : config.format);
+    const blob = await new Promise((resolve, reject) => {
+      src.toBlob(b => (b ? resolve(b) : reject(new Error('图片编码失败'))), mime, config.quality);
+    });
+    return { blob, name: config.filename };
+  }
+
+  async function exportPng(state, input) {
     if (state.exporting) return;
+    const config = NS.exportConfig
+      ? NS.exportConfig.normalizeExportConfig(input)
+      : { format: 'png', size: state.exportRes || 2048, quality: 1, background: 'transparent', filename: `徽章-${state.exportRes || 2048}px.png` };
     state.exporting = true;
-    const res = state.exportRes;
-    const name = `徽章-${res}px.png`;
+    const res = config.size;
+    state.exportRes = res;
+    const name = config.filename;
     let saveHandle = null;
     /* Picker 必须在用户点击的同一手势里打开，否则会被浏览器拒绝 */
     if (window.showSaveFilePicker && location.protocol !== 'file:') {
       try {
+        const mime = 'image/' + (config.format === 'jpeg' ? 'jpeg' : config.format);
         saveHandle = await window.showSaveFilePicker({
           suggestedName: name,
-          types: [{ description: 'PNG 图片', accept: { 'image/png': ['.png'] } }],
+          types: [{ description: '图片', accept: { [mime]: ['.' + (config.format === 'jpeg' ? 'jpg' : config.format)] } }],
         });
       } catch (e) {
         if (e && e.name === 'AbortError') {
@@ -369,6 +403,7 @@
         }
       }
       exportTextFilter.uniforms.uTextTex = exportTextTexture || PIXI.Texture.WHITE;
+      exportTextFilter.uniforms.uTextTexSize = atlas.res || textRes;
       exportTextFilter.uniforms.uAlbedoTex = exportTextColorTexture || PIXI.Texture.WHITE;
       exportTextFilter.uniforms.uTextColorOn = exportTextColorTexture ? 1 : 0;
       exportTextFilter.uniforms.uBaseInnerTex = baseOut && baseOut.inner
@@ -444,7 +479,7 @@
       /* 4. 归一：alpha 包围盒裁切 + 6% 对称留白（P0-7） */
       const normalized = normalizeExport(pixels, res);
 
-      /* 5. PNG 编码 + 下载 */
+      /* 5. 编码（PNG/JPEG/WebP）+ 下载 */
       NS.ui.setProgress(0.94, '编码');
       const canvas = document.createElement('canvas');
       canvas.width = res;
@@ -454,17 +489,16 @@
       imgData.data.set(normalized);
       ctx.putImageData(imgData, 0, 0);
 
-      const blob = await new Promise((resolve, reject) => {
-        canvas.toBlob(b => (b ? resolve(b) : reject(new Error('PNG 编码失败'))), 'image/png');
-      });
-      const saved = await saveBlob(blob, name, saveHandle);
+      const encoded = await renderCanvasBlob(canvas, config);
+      const saved = await saveBlob(encoded.blob, encoded.name, saveHandle);
       NS.ui.setProgress(1, '完成');
+      const fmtLabel = config.format.toUpperCase();
       if (saved.method === 'tab') {
-        NS.ui.setStatus('已生成 PNG：浏览器拦截自动下载，请在新标签/复制中保存');
-        NS.ui.toast('已生成 PNG：请用弹窗中的“新标签页打开”保存');
+        NS.ui.setStatus(`已生成 ${fmtLabel}：浏览器拦截自动下载，请在新标签/复制中保存`);
+        NS.ui.toast(`已生成 ${fmtLabel}：请用弹窗中的“新标签页打开”保存`);
       } else {
-        NS.ui.setStatus(`已导出 ${name}（${saved.method === 'picker' ? '已保存' : '透明背景'}）`);
-        NS.ui.toast(`已导出 ${res}×${res} 透明 PNG`);
+        NS.ui.setStatus(`已导出 ${encoded.name}（${saved.method === 'picker' ? '已保存' : fmtLabel}）`);
+        NS.ui.toast(`已导出 ${res}×${res} ${fmtLabel}`);
       }
     } catch (err) {
       NS.ui.toast('导出失败：' + err.message, true);

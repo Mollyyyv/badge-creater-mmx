@@ -85,6 +85,7 @@
       boxPrev: {},          /* 'layerId:boxId' → 上次烘焙所用的框快照 */
       boxVersion: {},       /* 'layerId:boxId' → 每次重光栅化 +1 */
       textAtlas: null,      /* 合成图 { pixels, res, count, sig }（单张纹理的数据源） */
+    textAtlasRes: 2048,   /* 当前自适应文本合成图边长（1024/2048/4096） */
       atlasBuf: null,       /* 预览 atlas 复用缓冲，避免每帧分配 4MB */
       textCommitMessage: '', /* 最近一次内容提交的可读提示（面板状态行常驻显示） */
       shaderTextSlots: [],  /* 当前参与显示的层（按 z 升序） */
@@ -303,8 +304,35 @@
   /* ================= 文本图层（uPass=2，框级烘焙 / 合成） ================= */
 
   const TEXT_MAX = 8;            // 文本图层数量上限（Q2）
-  const TEXT_ATLAS_RES = 1024;   // 合成图边长（1024 预览；导出另走 2048）
+  const TEXT_ATLAS_FALLBACK = 2048; // 空/无渲染器时的文本合成图边长
   const textStatsCount = { bake: {}, layout: {} };  // 诊断：每层重光栅化 / 重布局次数
+
+  function atlasMaxTextureSize() {
+    try {
+      const gl = NS.renderer && NS.renderer.gl;
+      if (gl) return gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096;
+    } catch (e) { /* 回退 */ }
+    return 4096;
+  }
+
+  function currentAtlasRes() {
+    const boxes = state.textLayers.flatMap(l => (l && l.boxes) || []);
+    const fn = NS.textAtlas && NS.textAtlas.resolveTextAtlasRes;
+    return fn ? fn(boxes, atlasMaxTextureSize()) : TEXT_ATLAS_FALLBACK;
+  }
+
+  /* 分辨率跨档时重烘全部框；最多迭代 2 次（bake 可能改 fit 后的 rect）。 */
+  function ensureAtlasRes() {
+    let changed = false;
+    for (let i = 0; i < 2; i++) {
+      const res = currentAtlasRes();
+      if (res === state.textAtlasRes) break;
+      state.textAtlasRes = res;
+      changed = true;
+      for (const l of state.textLayers) for (const b of (l.boxes || [])) refreshBox(l, b, true);
+    }
+    if (changed) state.textAtlas = null;
+  }
 
   function findTextLayer(id) {
     return state.textLayers.find(x => x.id === id) || null;
@@ -361,10 +389,13 @@
       const dirty = force || !prev || !prevBox || NS.textLayers.isDirtyBoxShape(prevBox, b);
       textStatsCount.layout[l.id] = (textStatsCount.layout[l.id] || 0) + 1;
       if (!dirty) return prev;
-      /* 预览：2048 超采样 → 1024 盒式降采样；导出直接用 2048，保证同一字形源 */
-      const hi = NS.textBake.bakeBox(b, 2048, 2048);
-      const target = NS.textBake.boxSize(b, TEXT_ATLAS_RES, TEXT_ATLAS_RES);
-      const out = NS.textBake.downsampleBitmap(hi, target.w, target.h);
+      /* 预览/提交共用当前自适应 atlas 分辨率；大字号按 2× 字高升 2048/4096。 */
+      const res = state.textAtlasRes || TEXT_ATLAS_FALLBACK;
+      const hi = NS.textBake.bakeBox(b, res, res);
+      const target = NS.textBake.boxSize(b, res, res);
+      const out = (hi.w === target.w && hi.h === target.h)
+        ? hi
+        : NS.textBake.downsampleBitmap(hi, target.w, target.h);
       state.boxBaked[key] = out;
       state.boxPrev[key] = JSON.parse(JSON.stringify(b));
       state.boxVersion[key] = (state.boxVersion[key] || 0) + 1;
@@ -386,8 +417,10 @@
   /* 合成一张 RGBA → 单张纹理。签名未变复用旧纹理，零上传。
    * 不再对非活动文本层做 ghost：未隐藏图层始终满透明度渲染，交互隔离只靠命中层。 */
   function rebuildAtlas(exclude) {
+    ensureAtlasRes();
     const ex = typeof exclude === 'string' ? { boxId: exclude } : (exclude || null);
-    const out = NS.textBake.compositeAtlas(state.textLayers, state.boxBaked, TEXT_ATLAS_RES, {
+    const res = state.textAtlasRes || TEXT_ATLAS_FALLBACK;
+    const out = NS.textBake.compositeAtlas(state.textLayers, state.boxBaked, res, {
       exclude: ex,
       buffer: state.atlasBuf,
     });
@@ -1350,6 +1383,7 @@
     if (ids.length === 1 && bm && NS.renderer.setPreviewBox) {
       if (NS.renderer.setPreviewBox(b, bm)) {
         previewKey = boxKey(l.id, b.id);
+        if (NS.renderer.setPreviewAlpha) NS.renderer.setPreviewAlpha(0.55);
         rebuildAtlas({ layerId: l.id, boxId: b.id });
       }
     } else {
@@ -2118,7 +2152,18 @@
       // 不再切换 sprite.filters，避免绕过自定义着色器
       sync();
     },
-    onExport() { NS.exporter.exportPng(state); },
+    onExport() {
+      const fmt = document.getElementById('sel-export-format');
+      const res = document.getElementById('sel-export-res');
+      const bg = document.getElementById('sel-export-bg');
+      const q = document.getElementById('sel-export-quality');
+      NS.exporter.exportPng(state, {
+        format: fmt ? fmt.value : 'png',
+        size: res ? Number(res.value) : state.exportRes,
+        background: bg ? bg.value : 'transparent',
+        quality: q ? Number(q.value) : 0.92,
+      });
+    },
 
     /* 模式切换：重建几何 + 300ms 防抖全量重算（文档 3.2.2）。
      * 目标模式与当前有效模式一致时仅记录选择、不重算；

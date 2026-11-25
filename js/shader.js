@@ -102,7 +102,7 @@ void main(void) {
        * 纹理由 renderer / exporter 注入；uTextOn = 合成图是否就绪 */
       uTextOn: 0,
       /* 文本材质：R 通道距离的 UV 归一化上限 + heightOffset → px@2048 + 颜色图开关 */
-      uTextDistUv: 0.05, uTextHeightScale: 24, uTextColorOn: 0,
+      uTextDistUv: 0.05, uTextHeightScale: 24, uTextColorOn: 0, uTextTexSize: 1024,
       /* 单框 GPU 预览（uPass = 3）：badge UV → 框局部 UV 的逆仿射 + 框材质/高度/位图边长 */
       uBoxInv: [1, 0, 0, 0, 1, 0, 0, 0, 1],
       uBoxMat: 0, uBoxHeight: 0.2, uBoxPx: 256,
