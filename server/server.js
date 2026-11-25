@@ -25,10 +25,11 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { PNG } = require('pngjs');
-const { convertBuffer } = require('@visioncortex/vtracer');
 const { assemblePrompt, PROMPT_LIMITS } = require('./ai/prompt');
 const { callProvider, pickProvider, isConfigured, DEFAULTS } = require('./ai/providers');
+const { createStore } = require('./ai/store');
+const { validate } = require('./ai/validate');
+const { run: runVectorize } = require('./ai/vectorize');
 
 const ROOT = path.resolve(__dirname, '..');
 const PORT = Number(process.env.PORT || 8080);
@@ -132,44 +133,11 @@ function consumeQuota(n) {
   persistQuota();
 }
 
-/* ---------- 临时图片存储 ---------- */
-const imageStore = new Map(); // id -> { buffer, mime }
-let imageSeq = 0;
+/* ---------- 图片磁盘缓存（TTL + LRU，重启不丢） ---------- */
+const aiStore = createStore();
+aiStore.cleanup();
 
-/* ---------- 灰度合规校验（识别彩色像素，拦截非黑白线稿） ---------- */
-function validateGrayscale(buffer) {
-  try {
-    const png = PNG.sync.read(buffer);
-    const d = png.data;
-    let colored = 0, total = 0;
-    for (let i = 0; i < d.length; i += 4) {
-      if (d[i + 3] < 16) continue;
-      total++;
-      const mx = Math.max(d[i], d[i + 1], d[i + 2]);
-      const mn = Math.min(d[i], d[i + 1], d[i + 2]);
-      if (mx - mn > 30) colored++;
-    }
-    const ratio = total ? colored / total : 0;
-    return { is_valid: ratio < 0.01, colorRatio: Math.round(ratio * 1000) / 1000 };
-  } catch (e) {
-    // 非 PNG（如 JPEG）暂不深度解码，跳过灰度校验
-    return { is_valid: true, colorRatio: 0, note: '未解码（非 PNG），跳过灰度校验' };
-  }
-}
-
-/* ---------- 矢量化（vtracer Rust WASM，Node 侧） ---------- */
-function vectorize(buffer, threshold) {
-  return convertBuffer(buffer, {
-    clustering: 'bw',
-    binaryThreshold: Math.round(Number(threshold) || 128),
-    mode: 'spline',
-    filterSpeckle: 4,
-    cornerThreshold: 60,
-    colorPrecision: 6,
-    pathPrecision: 2,
-    simplify: 1.5,
-  });
-}
+/* ---------- 矢量化（Otsu / 反相 / 预设，见 ai/vectorize.js） ---------- */
 
 /* ---------- 文生图主流程 ---------- */
 async function text2image(req, res) {
@@ -196,9 +164,24 @@ async function text2image(req, res) {
     const img = await callProvider({ provider: active, prompt: promptUsed, size, config });
     consumeQuota(1);
 
-    const id = 'img_' + (++imageSeq);
-    imageStore.set(id, img);
-    const valid = validateGrayscale(img.buffer);
+    const valid = validate(img.buffer, img.mime);
+    const saved = aiStore.save({
+      buffer: img.buffer,
+      mime: valid.mime === 'image/jpeg' ? 'image/jpeg' : img.mime,
+      meta: {
+        provider: active,
+        model: modelName,
+        prompt: String(payload.prompt || '').trim(),
+        prompt_used: promptUsed,
+        size,
+        detail,
+        is_valid: valid.is_valid,
+        color_ratio: valid.color_ratio,
+        note: valid.note,
+        width: valid.width,
+        height: valid.height,
+      },
+    });
 
     json(res, 200, {
       code: 0,
@@ -209,15 +192,7 @@ async function text2image(req, res) {
       elapsed_ms: Date.now() - t0,
       prompt_used: promptUsed,
       batch_ignored: batchRequested > 1,
-      data: [{
-        id,
-        img_url: '/api/ai/image/' + id,
-        mime: img.mime,
-        bytes: img.buffer.length,
-        is_valid: valid.is_valid,
-        color_ratio: valid.colorRatio,
-        note: valid.note || '',
-      }],
+      data: [saved],
       quota: quotaInfo(),
     });
   } catch (err) {
@@ -231,14 +206,20 @@ async function text2image(req, res) {
 async function vectorizeImage(req, res) {
   const payload = await readJsonBody(req);
   const id = String(payload.imageId || '');
-  const threshold = Number(payload.threshold);
-  const img = imageStore.get(id);
+  const img = aiStore.get(id);
   if (!img) return json(res, 404, { code: 10004, msg: '图片不存在或已过期' });
   try {
-    const svg = vectorize(img.buffer, Number.isFinite(threshold) ? threshold : 128);
-    json(res, 200, { code: 0, msg: 'success', data: { svg } });
+    const result = runVectorize(img.buffer, {
+      mime: img.mime,
+      threshold: payload.threshold,
+      autoThreshold: payload.autoThreshold,
+      invert: payload.invert,
+      preset: payload.preset,
+    });
+    json(res, 200, { code: 0, msg: 'success', data: result });
   } catch (err) {
-    json(res, 500, { code: 10004, msg: '矢量化失败：' + (err && err.message) });
+    const code = (err && err.code) || 10004;
+    json(res, code === 10004 ? 422 : 500, { code, msg: err.msg || err.message || '矢量化失败' });
   }
 }
 
@@ -263,6 +244,8 @@ const MIME = {
 function serveStatic(req, res, pathname) {
   let rel = decodeURIComponent(pathname.replace(/^\//, ''));
   if (!rel || rel === '/') rel = 'index.html';
+  const first = rel.split('/')[0];
+  if (first === 'server' || first.startsWith('.')) { res.writeHead(404); return res.end('Not Found'); }
   const filePath = path.normalize(path.join(ROOT, rel));
   if (!filePath.startsWith(ROOT)) { res.writeHead(403); return res.end('Forbidden'); }
   fs.readFile(filePath, (err, buf) => {
@@ -316,10 +299,20 @@ const server = http.createServer(async (req, res) => {
   if (p === '/api/ai/vectorize' && req.method === 'POST') {
     try { return await vectorizeImage(req, res); } catch (e) { return json(res, 400, { code: 10004, msg: e.message }); }
   }
+  if (p === '/api/ai/results' && req.method === 'GET') {
+    const limit = Number(u.searchParams.get('limit')) || 20;
+    return json(res, 200, { code: 0, data: aiStore.list(limit) });
+  }
   if (p.startsWith('/api/ai/image/') && req.method === 'GET') {
-    const img = imageStore.get(p.slice('/api/ai/image/'.length));
+    const id = p.slice('/api/ai/image/'.length);
+    const img = aiStore.get(id);
     if (!img) { res.writeHead(404); return res.end('Not Found'); }
-    res.writeHead(200, { 'Content-Type': img.mime, 'Cache-Control': 'public, max-age=3600' });
+    const headers = { 'Content-Type': img.mime, 'Cache-Control': 'public, max-age=3600' };
+    if (u.searchParams.get('download') === '1') {
+      const ext = img.mime === 'image/jpeg' ? '.jpg' : '.png';
+      headers['Content-Disposition'] = `attachment; filename="ai-${id}${ext}"`;
+    }
+    res.writeHead(200, headers);
     return res.end(img.buffer);
   }
 

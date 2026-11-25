@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@visioncortex/vtracer": "1.0.0-alpha.4",
+    "jpeg-js": "^0.4.4",
     "pngjs": "^7.0.0"
   }
 }

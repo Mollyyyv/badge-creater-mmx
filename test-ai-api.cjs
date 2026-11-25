@@ -13,6 +13,7 @@ const ROOT = __dirname;
 const PORT = 8137;
 const BASE = `http://127.0.0.1:${PORT}`;
 const QUOTA_REL = '.tmp/test-ai-quota.json';
+const CACHE_REL = '.tmp/test-ai-cache-' + Date.now().toString(36);
 const QUOTA_ABS = path.join(ROOT, QUOTA_REL);
 
 fs.mkdirSync(path.join(ROOT, '.tmp'), { recursive: true });
@@ -32,6 +33,7 @@ const srv = spawn(process.execPath, ['server/server.js'], {
     AI_PROVIDER: 'mock',
     AI_DAILY_LIMIT: '2',
     AI_QUOTA_FILE: QUOTA_REL,
+    AI_CACHE_DIR: CACHE_REL,
     DOUBAO_API_KEY: '',
   },
   // 沙箱下 piped stdio 会 EPERM；测试不依赖子进程日志
@@ -77,7 +79,7 @@ async function waitUp() {
   ok(String(g1.body.prompt_used).startsWith('【主体】盾牌纹样，中央五角星'), 'prompt_used 主体前置');
   ok(String(g1.body.prompt_used).includes('【禁止】'), 'prompt_used 含禁止段');
   eq(g1.body.data.length, 1, '单张请求返回 1 张');
-  ok(/^img_\d+$/.test(g1.body.data[0].id || ''), 'data[0].id 形如 img_N');
+  ok(/^img_[a-z0-9]+_[a-z0-9]{6}$/.test(g1.body.data[0].id || ''), 'data[0].id 形如 img_<base36>_<6hex>');
   eq(g1.body.data[0].mime, 'image/png', 'mock MIME=png');
   ok(g1.body.data[0].bytes > 1000, '图片字节数 >1000');
   eq(g1.body.batch_ignored, false, 'batch=1 不标记 ignored');
@@ -123,12 +125,60 @@ async function waitUp() {
   eq(e6.body.code, 10003, '未配置 doubao code=10003');
   ok(String(e6.body.msg).includes('DOUBAO_API_KEY'), '未配置提示变量名');
 
-  /* 6. 图片读取 */
+  /* 6. 结果列表 */
+  const results = await (await fetch(BASE + '/api/ai/results?limit=5')).json();
+  eq(results.code, 0, 'results code=0');
+  eq(results.data.length, 2, 'results 返回 2 条');
+  eq(results.data[0].id, g2.body.data[0].id, 'results 倒序（最新在前）');
+  eq(results.data[0].prompt, '麦穗五角星', 'results 带原始 prompt');
+  eq(results.data[0].provider, 'mock', 'results 带 provider');
+
+  /* 7. 图片读取与下载头 */
   const img = await fetch(BASE + g1.body.data[0].img_url);
   eq(img.status, 200, '图片读取 200');
   eq(img.headers.get('content-type'), 'image/png', '图片 Content-Type=png');
   const buf = Buffer.from(await img.arrayBuffer());
   ok(buf.length > 1000 && buf.slice(0, 4).toString('hex') === '89504e47', '图片内容为 PNG');
+
+  const dl = await fetch(BASE + g1.body.data[0].img_url + '?download=1');
+  ok(String(dl.headers.get('content-disposition') || '').includes('attachment'), 'download=1 返回附件头');
+  ok(String(dl.headers.get('content-disposition') || '').includes(g1.body.data[0].id), '下载文件名含 id');
+
+  /* 8. 矢量化契约 */
+  const v1 = await (await fetch(BASE + '/api/ai/vectorize', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ imageId: g1.body.data[0].id, autoThreshold: true }),
+  })).json();
+  eq(v1.code, 0, '矢量化 code=0');
+  ok(String(v1.data.svg).includes('<svg'), '矢量化返回 SVG');
+  ok(v1.data.threshold_used >= 32 && v1.data.threshold_used <= 224, '自动阈值在 clamp 区间');
+  eq(v1.data.auto, true, '自动阈值 auto=true');
+  ok(v1.data.paths > 0, 'paths > 0');
+  ok(typeof v1.data.ms === 'number', 'ms 为数字');
+
+  const v2 = await (await fetch(BASE + '/api/ai/vectorize', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ imageId: g1.body.data[0].id, threshold: 128, autoThreshold: false, invert: true, preset: 'clean' }),
+  })).json();
+  eq(v2.code, 0, '手动矢量化 code=0');
+  eq(v2.data.threshold_used, 128, '手动阈值 128');
+  eq(v2.data.auto, false, '手动 auto=false');
+  eq(v2.data.invert, true, 'invert 回显');
+  eq(v2.data.preset, 'clean', 'preset 回显');
+
+  const v3 = await (await fetch(BASE + '/api/ai/vectorize', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ imageId: 'img_nope_000000' }),
+  })).json();
+  eq(v3.code, 10004, '缺图矢量化 code=10004');
+
+  /* 9. 静态文件不得泄露 server/ 与点文件 */
+  const envResp = await fetch(BASE + '/server/.env');
+  eq(envResp.status, 404, '/server/.env 返回 404');
+  const quotaResp = await fetch(BASE + '/server/.quota.json');
+  eq(quotaResp.status, 404, '/server/.quota.json 返回 404');
+  const indexResp = await fetch(BASE + '/index.html');
+  eq(indexResp.status, 200, 'index.html 仍可访问');
 
   console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
   srv.kill();

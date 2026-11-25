@@ -724,6 +724,14 @@ select:focus { outline: none; border-color: var(--accent); }
 .ai-badge.muted { color: #6b7280; background: #f3f4f6; }
 .ai-card-right { display: flex; align-items: center; gap: 6px; }
 .ai-card-provider { font-size: 10.5px; color: var(--muted); }
+.ai-card-ops2 { margin-top: 6px; }
+.ai-thumb { cursor: zoom-in; }
+
+.ai-lb {
+  position: fixed; inset: 0; z-index: 90; background: rgba(16, 24, 40, .78);
+  display: flex; align-items: center; justify-content: center; padding: 24px; cursor: zoom-out;
+}
+.ai-lb img { max-width: 92vw; max-height: 92vh; border-radius: 10px; background: #fff; }
 
 /* 矢量化弹窗 */
 .ai-vmask {
@@ -743,6 +751,16 @@ select:focus { outline: none; border-color: var(--accent); }
 }
 .ai-vpreview img { max-width: 100%; max-height: 300px; }
 .ai-vnote { font-size: 11px; color: var(--muted); margin-top: 6px; line-height: 1.6; }
+.ai-vrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.ai-vrow .check-row { margin: 0; font-size: 12px; }
+.seg.ai-vpreset { margin: 0; flex: none; }
+.seg.ai-vpreset button { padding: 5px 10px; font-size: 12px; }
+.ai-vstats { font-size: 11px; color: var(--muted); margin-top: 8px; }
+.ai-vloading {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  background: rgba(255, 255, 255, .72); font-size: 12px; color: var(--muted);
+}
+.ai-vpreview { position: relative; }
 
 /* 布局快捷 chip / 朝向 segmented */
 .layout-chips { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0 10px; }

@@ -1219,7 +1219,23 @@
 
   function buildSnapshotRows(p, st) {
     const add = (label, snapVal, curVal) => ({ label, snapVal, curVal });
-    return [
+    const rows = [];
+    const ai = p.aiMeta;
+    const cur = st.aiMeta;
+    const fmtTime = v => (v ? new Date(v).toLocaleString('zh-CN', { hour12: false }) : '—');
+    const fmtVec = m => {
+      if (!m || !m.vectorize) return '—';
+      const v = m.vectorize;
+      return `${v.auto ? '自动' : '手动'} · 阈值 ${v.threshold} · ${v.preset || 'line'}${v.invert ? ' · 反相' : ''}`;
+    };
+    if (ai) {
+      rows.push(add('生成提示词', ai.prompt || '—', (cur && cur.prompt) || '—'));
+      rows.push(add('生成模型', (ai.provider || '—') + ' / ' + (ai.model || '—'), cur ? (cur.provider || '—') + ' / ' + (cur.model || '—') : '—'));
+      rows.push(add('生成尺寸', ai.size || '—', (cur && cur.size) || '—'));
+      rows.push(add('矢量化', fmtVec(ai), fmtVec(cur)));
+      rows.push(add('生成时间', fmtTime(ai.generatedAt), cur ? fmtTime(cur.generatedAt) : '—'));
+    }
+    return rows.concat([
       add('素材来源', sourceName(p.source), sourceName(st.svgSource)),
       add('材质', matName(p.mat.key), matName(st.mat.key)),
       add('高光', fmtNum(p.mat.specular), fmtNum(st.mat.specular)),
@@ -1250,7 +1266,7 @@
       add('主光强度', fmtNum(p.light.intensity), fmtNum(st.light.intensity)),
       add('环境光', fmtNum(p.light.ambient), fmtNum(st.light.ambient)),
       add('补光强度', fmtNum(p.light.fill), fmtNum(st.light.fill)),
-    ];
+    ]);
   }
 
   function renderSnapshotDetail(snapshot, st) {

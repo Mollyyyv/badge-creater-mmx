@@ -18,6 +18,7 @@
 
   const PROMPT_KEY = 'badge.aiPrompt';
   const DETAIL_KEY = 'badge.aiDetail';
+  const RESULTS_KEY = 'badge.aiResults';
   const API = '/api/ai';
   const DEFAULT_LIMITS = { max_prompt: 120, max_batch: 2, sizes: ['1024x1024', '2048x2048'] };
 
@@ -293,6 +294,8 @@
     const img = el('img', 'ai-thumb');
     img.src = r.img_url;
     img.alt = 'AI 生成线稿';
+    img.title = '点击放大';
+    img.addEventListener('click', () => openLightbox(r));
 
     const meta = el('div', 'ai-card-meta');
     const badgeInfo = compliance(r.is_valid, r.note);
@@ -313,14 +316,77 @@
     const reBtn = el('button', 'btn'); reBtn.type = 'button'; reBtn.textContent = '重生成';
     reBtn.addEventListener('click', () => regenerate(r));
     ops.append(vBtn, reBtn);
-    card.append(img, meta, ops);
+
+    const ops2 = el('div', 'btn-row ai-card-ops2');
+    const dl = el('a', 'btn'); dl.textContent = '下载'; dl.style.flex = '1';
+    dl.href = r.img_url + '?download=1';
+    dl.setAttribute('download', '');
+    const del = el('button', 'btn'); del.type = 'button'; del.textContent = '删除';
+    del.addEventListener('click', () => removeResult(r, card));
+    ops2.append(dl, del);
+
+    card.append(img, meta, ops, ops2);
     return card;
+  }
+
+  function persistResults() {
+    try {
+      const refs = ai.results.slice(0, 20).map(r => ({
+        id: r.id, img_url: r.img_url, provider: r.provider, model: r.model,
+        prompt: r.prompt, size: r.size, detail: r.detail,
+        is_valid: r.is_valid, created_at: r.created_at,
+      }));
+      localStorage.setItem(RESULTS_KEY, JSON.stringify(refs));
+    } catch (e) { /* 忽略 */ }
   }
 
   function addResult(r) {
     ai.results.unshift(r);
+    persistResults();
     const wrap = $('ai-results');
     if (wrap) wrap.prepend(createCard(r));
+  }
+
+  function removeResult(r, card) {
+    const i = ai.results.indexOf(r);
+    if (i >= 0) ai.results.splice(i, 1);
+    if (card && card.parentNode) card.parentNode.removeChild(card);
+    persistResults();
+  }
+
+  async function restoreResults() {
+    let local = [];
+    try { local = JSON.parse(localStorage.getItem(RESULTS_KEY)) || []; } catch (e) { local = []; }
+    if (!Array.isArray(local) || !local.length) return;
+    try {
+      const resp = await fetch(API + '/results?limit=20');
+      const d = await resp.json();
+      if (d && d.code === 0 && Array.isArray(d.data)) {
+        ai.results = d.data;
+        renderResults();
+        persistResults();
+        return;
+      }
+    } catch (e) { /* 后端不可用 */ }
+    // 离线：只展示本地引用，图片可能 404
+    ai.results = local;
+    renderResults();
+  }
+
+  function openLightbox(r) {
+    const mask = el('div', 'ai-lb');
+    const img = el('img');
+    img.src = r.img_url;
+    img.alt = 'AI 生成线稿大图';
+    mask.appendChild(img);
+    const close = () => {
+      if (mask.parentNode) mask.parentNode.removeChild(mask);
+      document.removeEventListener('keydown', onKey);
+    };
+    const onKey = e => { if (e.key === 'Escape') close(); };
+    mask.addEventListener('click', close);
+    document.addEventListener('keydown', onKey);
+    document.body.appendChild(mask);
   }
 
   function renderResults() {
@@ -345,76 +411,159 @@
     overlay.classList.add('show');
     const modal = el('div', 'ai-vmodal');
     const title = el('div', 'modal-title'); title.textContent = '矢量化转 SVG';
-    const note = el('div', 'ai-vnote'); note.textContent = '调节黑白阈值可修复断线、杂点；确认后自动载入「源文件」并触发渲染。';
-    const ctrl = el('div', 'slider-ctrl');
+    const note = el('div', 'ai-vnote'); note.textContent = '默认自动阈值；可切手动、反相或换预设。确认后载入「源文件」并触发渲染。';
+
+    const ctl1 = el('div', 'slider-ctrl');
+    const autoBtn = el('button', 'btn'); autoBtn.type = 'button'; autoBtn.textContent = '自动';
     const lbl = el('span', 'lbl'); lbl.textContent = '黑白阈值';
-    const slider = el('input'); slider.type = 'range'; slider.min = 1; slider.max = 254; slider.step = 1; slider.value = 128;
-    const num = el('input', 'num'); num.type = 'number'; num.min = 1; num.max = 254; num.step = 1; num.value = 128;
-    ctrl.append(lbl, slider, num);
+    const slider = el('input'); slider.type = 'range'; slider.min = 1; slider.max = 254; slider.step = 1; slider.value = 128; slider.disabled = true;
+    const num = el('input', 'num'); num.type = 'number'; num.min = 1; num.max = 254; num.step = 1; num.value = 128; num.disabled = true;
+    ctl1.append(autoBtn, lbl, slider, num);
+
+    const ctl2 = el('div', 'ai-vrow');
+    const invLabel = el('label', 'check-row');
+    const inv = el('input'); inv.type = 'checkbox';
+    invLabel.append(inv, document.createTextNode(' 反相（黑底白线）'));
+    const seg = el('div', 'seg sub-seg ai-vpreset');
+    const lineBtn = el('button'); lineBtn.type = 'button'; lineBtn.textContent = '线稿'; lineBtn.dataset.preset = 'line'; lineBtn.classList.add('active');
+    const cleanBtn = el('button'); cleanBtn.type = 'button'; cleanBtn.textContent = '去碎屑'; cleanBtn.dataset.preset = 'clean';
+    seg.append(lineBtn, cleanBtn);
+    ctl2.append(invLabel, seg);
+
+    const stats = el('div', 'ai-vstats'); stats.textContent = '准备中…';
     const preview = el('div', 'ai-vpreview');
     const pimg = el('img'); pimg.alt = '矢量化预览';
-    preview.appendChild(pimg);
+    const busy = el('div', 'ai-vloading'); busy.textContent = '矢量化中…';
+    preview.append(pimg, busy);
+
     const ops = el('div', 'modal-ops');
     const cancel = el('button', 'btn'); cancel.type = 'button'; cancel.textContent = '取消';
-    const confirm = el('button', 'btn primary'); confirm.type = 'button'; confirm.textContent = '确认加载到画布';
+    const confirm = el('button', 'btn primary'); confirm.type = 'button'; confirm.textContent = '确认加载到画布'; confirm.disabled = true;
     ops.append(cancel, confirm);
 
-    modal.append(title, note, ctrl, preview, ops);
+    modal.append(title, note, ctl1, ctl2, stats, preview, ops);
     overlay.appendChild(modal);
     document.body.appendChild(overlay);
 
     let currentSvg = '';
-    let lastThreshold = 128;
+    let seq = 0;
+    let abortCtrl = null;
     let timer = 0;
+    let loading = true;
+    let auto = true;
+    let invert = false;
+    let preset = 'line';
+    let lastThreshold = 128;
 
-    async function runVectorize() {
-      const t = Number(slider.value);
-      num.value = t;
-      pimg.removeAttribute('src');
+    function setControls() {
+      autoBtn.classList.toggle('primary', auto);
+      autoBtn.textContent = auto ? '自动' : '手动';
+      slider.disabled = auto;
+      num.disabled = auto;
+      inv.checked = invert;
+      lineBtn.classList.toggle('active', preset === 'line');
+      cleanBtn.classList.toggle('active', preset === 'clean');
+    }
+
+    function setLoading(on) {
+      loading = on;
+      busy.hidden = !on;
+      confirm.disabled = on || !currentSvg;
+    }
+
+    function dataUrl(svg) {
+      return 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(svg)));
+    }
+
+    async function request() {
+      const my = ++seq;
+      if (abortCtrl) { try { abortCtrl.abort(); } catch (e) { /* 忽略 */ } }
+      abortCtrl = new AbortController();
+      setLoading(true);
+      const body = { imageId: result.id, autoThreshold: auto, invert, preset };
+      if (!auto) body.threshold = Number(slider.value);
       try {
         const resp = await fetch(API + '/vectorize', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ imageId: result.id, threshold: t }),
+          body: JSON.stringify(body),
+          signal: abortCtrl.signal,
         });
-        const d = await resp.json();
-        if (d.code !== 0) { NS.ui.toast(d.msg || '矢量化失败', 'err'); return; }
+        const d = await resp.json().catch(() => ({}));
+        if (my !== seq) return;
+        if (d.code !== 0) {
+          currentSvg = '';
+          pimg.removeAttribute('src');
+          stats.textContent = '失败：' + (d.msg || '未知错误');
+          NS.ui.toast(d.msg || '矢量化失败', 'err');
+          setLoading(false);
+          return;
+        }
         currentSvg = d.data.svg;
-        pimg.src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(currentSvg)));
-        lastThreshold = t;
+        lastThreshold = d.data.threshold_used;
+        if (auto) { slider.value = lastThreshold; num.value = lastThreshold; }
+        pimg.src = dataUrl(currentSvg);
+        stats.textContent = `${d.data.auto ? '自动' : '手动'} · 阈值 ${d.data.threshold_used} · ${d.data.paths} 条路径 · ${d.data.ms}ms · ${d.data.preset}`;
+        setLoading(false);
       } catch (e) {
+        if (my !== seq || (e && e.name === 'AbortError')) return;
+        stats.textContent = '失败：请求异常';
         NS.ui.toast('矢量化请求失败', 'err');
+        setLoading(false);
       }
     }
 
-    slider.addEventListener('input', () => {
-      num.value = slider.value;
+    function schedule() {
       clearTimeout(timer);
-      timer = setTimeout(runVectorize, 260);
-    });
+      timer = setTimeout(request, 200);
+    }
+
+    autoBtn.addEventListener('click', () => { auto = !auto; setControls(); if (auto) request(); });
+    slider.addEventListener('input', () => { auto = false; num.value = slider.value; setControls(); schedule(); });
     num.addEventListener('change', () => {
       let v = Number(num.value);
       if (!Number.isFinite(v)) { num.value = lastThreshold; return; }
       v = Math.round(clampRange(v, 1, 254));
       num.value = v; slider.value = v;
-      runVectorize();
+      auto = false; setControls(); request();
     });
+    inv.addEventListener('change', () => { invert = inv.checked; request(); });
+    lineBtn.addEventListener('click', () => { if (preset === 'line') return; preset = 'line'; setControls(); request(); });
+    cleanBtn.addEventListener('click', () => { if (preset === 'clean') return; preset = 'clean'; setControls(); request(); });
+
     cancel.addEventListener('click', () => closeVectorize());
     confirm.addEventListener('click', () => {
-      if (!currentSvg) { NS.ui.toast('请先完成矢量化', 'warn'); return; }
+      if (loading || !currentSvg) { NS.ui.toast('请等待当前预览完成', 'warn'); return; }
       closeVectorize();
-      handlers.onFile(currentSvg, 'AI生成线稿.svg', 'ai-generate');
+      const aiMeta = {
+        prompt: result.prompt || '',
+        provider: result.provider || '',
+        model: result.model || '',
+        size: result.size || '',
+        detail: result.detail || 'standard',
+        vectorize: { threshold: lastThreshold, auto: auto, invert: invert, preset: preset },
+        generatedAt: result.created_at || new Date().toISOString(),
+      };
+      handlers.onFile(currentSvg, 'AI生成线稿.svg', 'ai-generate', aiMeta);
       NS.ui.toast('已载入 AI 线稿 SVG，开始渲染', 'ok');
     });
     overlay.addEventListener('click', e => { if (e.target === overlay) closeVectorize(); });
+    const onKey = e => { if (e.key === 'Escape') closeVectorize(); };
+    document.addEventListener('keydown', onKey);
 
     function closeVectorize() {
+      clearTimeout(timer);
+      if (abortCtrl) { try { abortCtrl.abort(); } catch (e) { /* 忽略 */ } }
+      document.removeEventListener('keydown', onKey);
       overlay.classList.remove('show');
       if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
     }
 
-    runVectorize();
+    setControls();
+    setLoading(true);
+    request();
   }
+
 
   /* ---------- 初始化 ---------- */
   function init(_state, h) {
@@ -468,6 +617,7 @@
     $('ai-model').addEventListener('change', () => { applyConfigured(); updateStatus(); });
 
     refreshStatus();
+    restoreResults();
   }
 
   NS.ai = { init };

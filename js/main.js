@@ -35,6 +35,8 @@
       svgText: '',
       /* 素材来源：local-upload（本地/内置） | ai-generate（AI 文生图），随快照溯源 */
       svgSource: 'local-upload',
+      /* AI 生成元数据（仅 source=ai-generate 时非空）：提示词/模型/尺寸/矢量化参数 */
+      aiMeta: null,
       exporting: false,
       /* 底座图层（默认关闭，右侧面板操作）：形状/尺寸/边框材质/底色/独立位置；
        * fillColor 为 0..1（与 light.color 同约定，ui 的 rgbToHex/hexToRgb01 直接复用） */
@@ -150,6 +152,7 @@
       lineArt: { ...state.lineArt },
       renderMode: state.renderMode,
       source: state.svgSource || 'local-upload',
+      aiMeta: state.svgSource === 'ai-generate' ? (state.aiMeta || null) : null,
       /* 文本图层：JSON 1:1 保存（未知字段原样保留），恢复后按层重烘 */
       textLayers: NS.textLayers.serialize(state.textLayers),
       textVisible: state.textVisible !== false,
@@ -1993,7 +1996,7 @@
     return geom;
   }
 
-  async function loadSvg(text, name, source) {
+  async function loadSvg(text, name, source, aiMeta) {
     if (!rendererReady) {
       NS.ui.toast('渲染引擎未就绪，无法预览（请先解决渲染引擎加载问题）', true);
       return;
@@ -2023,6 +2026,7 @@
     state.svgName = name;
     state.svgText = text;
     state.svgSource = source || 'local-upload';
+    state.aiMeta = aiMeta || null;
     NS.ui.setFileInfo(name, parsed, geom);
     NS.ui.setThumb(text);
 
@@ -2187,8 +2191,8 @@
   const handlers = {
     onParam: applyParam,
 
-    onFile(text, name, source) {
-      loadSvg(text, name, source);
+    onFile(text, name, source, aiMeta) {
+      loadSvg(text, name, source, aiMeta);
     },
 
     onExportRes(v) { state.exportRes = v; },
