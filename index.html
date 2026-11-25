@@ -533,6 +533,10 @@ void main() {
    * → matRegion(slot) + 颜色覆盖 + shade 复用图案材质光照 → 预乘 alpha 输出。 */
   if (uPass > 1.5) {
     if (uTextOn < 0.5) { gl_FragColor = vec4(0.0); return; }
+    /* 画布/相机视口外不采样：否则纹理 clamp 会把边缘文字拉成竖条 */
+    if (badgeUv.x < 0.0 || badgeUv.x > 1.0 || badgeUv.y < 0.0 || badgeUv.y > 1.0) {
+      gl_FragColor = vec4(0.0); return;
+    }
     vec4 T = texture2D(uTextTex, badgeUv);
     float a = T.a;
     if (a <= 0.004) { gl_FragColor = vec4(0.0); return; }
@@ -668,16 +672,6 @@ void main() {
     <button class="btn primary" id="btn-export" title="按当前图层显隐导出（所见即所得），请先检查图层状态">导出透明 PNG</button>
   </header>
 
-  <!-- 图层工具栏：全局显隐 + 线稿预览（模式入口只在侧栏图层卡） -->
-  <div class="layerbar">
-    <span class="lb-title">图层</span>
-    <label class="lb-chk"><input type="checkbox" id="chk-pattern-visible" checked> 图案</label>
-    <label class="lb-chk"><input type="checkbox" id="chk-base-visible" checked> 底板</label>
-    <label class="lb-chk"><input type="checkbox" id="chk-text-visible" checked> 文本</label>
-    <label class="lb-chk"><input type="checkbox" id="chk-unlit" title="快捷键 L"> 线稿预览</label>
-    <span class="lb-hint" id="layer-hint"></span>
-  </div>
-
   <main class="main">
     <!-- 左侧：可折叠参数面板（按操作流排序） -->
     <aside class="panel side-tabs" id="panel" data-tab="layers">
@@ -708,6 +702,10 @@ void main() {
           </header>
           <div class="lpd-body" id="layer-param-slot"></div>
         </section>
+        <div class="layer-footer">
+          <label class="check-row"><input type="checkbox" id="chk-unlit-side" title="快捷键 L"> 线稿预览</label>
+          <span class="lb-hint" id="layer-hint"></span>
+        </div>
       </div>
 
       <div class="side-pane" id="pane-params" role="tabpanel" aria-labelledby="tab-params" hidden>
@@ -947,6 +945,7 @@ void main() {
             <button class="btn" id="btn-box-center-h" title="水平居中">水平居中</button>
             <button class="btn" id="btn-box-center-v" title="垂直居中">垂直居中</button>
             <button class="btn" id="btn-text-fit" title="框随文字大小（自动适配）">适配文字</button>
+            <button class="btn" id="btn-text-stretch-reset" title="字形伸缩恢复 1:1">重置伸缩</button>
           </div>
           <div class="ctrl-row">
             <span class="lbl">锚点</span>
@@ -966,6 +965,13 @@ void main() {
               <option value="ring">整圈环字</option>
               <option value="diagonal">斜排</option>
             </select>
+          </div>
+          <div class="layout-chips" id="layout-chips" role="radiogroup" aria-label="布局快捷选择">
+            <button type="button" class="layout-chip" data-kind="straight">直排</button>
+            <button type="button" class="layout-chip" data-kind="archUp">上弧线</button>
+            <button type="button" class="layout-chip" data-kind="archDown">下弧线</button>
+            <button type="button" class="layout-chip" data-kind="ring">整圈环字</button>
+            <button type="button" class="layout-chip" data-kind="diagonal">斜排</button>
           </div>
           <div class="ctrl-row" id="text-warp-row" hidden>
             <span class="lbl">弧度</span>
@@ -1005,9 +1011,13 @@ void main() {
           </div>
           <div class="ctrl-row" id="text-orient-row" hidden>
             <span class="lbl">朝向</span>
-            <select id="sel-text-orient" style="flex:1">
-              <option value="out">字顶朝外</option>
-              <option value="in">字顶朝内</option>
+            <div class="seg" id="text-orient-chips" role="radiogroup" aria-label="字体朝向">
+              <button type="button" data-orient="out">正向</button>
+              <button type="button" data-orient="in">反向</button>
+            </div>
+            <select id="sel-text-orient" hidden>
+              <option value="out">正向</option>
+              <option value="in">反向</option>
             </select>
           </div>
           <div class="ctrl-row">

@@ -406,7 +406,7 @@
       'sel-text-orient', 'sel-text-overflow', 'sel-text-material',
       'sel-text-font', 'sel-text-weight', 'sel-text-filltype', 'text-fill-color', 'text-fill-val',
       'text-grad-to', 'text-grad-val', 'text-stroke-w', 'text-stroke-color', 'text-autoshrink',
-      'btn-text-add-box', 'btn-layer-del', 'btn-layer-dup', 'btn-text-fit',
+      'btn-text-add-box', 'btn-layer-del', 'btn-layer-dup', 'btn-text-fit', 'btn-text-stretch-reset',
       'btn-box-dup', 'btn-box-del', 'btn-box-center-h', 'btn-box-center-v',
       'text-warp-strength', 'text-warp-strength-num', 'text-ring-radius', 'text-ring-radius-num',
       'text-ring-start', 'text-ring-start-num', 'sel-text-ring-dir', 'sel-text-ring-spread',
@@ -457,6 +457,16 @@
     const kind = lay.kind || 'straight';
     $('sel-text-anchor').value = mode;
     $('sel-text-layout').value = kind;
+    document.querySelectorAll('#layout-chips [data-kind]').forEach(btn => {
+      const on = btn.dataset.kind === kind;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-checked', on ? 'true' : 'false');
+    });
+    document.querySelectorAll('#text-orient-chips [data-orient]').forEach(btn => {
+      const on = btn.dataset.orient === (lay.orientation || 'out');
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-checked', on ? 'true' : 'false');
+    });
     const isArch = kind === 'archUp' || kind === 'archDown';
     const isRing = kind === 'ring';
     const isLine = kind === 'straight' || kind === 'diagonal';
@@ -757,6 +767,11 @@
     if (centerV) centerV.addEventListener('click', () => handlers.onCenterSelectedBox('v'));
     const fitBtn = $('btn-text-fit');
     if (fitBtn) fitBtn.addEventListener('click', () => setP('fit', 'text'));
+    const stretchReset = $('btn-text-stretch-reset');
+    if (stretchReset) stretchReset.addEventListener('click', () => {
+      setP('stretchX', 1);
+      setP('stretchY', 1);
+    });
 
     const nameInput = $('text-name');
     if (nameInput) nameInput.addEventListener('change', e => setP('name', e.target.value));
@@ -788,6 +803,16 @@
       if (n) n.addEventListener('change', fire);
     };
     $('sel-text-layout').addEventListener('change', e => setP('layoutMode', e.target.value));
+    const layoutChips = $('layout-chips');
+    if (layoutChips) layoutChips.addEventListener('click', e => {
+      const btn = e.target.closest('[data-kind]');
+      if (btn) setP('layoutMode', btn.dataset.kind);
+    });
+    const orientChips = $('text-orient-chips');
+    if (orientChips) orientChips.addEventListener('click', e => {
+      const btn = e.target.closest('[data-orient]');
+      if (btn) setLay({ orientation: btn.dataset.orient });
+    });
     $('sel-text-orient').addEventListener('change', e => setLay({ orientation: e.target.value }));
     $('sel-text-overflow').addEventListener('change', e => setP('overflow', e.target.value));
     bindPair('text-warp-strength', 'text-warp-strength-num', v => ({ curvature: v }));
@@ -856,17 +881,16 @@
   }
 
   function updateLayerBar() {
-    $('chk-pattern-visible').checked = state.patternVisible !== false;
-    $('chk-base-visible').checked = state.baseVisible !== false;
-    if ($('chk-text-visible')) $('chk-text-visible').checked = state.textVisible !== false;
-    $('chk-unlit').checked = !!state.unlit;
+    const unlit = $('chk-unlit-side');
+    if (unlit) unlit.checked = !!state.unlit;
     const hints = {
       pattern: '图案层①：滚轮 / Z·Shift+Z 缩放，拖拽移动；区域填色可用（先选层再缩放）',
       base: '底板层②：滚轮 / Z·Shift+Z 缩放，拖拽移动；图案锁定',
       group: '整体③：滚轮 / Z·Shift+Z 围绕「图案 + 底板」联合中心同步缩放（真组锚点，各自偏移后也不漂移）',
       text: '文本④：滚轮 / Z·Shift+Z 缩放选中文本框字号，拖拽移动选中框（先选层）',
     };
-    $('layer-hint').textContent = hints[state.layerMode] || hints.pattern;
+    const hint = $('layer-hint');
+    if (hint) hint.textContent = hints[state.layerMode] || hints.pattern;
     updateLayerStack();
   }
 
@@ -1704,11 +1728,9 @@
     $('btn-fill-clear').addEventListener('click', () => handlers.onFillClear());
     updateFill();
 
-    // 图层快捷工具栏：显隐 + 线稿预览（模式入口只在侧栏图层卡）
-    $('chk-pattern-visible').addEventListener('change', e => handlers.onParam('patternVisible', e.target.checked));
-    $('chk-base-visible').addEventListener('change', e => handlers.onParam('baseVisible', e.target.checked));
-    if ($('chk-text-visible')) $('chk-text-visible').addEventListener('change', e => handlers.onParam('textVisible', e.target.checked));
-    $('chk-unlit').addEventListener('change', e => handlers.onParam('unlit', e.target.checked));
+    // 图层工具栏已收进侧栏：线稿预览在图层页底部
+    const unlitSide = $('chk-unlit-side');
+    if (unlitSide) unlitSide.addEventListener('change', e => handlers.onParam('unlit', e.target.checked));
     updateLayerBar();
 
     // 文本图层面板（模板 / 层列表 / 全参数）

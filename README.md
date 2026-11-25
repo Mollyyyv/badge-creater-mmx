@@ -28,11 +28,11 @@
 
 ### 文本图层
 
-模块：`js/text-layout-v4.js`（五种布局 / 内容包围盒）→ `js/text-layers.js`（图层模型 / 预设 / JSON 往返 / 锚点解析 / 旧布局迁移）→ `js/text-bake.js`（Canvas2D 烘焙）→ 片元 `uPass = 2`；选中框交互在 `js/selection-overlay.js` + `js/text-gesture.js`。
+模块：`js/text-layout-v4.js`（五种布局 / 内容包围盒 / 字形中心）→ `js/text-layers.js`（图层模型 / 预设 / JSON 往返 / 锚点解析 / 旧布局迁移）→ `js/text-bake.js`（Canvas2D 烘焙）→ 片元 `uPass = 2`；选中框交互在 `js/selection-overlay.js` + `js/text-gesture.js`。顶栏不再有图层工具栏，显隐在侧栏 layer-card，线稿预览在图层页底部/快捷键 L。
 
-- **五种布局**：直排 / 上弧线 / 下弧线 / 整圈环字 / 斜排；弧形与环字支持字顶朝外 / 朝内、可视化弧度/半径/起点控制点；直排/斜排支持走势角 ±60° 与字体倾斜 ±45°；
+- **五种布局**：直排 / 上弧线 / 下弧线 / 整圈环字 / 斜排；弧形与环字支持正向 / 反向（`orientation out/in`）、可视化弧度/半径/起点控制点；直排/斜排支持走势角 ±60° 与字体倾斜 ±45°；
 - **框随文字**：`fit='text'` 默认，字号/内容/布局变化后自动更新包围盒；手动缩放或改框宽高切 `fit='fixed'`，点「适配文字」恢复；
-- **旋转/缩放**：旋转按「起始角 + 增量」不跳角，Shift 15° 吸附；缩放默认自由、Shift 等比例，缩放不再改字号；
+- **旋转/缩放**：旋转按「起始角 + 增量」+ 真实 DOM 中心，抓任意点不跳角，Shift 15°；8 手柄缩放联动字号（角默认自由、Shift 等比；边手柄非等比时按 `stretchX/Y` 拉伸字形），缩放后切 `fit='fixed'`；
 - **溢出**：缩字号（受最小字号保护）/ 换行 / 允许溢出 / 截断越界字；
 - **两级缓存**：布局/框尺寸/`fit` 变化重排并重烘该框；移动/旋转只改变换，不重烘；改 A 层不影响 B / C（`handlers.onTextStats()` 可看计数）；
 - **JSON 1:1**：`NS.textLayers.serialize / deserialize` 深拷贝 + 默认值补齐，未知字段原样保留，随快照一起存取；

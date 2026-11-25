@@ -8,6 +8,7 @@
 | `01-interaction.md` | 旋转 360°、缩放联动字号、8 手柄字形伸缩、实时虚线、流畅度 | 交互/前端 |
 | `02-layout-ui.md` | 删除 layerbar、5 布局 chip、正向/反向、上下弧按钮、5 模板、虚线穿字心 | UI/设计 |
 | `03-render-export.md` | 拖拽丢层根因（跨层同 box id）、`exclude:{layerId,boxId}`、导出三级兜底 | 渲染/平台 |
+| `实施状态.md` | 实际落地、测试计数、headless Chrome 证据、限制 | 验收/交接 |
 | `roles.md` | 角色边界、接口契约、评审门、交接 | 全员 |
 | `p0-task-cards.md` | P0-1..P0-8 可提交任务卡 | 开发/QA |
 

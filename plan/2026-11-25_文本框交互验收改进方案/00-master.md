@@ -27,7 +27,7 @@
 | --- | --- | --- |
 | G1 | 顶栏不再有四模式 | 顶栏只剩标题、缩放、导出；图层入口只在侧栏 |
 | G2 | 旋转 PPT 手感 | 抓旋转点可连续 360° 转，首帧不跳，Shift 15°，不丢指针 |
-| G3 | 缩放联动字号 | 拖 8 手柄时框与字号一起缩放；手动缩放切固定框 |
+| G3 | 缩放联动字号 | 拖 8 手柄时框与字号一起缩放；框随内容，不设裁剪边界 |
 | G4 | 8 手柄可伸缩字形 | 边手柄非等比拉伸，字形跟随拉伸，角手柄等比 |
 | G5 | 拖拽不再丢其他层 | 拖 A 层时 B/C 层文本框始终可见 |
 | G6 | 弧线正/反向 | 上/下弧有明确「正向 / 反向」按钮 |
@@ -83,7 +83,7 @@ GPU（shader.js / renderer.js：uPass 0/1/2/3）
 | 决策 | 选择 | 理由 |
 | --- | --- | --- |
 | 顶栏四个勾选 | **删除整个 `layerbar`**；显隐走侧栏卡片 eye；线稿移到侧栏/快捷键 L | 用户明确“四模式删除”；避免顶栏与侧栏两套入口 |
-| 缩放与字号 | 角手柄等比缩放框+字号；边手柄非等比缩放框+字形拉伸，字号取几何平均 | 满足“字号随框变”与“字体伸缩”两个要求，且不出现字距/字高断裂 |
+| 缩放与字号 | 角手柄默认自由、Shift 等比；边手柄非等比；字号取几何平均、非等比部分由字形拉伸承担 | 满足“字号随框变”与“字体伸缩”，并符合用户确认的 Q1 |
 | 伸缩字段 | 新增 `stretchX/stretchY`，不覆盖 `fontSize` | 字号与字形拉伸解耦，可独立复位 |
 | 参考线 | 统一由 `text-layout-v4` 的字形中心生成 | 用户要求“任何布局虚线穿字心”，几何唯一真源 |
 | 拖拽预览 | 模型实时更新 + 虚线即时重绘；文字重烘节流/松手落盘 | 先保证手感，再保证像素 |
@@ -161,7 +161,7 @@ interface ExcludeSpec { layerId: string; boxId: string }
 | --- | --- | --- | --- | --- |
 | 1 | 顶栏四模式仍在 | `index.html:672-677` `layerbar` 四个 checkbox | 删除 `layerbar` 整块 + ui.js 绑定；显隐走 layer-card eye；线稿移到侧栏 | 顶栏无 `.layerbar`，侧栏可切显隐/线稿 |
 | 2 | 旋转困难 | `selection-overlay.js:404-482`；`.h-rot` 14px `css:246-254` | 20px 视觉/32px 命中、pointer capture、unwrap delta、rAF、隐藏布局控制点、无 DOM 重建 | 360° 连续；首帧 ≤0.5°；P95 ≤16ms |
-| 3 | 缩放不联动字号 | `selection-overlay.js:490-493` 只发 `{rect,fit}`；`resizeRect` 无字号 | 角手柄 `fontSize*=k`；边手柄 `fontSize*=sqrt(kx*ky)`；切 fixed | 64→96 框/字号同步 |
+| 3 | 缩放不联动字号 | `selection-overlay.js:490-493` 只发 `{rect,fit}`；`resizeRect` 无字号 | 角手柄 `fontSize*=k`；边手柄 `fontSize*=sqrt(kx*ky)`；保持 fit=text | 64→96 框/字号同步 |
 | 4 | 不能拉伸字形 | `text-layout-v4.js` 无 stretch；`text-bake.js:401` 只有 scaleY=1 | 新增 `stretchX/Y`；排版中心/字形/烘焙统一应用；8 手柄映射 | 边手柄 1.5× 时字形 x 拉伸 1.5× |
 | 5 | 拖拽其他层消失 | `main.js:1106/1349` 传裸 `b.id`；`text-bake.js:480` 只比 `b.id` | `exclude:{layerId,boxId}`；`previewKey` 带层；回归测试 | 两层 b1 拖一层，另一层 alpha 不变 |
 | 6 | 上/下弧无正向反向 | `ui.js:465-466` 朝向行仅 arch/ring；标签“朝外/朝内” | 弧线区加「正向/反向」segmented；映射 out/in；常显 | 切反向字形翻 180° |
@@ -198,15 +198,15 @@ pointerup/cancel → releasePointerCapture, commit history
 ```
 pointerdown(handle)
   kx = (w + hx*lx)/w, ky = (h + hy*ly)/h
-  corner: k = max(kx,ky) (Shift/默认?); font *= k; stretch unchanged
-  edge:   font *= sqrt(kx*ky); stretchX *= kx/sqrt(kx*ky); stretchY *= ky/sqrt(kx*ky)
+  corner: 默认取 kx/ky；Shift 时取对角等比
+  font = base * sqrt(kx*ky); stretch = base * kx/sqrt(kx*ky), ky/sqrt(kx*ky)
   rect = resizeRect(...)
-  fit = 'fixed'
+  fit = 'text'  // 不设裁剪边界；内容越界时烘焙也强制 fit=text
   layout.radius *= sqrt(kx*ky) (ring only)
   clamp stretch 0.25..4
 ```
 
-- 角手柄默认等比（用户要求字号跟随）；Shift 仍可锁定比例。
+- 角手柄默认自由缩放，Shift 才等比；边手柄始终非等比。
 - 边手柄允许非等比；字形拉伸由 `stretchX/Y` 承担。
 - 缩放中不重烘；松手一次重烘 + 1 条历史。
 
@@ -309,7 +309,7 @@ pointermove(layout handle)
 
 | # | 问题 | 默认建议 |
 | --- | --- | --- |
-| Q1 | 角手柄默认等比，Shift 锁定比例，是否反转为「默认自由、Shift 等比」？ | **默认等比**（满足字号跟随） |
+| Q1 | 角手柄默认等比，Shift 锁定比例，是否反转为「默认自由、Shift 等比」？ | **默认自由，Shift 等比**（用户已确认） |
 | Q2 | 边手柄字号取几何平均 `sqrt(kx*ky)` 是否接受？ | 接受；可用「重置伸缩」恢复 |
 | Q3 | 删除整个 layerbar 还是只删四个勾选？ | **整块删除**；线稿移侧栏 |
 | Q4 | 导出优先 Picker 还是直接新标签？ | Picker 可用时优先；`file://` 新标签 |

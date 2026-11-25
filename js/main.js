@@ -385,9 +385,10 @@
 
   /* 合成一张 RGBA → 单张纹理。签名未变复用旧纹理，零上传。
    * 不再对非活动文本层做 ghost：未隐藏图层始终满透明度渲染，交互隔离只靠命中层。 */
-  function rebuildAtlas(excludeBoxId) {
+  function rebuildAtlas(exclude) {
+    const ex = typeof exclude === 'string' ? { boxId: exclude } : (exclude || null);
     const out = NS.textBake.compositeAtlas(state.textLayers, state.boxBaked, TEXT_ATLAS_RES, {
-      excludeBoxId: excludeBoxId || null,
+      exclude: ex,
       buffer: state.atlasBuf,
     });
     state.atlasBuf = out.pixels;
@@ -975,6 +976,7 @@
       b.legacy[key] = val;
       if (key === 'layoutMode') {
         b.layout.kind = val;
+        b.fit = 'text';
         b.legacy = b.legacy || {};
         delete b.legacy.orientation;
         if (val === 'diagonal' && !b.layout.flowAngle) b.layout.flowAngle = 30;
@@ -986,6 +988,8 @@
       b.autoShrink = Object.assign({}, b.autoShrink || {}, val || {});
     } else if (key === 'layout') {
       b.layout = Object.assign({}, b.layout || {}, val || {});
+      /* 布局变化后必须重新按内容包围盒适配，避免弧线/环字/斜排被旧框裁切 */
+      b.fit = 'text';
       if (val && val.orientation) {
         b.legacy = b.legacy || {};
         delete b.legacy.orientation;
@@ -1099,11 +1103,11 @@
     if (history && !dragHistoryTx) { history.begin('移动文本框'); dragHistoryTx = { timer: null }; }
 
     /* 首次移动：剔除该框 + 起 GPU 预览；失败则走 CPU 重合成 */
-    if (NS.renderer.setPreviewBox && previewBoxId !== b.id) {
+    if (NS.renderer.setPreviewBox && previewKey !== key) {
       const bm = state.boxBaked[key];
       if (bm && NS.renderer.setPreviewBox(b, bm)) {
-        previewBoxId = b.id;
-        rebuildAtlas(b.id);
+        previewKey = key;
+        rebuildAtlas({ layerId: l.id, boxId: b.id });
       }
     }
 
@@ -1115,7 +1119,7 @@
     b.legacy.anchor = { mode: 'percent', x: b.rect.x + b.rect.w / 2, y: b.rect.y + b.rect.h / 2 };
     syncLayerMirror(l);
 
-    if (previewBoxId === b.id) {
+    if (previewKey === key) {
       NS.renderer.updatePreviewBox(b);
     } else {
       state.textAtlas = null;
@@ -1129,8 +1133,8 @@
 
   /* 拖拽结束：合回 atlas、清预览、落历史 */
   function endTextDrag() {
-    if (previewBoxId) {
-      previewBoxId = null;
+    if (previewKey) {
+      previewKey = null;
       NS.renderer.clearPreview();
       rebuildAtlas();
       sync();
@@ -1239,7 +1243,7 @@
 
   /* 拖拽事务：首次移动 begin，停止 500ms 后 commit（一次拖拽 = 一步） */
   let dragHistoryTx = null;
-  let previewBoxId = null;
+  let previewKey = null;
   function dragHistoryCommitLater() {
     if (!dragHistoryTx) return;
     if (dragHistoryTx.timer) clearTimeout(dragHistoryTx.timer);
@@ -1345,8 +1349,8 @@
     const bm = state.boxBaked[boxKey(l.id, b.id)];
     if (ids.length === 1 && bm && NS.renderer.setPreviewBox) {
       if (NS.renderer.setPreviewBox(b, bm)) {
-        previewBoxId = b.id;
-        rebuildAtlas(b.id);
+        previewKey = boxKey(l.id, b.id);
+        rebuildAtlas({ layerId: l.id, boxId: b.id });
       }
     } else {
       state.textAtlas = null;
@@ -1381,12 +1385,13 @@
       boxGesture.changed = true;
       return b;
     }
-    if (patch.layout) {
-      if (previewBoxId) {
-        previewBoxId = null;
+    if (patch.layout && !patch.rect) {
+      if (previewKey) {
+        previewKey = null;
         if (NS.renderer.clearPreview) NS.renderer.clearPreview();
       }
       b.layout = Object.assign({}, b.layout || {}, patch.layout);
+      b.fit = 'text';
       NS.textLayers.clampBox(b);
       syncLayerMirror(l);
       const now = Date.now();
@@ -1416,10 +1421,13 @@
       if (patch.rotation != null) b.rotation = patch.rotation;
       if (patch.fit) b.fit = patch.fit;
       if (patch.fontSize != null) b.fontSize = patch.fontSize;
+      if (patch.stretchX != null) b.stretchX = patch.stretchX;
+      if (patch.stretchY != null) b.stretchY = patch.stretchY;
+      if (patch.layout) b.layout = Object.assign({}, b.layout || {}, patch.layout);
       NS.textLayers.clampBox(b);
     }
     syncLayerMirror(l);
-    if (previewBoxId === b.id) {
+    if (previewKey === boxKey(l.id, b.id)) {
       NS.renderer.updatePreviewBox(b);
     } else {
       state.textAtlas = null;
@@ -1434,8 +1442,8 @@
     const g = boxGesture;
     boxGesture = null;
     if (!g) return;
-    if (previewBoxId) {
-      previewBoxId = null;
+    if (previewKey) {
+      previewKey = null;
       NS.renderer.clearPreview();
     }
     if (cancel) {

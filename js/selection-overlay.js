@@ -230,11 +230,47 @@
     menuSig = '';
   }
 
-  /* 布局参考线 + 可视化控制点（只随被选中的单框显示） */
+  /* 布局参考线：由 text-layout-v4 的字形中心生成，保证任意布局都穿字心。 */
+  let guideCtx = null;
+  function layoutGeometry(box) {
+    if (!NS.textLayoutV4) return null;
+    if (!guideCtx) {
+      const c = document.createElement('canvas');
+      c.width = 1; c.height = 1;
+      guideCtx = c.getContext('2d', { willReadFrequently: true });
+    }
+    const m = (ch, px) => {
+      guideCtx.font = `${box.weight || 'normal'} ${px || box.fontSize || 64}px ${box.font || 'sans-serif'}`;
+      const w = guideCtx.measureText(ch).width;
+      return isFinite(w) && w > 0 ? w : (px || box.fontSize || 64) * 0.6;
+    };
+    try { return NS.textLayoutV4.layoutText(box, m); } catch (e) { return null; }
+  }
+
+  function refreshLayoutGuide(box) {
+    if (!root || !box) return;
+    const el = root.querySelector('.box-hit[data-box-id="' + box.id + '"]');
+    if (!el || !el.dataset.layerId) return;
+    el.querySelectorAll('.layout-guide,.layout-handle').forEach(n => n.remove());
+    addLayoutGuide(el, box, el.dataset.layerId);
+  }
+
   function addLayoutGuide(el, box, layerId) {
     const lay = box.layout || {};
     const kind = lay.kind || 'straight';
     if (!['archUp', 'archDown', 'ring', 'straight', 'diagonal'].includes(kind)) return;
+    const geo = layoutGeometry(box);
+    if (!geo || !geo.glyphs || !geo.glyphs.length) return;
+    const frame = geo.frame || { w: 1, h: 1 };
+    const groups = new Map();
+    for (const g of geo.glyphs) {
+      const li = g.line || 0;
+      if (!groups.has(li)) groups.set(li, []);
+      groups.get(li).push({
+        x: Math.max(0, Math.min(100, g.x / Math.max(1, frame.w) * 100)),
+        y: Math.max(0, Math.min(100, g.y / Math.max(1, frame.h) * 100)),
+      });
+    }
     const ns = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(ns, 'svg');
     svg.setAttribute('class', 'layout-guide');
@@ -247,37 +283,32 @@
       svg.appendChild(n);
       return n;
     };
-    const curv = Math.max(0, Math.min(100, Number(lay.curvature) || 0));
-    let handleY = 50, handle = 'flow';
-    if (kind === 'archUp') {
-      const y = 98 - curv * 0.9;
-      mk('path', { d: `M 2 98 Q 50 ${y} 98 98`, class: 'lg-line' });
-      handleY = y; handle = 'arch';
-    } else if (kind === 'archDown') {
-      const y = 2 + curv * 0.9;
-      mk('path', { d: `M 2 2 Q 50 ${y} 98 2`, class: 'lg-line' });
-      handleY = y; handle = 'arch';
-    } else if (kind === 'ring') {
-      mk('circle', { cx: 50, cy: 50, r: 48, class: 'lg-line' });
-      const a = (Number(lay.startAngle) || 0) * Math.PI / 180;
-      const sx = 50 + 48 * Math.sin(a), sy = 50 - 48 * Math.cos(a);
-      handleY = sy; handle = 'ring-start';
-      el.appendChild(svg);
-      addLayoutHandle(el, box, layerId, 'ring-radius', 92, 50, '半径');
-      addLayoutHandle(el, box, layerId, 'ring-start', sx, sy, '起点角');
-      return;
-    } else {
-      const ang = (Number(lay.flowAngle) || 0) * Math.PI / 180;
-      const dx = 36 * Math.cos(ang), dy = 36 * Math.sin(ang);
-      mk('line', { x1: 50 - dx, y1: 50 - dy, x2: 50 + dx, y2: 50 + dy, class: 'lg-line' });
-      handle = 'flow';
-      el.appendChild(svg);
-      addLayoutHandle(el, box, layerId, 'flow', 50 + dx, 50 + dy, '走势角');
-      addLayoutHandle(el, box, layerId, 'skew', 78, 12, '字体倾斜');
-      return;
+    for (const [, pts] of groups) {
+      if (!pts.length) continue;
+      let d = 'M ' + pts.map(p => p.x.toFixed(2) + ' ' + p.y.toFixed(2)).join(' L ');
+      if (kind === 'ring' && pts.length > 1) d += ' Z';
+      mk('path', { d, class: 'lg-line' });
     }
     el.appendChild(svg);
-    addLayoutHandle(el, box, layerId, handle, 50, handleY, handle === 'arch' ? '弧度' : '走势角');
+
+    const first = groups.values().next().value || [];
+    const last = Array.from(groups.values()).pop() || [];
+    if (kind === 'archUp' || kind === 'archDown') {
+      let best = first[0];
+      for (const p of first) {
+        if (kind === 'archUp' ? p.y < best.y : p.y > best.y) best = p;
+      }
+      addLayoutHandle(el, box, layerId, 'arch', best.x, best.y, '弧度');
+    } else if (kind === 'ring') {
+      const startP = first[0] || { x: 50, y: 2 };
+      const r = Math.max(8, Math.max(...first.map(p => Math.hypot(p.x - 50, p.y - 50))));
+      addLayoutHandle(el, box, layerId, 'ring-radius', Math.min(98, 50 + r), 50, '半径');
+      addLayoutHandle(el, box, layerId, 'ring-start', startP.x, startP.y, '起点角');
+    } else {
+      const endP = last[last.length - 1] || { x: 86, y: 50 };
+      addLayoutHandle(el, box, layerId, 'flow', endP.x, endP.y, '走势角');
+      addLayoutHandle(el, box, layerId, 'skew', 78, 12, '字体倾斜');
+    }
   }
 
   function addLayoutHandle(el, box, layerId, lh, xPct, yPct, title) {
@@ -416,22 +447,49 @@
     const useGroupCenter = ids.length > 1 && handle === 'rot' && gb.w > 0;
     const centerUv = useGroupCenter ? { x: gb.cx, y: gb.cy }
       : { x: cur.rect.x + cur.rect.w / 2, y: cur.rect.y + cur.rect.h / 2 };
-    const cxPx = m.left + centerUv.x * m.D;
-    const cyPx = m.top + centerUv.y * m.D;
+    let centerPx = { x: m.left + centerUv.x * m.D, y: m.top + centerUv.y * m.D };
+    /* 以真实 DOM 中心为准：CSS 变换/画布 metrics 有误差时，旋转仍绕用户看到的中心 */
+    try {
+      if (useGroupCenter && root) {
+        const els = Array.from(root.querySelectorAll('.box-hit.selected'));
+        if (els.length) {
+          let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+          for (const node of els) {
+            const r = node.getBoundingClientRect();
+            x0 = Math.min(x0, r.left); y0 = Math.min(y0, r.top);
+            x1 = Math.max(x1, r.right); y1 = Math.max(y1, r.bottom);
+          }
+          centerPx = { x: (x0 + x1) / 2, y: (y0 + y1) / 2 };
+        }
+      } else if (el) {
+        const r = el.getBoundingClientRect();
+        centerPx = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      }
+    } catch (err) { /* 回退 metrics */ }
+    const cxPx = centerPx.x;
+    const cyPx = centerPx.y;
     const TGm = TG();
     const isLayout = !!(handle && handle.indexOf('layout:') === 0);
     gesture = {
       layerId: layer.id, boxId: box.id, handle: handle || null, el,
+      pointerId: e.pointerId,
       mode: isLayout ? 'layout' : (handle === 'rot' ? 'rotate' : (handle ? 'scale' : 'move')),
       group: ids.length > 1 && !handle,
       groupIds: ids, groupCenter: gb,
       startX: e.clientX, startY: e.clientY,
       startPointer: TGm ? TGm.angleOf(e.clientX - cxPx, e.clientY - cyPx) : 0,
+      centerPx,
       rect: Object.assign({}, cur.rect), rotation: cur.rotation || 0,
+      stretchX: cur.stretchX == null ? 1 : cur.stretchX,
+      stretchY: cur.stretchY == null ? 1 : cur.stretchY,
       layoutStart: JSON.parse(JSON.stringify(cur.layout || {})),
       frameW: Math.max(40, cur.rect.w * m.D), frameH: Math.max(40, cur.rect.h * m.D),
       fontSize: cur.fontSize || 64, m,
     };
+    if (gesture.mode === 'rotate') {
+      try { (el || e.target).setPointerCapture(e.pointerId); } catch (err) { /* 旧浏览器退回 document 监听 */ }
+      if (el) el.classList.add('rotating');
+    }
     document.addEventListener('pointermove', onMove, true);
     document.addEventListener('pointerup', onUp, true);
     document.addEventListener('pointercancel', onCancel, true);
@@ -439,6 +497,7 @@
 
   function onMove(e) {
     if (!gesture) return;
+    if (gesture.pointerId != null && e.pointerId != null && e.pointerId !== gesture.pointerId) return;
     e.preventDefault();
     const g = gesture;
     const dxPx = e.clientX - g.startX, dyPx = e.clientY - g.startY;
@@ -462,8 +521,8 @@
       } else if (lh === 'ring-radius') {
         lay = { radius: TGm.ringRadiusFromDrag(start.radius == null ? 0.35 : start.radius, ldx, g.frameW) };
       } else if (lh === 'ring-start' || lh === 'flow') {
-        const cx = g.m.left + (g.rect.x + g.rect.w / 2) * g.m.D;
-        const cy = g.m.top + (g.rect.y + g.rect.h / 2) * g.m.D;
+        const cx = g.centerPx ? g.centerPx.x : g.m.left + (g.rect.x + g.rect.w / 2) * g.m.D;
+        const cy = g.centerPx ? g.centerPx.y : g.m.top + (g.rect.y + g.rect.h / 2) * g.m.D;
         const curP = TGm.angleOf(e.clientX - cx, e.clientY - cy);
         const base = lh === 'ring-start' ? (start.startAngle || 0) : (start.flowAngle || 0);
         lay = lh === 'ring-start'
@@ -475,8 +534,8 @@
       if (lay) patch = { layout: lay };
     } else if (g.mode === 'rotate') {
       const groupRotate = g.groupIds && g.groupIds.length > 1 && g.groupCenter && g.groupCenter.w > 0;
-      const cx = g.m.left + (groupRotate ? g.groupCenter.cx : g.rect.x + g.rect.w / 2) * g.m.D;
-      const cy = g.m.top + (groupRotate ? g.groupCenter.cy : g.rect.y + g.rect.h / 2) * g.m.D;
+      const cx = g.centerPx ? g.centerPx.x : g.m.left + (g.rect.x + g.rect.w / 2) * g.m.D;
+      const cy = g.centerPx ? g.centerPx.y : g.m.top + (g.rect.y + g.rect.h / 2) * g.m.D;
       const TGm = TG();
       const curPointer = TGm.angleOf(e.clientX - cx, e.clientY - cy);
       const a = TGm.rotationFromDrag(g.rotation, g.startPointer, curPointer, e.shiftKey);
@@ -488,13 +547,26 @@
     } else {
       const TGm = TG();
       const res = TGm.resizeRect(g.rect, g.handle, dxPx / g.m.D, dyPx / g.m.D, g.rotation, e.shiftKey, MIN);
-      /* 手动缩放 = 固定框；字号不变（与 PPT 一致，文字在框内重排） */
-      patch = { rect: res.rect, fit: 'fixed' };
+      /* 角/边统一：字号按几何平均缩放；非等比部分由 stretch 承担。
+       * 角手柄默认自由，Shift 才等比（用户确认 Q1）。 */
+      const kx = Math.max(0.02, res.scaleX || 1);
+      const ky = Math.max(0.02, res.scaleY || 1);
+      const plan = TGm.scalePlan(kx, ky, g.fontSize, g.stretchX || 1, g.stretchY || 1);
+      const layoutPatch = {};
+      if (g.layoutStart && g.layoutStart.kind === 'ring' && g.layoutStart.radius != null) {
+        layoutPatch.radius = Math.max(0.05, Math.min(0.49, g.layoutStart.radius * plan.fontScale));
+      }
+      patch = {
+        rect: res.rect, fit: 'text', fontSize: plan.fontSize,
+        stretchX: plan.stretchX, stretchY: plan.stretchY,
+        layout: Object.keys(layoutPatch).length ? layoutPatch : null,
+      };
     }
     if (!patch) return;
     const b = handlers.onBoxGestureUpdate(patch);
     if (b) {
       if (patch.rotateGroup) { sync(); return; }
+      if (patch.layout || patch.stretchX != null) refreshLayoutGuide(b);
       const el = root && root.querySelector('.box-hit[data-box-id="' + b.id + '"]');
       applyEl(el, b, metrics());
     }
@@ -502,7 +574,9 @@
 
   function finish(cancel) {
     if (!gesture) return;
+    const g = gesture;
     gesture = null;
+    if (g.el) g.el.classList.remove('rotating');
     document.removeEventListener('pointermove', onMove, true);
     document.removeEventListener('pointerup', onUp, true);
     document.removeEventListener('pointercancel', onCancel, true);

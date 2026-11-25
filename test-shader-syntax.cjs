@@ -85,6 +85,7 @@ ok(unknown.length === 0, '所有 u* uniform 均已声明' + (unknown.length ? '�
 
 const uniformDecls = new Set(Array.from(src.matchAll(/^\s*uniform\s+\w+\s+([A-Za-z_][A-Za-z0-9_]*)/gm), x => x[1]));
 ok(uniformDecls.has('uTextTex') && uniformDecls.has('uTextOn'), '文本层 uniform 已声明（单张合成图 + 开关）');
+ok(/uPass > 1\.5[\s\S]{0,400}badgeUv\.x < 0\.0/.test(body), '文本 Pass 在画布/相机视口外丢弃（防 clamp 拉丝）');
 ok(uniformDecls.has('uClipMode') && uniformDecls.has('uBaseInnerRange') && uniformDecls.has('uBaseInnerTex'), '裁切基准 uniform 已声明');
 
 /* ---------- 4. 与 shader.js createUniforms 三方一致 ---------- */

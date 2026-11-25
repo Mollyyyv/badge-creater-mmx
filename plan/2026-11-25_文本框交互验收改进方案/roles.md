@@ -28,7 +28,7 @@ resizeResult: {
 
 - 角手柄：`stretchX/Y` 不变，`fontSize*=k`。
 - 边手柄：`fontSize*=sqrt(kx*ky)`，`stretchX*=kx/sqrt(kx*ky)`，`stretchY*=ky/sqrt(kx*ky)`。
-- `rect` 由 `resizeRect` 输出；调用方切 `fit='fixed'`。
+- `rect` 由 `resizeRect` 输出；调用方保持 `fit='text'`（固定框越界由烘焙自动切 text，不设裁剪边界）。
 
 ### 2.2 LAY → INT/UI
 

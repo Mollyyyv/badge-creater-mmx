@@ -38,6 +38,68 @@
     setTimeout(() => URL.revokeObjectURL(url), 3000);
   }
 
+  /* file:// 下 Chrome 会拦截 a.download；给用户一个可操作的兜底面板。 */
+  function showExportFallback(blob, name) {
+    const old = document.getElementById('export-fallback');
+    if (old) old.remove();
+    const url = URL.createObjectURL(blob);
+    const wrap = document.createElement('div');
+    wrap.id = 'export-fallback';
+    wrap.className = 'export-fallback-backdrop';
+    wrap.innerHTML = '<div class="export-fallback-card" role="dialog" aria-modal="true" aria-label="导出保存">' +
+      '<h3>浏览器阻止了自动下载</h3>' +
+      '<p>当前是 <code>file://</code> 本地打开，Chrome 会拦截自动下载。请用下面任一方式保存 PNG：</p>' +
+      '<img class="export-fallback-img" alt="导出预览">' +
+      '<div class="export-fallback-actions">' +
+      '<button type="button" data-act="tab">在新标签页打开</button>' +
+      '<button type="button" data-act="copy">复制图片</button>' +
+      '<button type="button" data-act="download">仍尝试下载</button>' +
+      '<button type="button" data-act="close">关闭</button>' +
+      '</div>' +
+      '<small>也可用本地静态服务器打开（例如在项目目录运行 <code>python -m http.server</code>）。</small>' +
+      '</div>';
+    wrap.querySelector('img').src = url;
+    document.body.appendChild(wrap);
+    const close = () => { try { URL.revokeObjectURL(url); } catch (e) {} wrap.remove(); };
+    wrap.addEventListener('click', e => {
+      if (e.target === wrap) close();
+      const act = e.target.closest('[data-act]');
+      if (!act) return;
+      const a = act.dataset.act;
+      if (a === 'close') close();
+      else if (a === 'tab') window.open(url, '_blank', 'noopener');
+      else if (a === 'download') downloadBlob(blob, name);
+      else if (a === 'copy') {
+        if (navigator.clipboard && window.ClipboardItem) {
+          navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+            .then(() => NS.ui.toast('PNG 已复制到剪贴板'))
+            .catch(err => NS.ui.toast('复制失败：' + err.message, true));
+        } else {
+          NS.ui.toast('当前浏览器不支持复制图片，请用新标签页保存', true);
+        }
+      }
+    });
+  }
+
+  async function saveBlob(blob, name, handle) {
+    if (handle) {
+      try {
+        const w = await handle.createWritable();
+        await w.write(blob);
+        await w.close();
+        return { ok: true, method: 'picker' };
+      } catch (e) {
+        /* 写入失败继续走兜底 */
+      }
+    }
+    if (location.protocol === 'file:') {
+      showExportFallback(blob, name);
+      return { ok: true, method: 'tab' };
+    }
+    downloadBlob(blob, name);
+    return { ok: true, method: 'download' };
+  }
+
   /* 离屏渲染器 / Filter / Sprite 只创建一次（约束：禁止频繁新建 Filter 实例） */
   function ensureExportRenderer() {
     if (exportRenderer) return;
@@ -151,6 +213,25 @@
     if (state.exporting) return;
     state.exporting = true;
     const res = state.exportRes;
+    const name = `徽章-${res}px.png`;
+    let saveHandle = null;
+    /* Picker 必须在用户点击的同一手势里打开，否则会被浏览器拒绝 */
+    if (window.showSaveFilePicker && location.protocol !== 'file:') {
+      try {
+        saveHandle = await window.showSaveFilePicker({
+          suggestedName: name,
+          types: [{ description: 'PNG 图片', accept: { 'image/png': ['.png'] } }],
+        });
+      } catch (e) {
+        if (e && e.name === 'AbortError') {
+          state.exporting = false;
+          NS.ui.setExporting(false);
+          NS.ui.setStatus('导出已取消');
+          return;
+        }
+        saveHandle = null;
+      }
+    }
     NS.ui.setExporting(true);
     try {
       ensureExportRenderer();
@@ -376,12 +457,15 @@
       const blob = await new Promise((resolve, reject) => {
         canvas.toBlob(b => (b ? resolve(b) : reject(new Error('PNG 编码失败'))), 'image/png');
       });
-      const name = `徽章-${res}px.png`;
-      downloadBlob(blob, name);
-
+      const saved = await saveBlob(blob, name, saveHandle);
       NS.ui.setProgress(1, '完成');
-      NS.ui.setStatus(`已导出 ${name}（透明背景）`);
-      NS.ui.toast(`已导出 ${res}×${res} 透明 PNG`);
+      if (saved.method === 'tab') {
+        NS.ui.setStatus('已生成 PNG：浏览器拦截自动下载，请在新标签/复制中保存');
+        NS.ui.toast('已生成 PNG：请用弹窗中的“新标签页打开”保存');
+      } else {
+        NS.ui.setStatus(`已导出 ${name}（${saved.method === 'picker' ? '已保存' : '透明背景'}）`);
+        NS.ui.toast(`已导出 ${res}×${res} 透明 PNG`);
+      }
     } catch (err) {
       NS.ui.toast('导出失败：' + err.message, true);
       NS.ui.setStatus('导出失败');

@@ -9,6 +9,17 @@
   const NS = window.Badge = window.Badge || {};
   const B = 2048;
   const PAD = 4;
+
+  /* 内容包围盒内边距：除基础 PAD 外，把描边半宽、阴影模糊/偏移算进来，
+   * 否则 fit=text 的框会裁掉描边/阴影，看起来“文字被框切断”。 */
+  function padOf(box) {
+    const st = (box && box.stroke) || {};
+    const sh = (box && box.shadow) || {};
+    const extra = (Number(st.width) || 0) / 2 +
+      (Number(sh.blur) || 0) / 2 +
+      Math.max(Math.abs(Number(sh.dx) || 0), Math.abs(Number(sh.dy) || 0));
+    return PAD + Math.ceil(Math.max(0, extra));
+  }
   const KINDS = ['straight', 'archUp', 'archDown', 'ring', 'diagonal'];
 
   const num = (v, d) => (typeof v === 'number' && isFinite(v)) ? v : d;
@@ -27,8 +38,9 @@
 
   /* 字形四角（含剪切 + 旋转）→ 世界包围盒 */
   function glyphCorners(g, measure) {
-    const w = Math.max(1, measureAt(measure, g.ch, g.fontPx));
-    const h = g.fontPx * 1.05;
+    const sx = g.scaleX || 1, sy = g.scaleY || 1;
+    const w = Math.max(1, measureAt(measure, g.ch, g.fontPx)) * sx;
+    const h = g.fontPx * 1.05 * sy;
     const skew = Math.tan((g.skew || 0) * Math.PI / 180);
     const ca = Math.cos(g.angle || 0), sa = Math.sin(g.angle || 0);
     const out = [];
@@ -80,11 +92,12 @@
     const text = String(box.content == null ? '' : box.content);
     const paragraphs = text.split('\n');
     const noWrap = fit || overflow === 'shrink' || overflow === 'allow';
+    const pad = padOf(box);
     if (!text) {
-      const fw = Math.max(fontPx * 2, 24) + PAD * 2;
-      const fh = Math.max(fontPx * lineHeight, 16) + PAD * 2;
+      const fw = Math.max(fontPx * 2, 24) + pad * 2;
+      const fh = Math.max(fontPx * lineHeight, 16) + pad * 2;
       return { glyphs: [], frame: fit ? { w: fw, h: fh } : { w: frameW, h: frameH },
-        bounds: { x: PAD, y: PAD, w: fw - PAD * 2, h: fh - PAD * 2 }, overflowed: false, fontPx };
+        bounds: { x: pad, y: pad, w: fw - pad * 2, h: fh - pad * 2 }, overflowed: false, fontPx };
     }
 
     function build(font) {
@@ -148,7 +161,7 @@
         const it = ln[i];
         glyphs.push({
           ch: it.ch, x: cursor + it.w / 2, y: cy,
-          angle: flow, skew, scaleY: 1, fontPx, advance: it.w,
+          angle: flow, skew, scaleY: 1, fontPx, advance: it.w, line: li,
         });
         cursor += it.w + gapExtra + (i < ln.length - 1 ? spacing : 0);
       }
@@ -165,10 +178,10 @@
 
     if (fit) {
       const bd = boundsOf(glyphs, measure);
-      shiftGlyphs(glyphs, -bd.x + PAD, -bd.y + PAD);
+      shiftGlyphs(glyphs, -bd.x + pad, -bd.y + pad);
       return {
-        glyphs, frame: { w: bd.w + PAD * 2, h: bd.h + PAD * 2 },
-        bounds: { x: PAD, y: PAD, w: bd.w, h: bd.h },
+        glyphs, frame: { w: bd.w + pad * 2, h: bd.h + pad * 2 },
+        bounds: { x: pad, y: pad, w: bd.w, h: bd.h },
         overflowed: false, fontPx,
       };
     }
@@ -192,6 +205,7 @@
     const spacing = clamp(num(box.letterSpacing, 0), -20, 60);
     const orientation = lay.orientation === 'in' ? 'in' : 'out';
     const curvature = clamp(num(lay.curvature, 50), 0, 100);
+    const pad = padOf(box);
     if (!text.length || curvature < 0.5) {
       const flat = layoutStraight(Object.assign({}, box, {
         layout: Object.assign({}, lay, { kind: 'straight', flowAngle: 0 }),
@@ -230,7 +244,7 @@
       const ang = kind === 'archDown'
         ? (orientation === 'out' ? Math.PI - s : -s)
         : (orientation === 'out' ? s : s + Math.PI);
-      glyphs.push({ ch: text[i], x, y, angle: ang, skew: 0, scaleY: 1, fontPx, advance: widths[i] });
+      glyphs.push({ ch: text[i], x, y, angle: ang, skew: 0, scaleY: 1, fontPx, advance: widths[i], line: 0 });
       cursor += widths[i] + spacing;
     }
 
@@ -242,10 +256,10 @@
     }
     if (fit) {
       const bd = boundsOf(glyphs, measure);
-      shiftGlyphs(glyphs, -bd.x + PAD, -bd.y + PAD);
+      shiftGlyphs(glyphs, -bd.x + pad, -bd.y + pad);
       return {
-        glyphs, frame: { w: bd.w + PAD * 2, h: bd.h + PAD * 2 },
-        bounds: { x: PAD, y: PAD, w: bd.w, h: bd.h },
+        glyphs, frame: { w: bd.w + pad * 2, h: bd.h + pad * 2 },
+        bounds: { x: pad, y: pad, w: bd.w, h: bd.h },
         overflowed: false, fontPx,
       };
     }
@@ -270,14 +284,15 @@
     const dir = lay.direction === 'ccw' ? -1 : 1;
     const start = num(lay.startAngle, 0) * Math.PI / 180;
     const spread = lay.spread === 'natural' ? 'natural' : 'full';
+    const pad = padOf(box);
     let R = clamp(num(lay.radius, 0.35), 0.05, 0.49) * B;
-    if (fit && !text.length) return { glyphs: [], frame: { w: 2 * R + PAD * 2, h: 2 * R + PAD * 2 }, bounds: { x: PAD, y: PAD, w: 2 * R, h: 2 * R }, overflowed: false, fontPx };
+    if (fit && !text.length) return { glyphs: [], frame: { w: 2 * R + pad * 2, h: 2 * R + pad * 2 }, bounds: { x: pad, y: pad, w: 2 * R, h: 2 * R }, overflowed: false, fontPx };
 
     let widths = text.map(ch => measureAt(measure, ch, fontPx));
     let total = widths.reduce((s, w) => s + w, 0) + spacing * Math.max(0, text.length - 1);
     /* 自然排布：按弧长；整圈铺满：角度等分 */
     const glyphs = [];
-    const cx = R + PAD, cy = R + PAD;
+    const cx = R + pad, cy = R + pad;
     if (spread === 'full') {
       const n = Math.max(1, text.length);
       const step = (Math.PI * 2) / n;
@@ -287,7 +302,7 @@
           ch: text[i],
           x: cx + R * Math.sin(a), y: cy - R * Math.cos(a),
           angle: orientation === 'out' ? a : a + Math.PI,
-          skew: 0, scaleY: 1, fontPx, advance: widths[i],
+          skew: 0, scaleY: 1, fontPx, advance: widths[i], line: 0,
         });
       }
     } else {
@@ -299,7 +314,7 @@
           ch: text[i],
           x: cx + R * Math.sin(a), y: cy - R * Math.cos(a),
           angle: orientation === 'out' ? a : a + Math.PI,
-          skew: 0, scaleY: 1, fontPx, advance: widths[i],
+          skew: 0, scaleY: 1, fontPx, advance: widths[i], line: 0,
         });
         acc += widths[i] + spacing;
       }
@@ -308,11 +323,11 @@
     if (fit) {
       /* 环字框保持正方形，便于参考圆与半径手柄对齐 */
       const bd = boundsOf(glyphs, measure);
-      const side = Math.max(2 * R, bd.w, bd.h) + PAD * 2;
+      const side = Math.max(2 * R, bd.w, bd.h) + pad * 2;
       shiftGlyphs(glyphs, (side - bd.w) / 2 - bd.x, (side - bd.h) / 2 - bd.y);
       return {
         glyphs, frame: { w: side, h: side },
-        bounds: { x: PAD, y: PAD, w: side - PAD * 2, h: side - PAD * 2 },
+        bounds: { x: pad, y: pad, w: side - pad * 2, h: side - pad * 2 },
         overflowed: total > 2 * Math.PI * R, fontPx,
       };
     }
@@ -324,12 +339,42 @@
 
   function layoutText(box, measure) {
     const kind = box && box.layout && box.layout.kind;
-    if (kind === 'archUp' || kind === 'archDown') return layoutArch(box, measure);
-    if (kind === 'ring') return layoutRing(box, measure);
-    if (kind === 'straight' || kind === 'diagonal') return layoutStraight(box, measure);
-    return layoutStraight(Object.assign({}, box, {
+    let res;
+    if (kind === 'archUp' || kind === 'archDown') res = layoutArch(box, measure);
+    else if (kind === 'ring') res = layoutRing(box, measure);
+    else if (kind === 'straight' || kind === 'diagonal') res = layoutStraight(box, measure);
+    else res = layoutStraight(Object.assign({}, box, {
       layout: Object.assign({}, box && box.layout, { kind: 'straight' }),
     }), measure);
+    return applyStretch(box, res, measure);
+  }
+
+  /* 字形/字距伸缩：在排版结果上绕内容中心（fit）或框中心（fixed）缩放。 */
+  function applyStretch(box, res, measure) {
+    const sx = clamp(num(box && box.stretchX, 1), 0.25, 4);
+    const sy = clamp(num(box && box.stretchY, 1), 0.25, 4);
+    if (sx === 1 && sy === 1) return res;
+    const fit = box.fit === 'text';
+    const bd0 = boundsOf(res.glyphs, measure);
+    const cx = fit ? bd0.x + bd0.w / 2 : res.frame.w / 2;
+    const cy = fit ? bd0.y + bd0.h / 2 : res.frame.h / 2;
+    for (const g of res.glyphs) {
+      g.x = cx + (g.x - cx) * sx;
+      g.y = cy + (g.y - cy) * sy;
+      g.scaleX = (g.scaleX || 1) * sx;
+      g.scaleY = (g.scaleY || 1) * sy;
+    }
+    if (!fit) {
+      return Object.assign({}, res, { glyphs: res.glyphs, bounds: boundsOf(res.glyphs, measure) });
+    }
+    const bd = boundsOf(res.glyphs, measure);
+    const pad = padOf(box);
+    shiftGlyphs(res.glyphs, -bd.x + pad, -bd.y + pad);
+    return Object.assign({}, res, {
+      glyphs: res.glyphs,
+      frame: { w: bd.w + pad * 2, h: bd.h + pad * 2 },
+      bounds: { x: pad, y: pad, w: bd.w, h: bd.h },
+    });
   }
 
   NS.textLayoutV4 = { layoutText, layoutStraight, layoutArch, layoutRing, boundsOf, glyphCorners, KINDS, B, PAD };

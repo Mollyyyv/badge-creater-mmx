@@ -73,5 +73,12 @@ ok(ring.glyphs[1].x > ring.glyphs[0].x && ringCcw.glyphs[1].x < ringCcw.glyphs[0
 r = L.layoutText(base({ layout: { kind: 'nope' } }), measure);
 ok(r && r.glyphs.length === 4, '未知 kind 回退直排');
 
+/* ---------- 7. 字形伸缩 ---------- */
+const st = L.layoutText(base({ stretchX: 2, stretchY: 1, layout: { kind: 'straight' } }), measure);
+ok(st.glyphs.every(g => g.scaleX === 2 && g.scaleY === 1), 'stretch 写入 glyph.scaleX/Y');
+ok(st.bounds.w > r.bounds.w * 1.5, '横向拉伸后包围盒变宽');
+const stFixed = L.layoutText(base({ fit: 'fixed', stretchX: 2, stretchY: 1, layout: { kind: 'straight' } }), measure);
+ok(stFixed.frame.w === base().rect.w * 2048, 'fixed 拉伸不改 frame');
+
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

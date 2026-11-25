@@ -115,6 +115,17 @@ archA.layout.kind = 'archUp'; archA.layout.curvature = 10;
 const archB = JSON.parse(JSON.stringify(archA)); archB.layout.curvature = 90;
 T.bakeBox(archA, 512); T.bakeBox(archB, 512);
 ok(archB.rect.h > archA.rect.h, `弧形 fit=text 曲率增大框变高（${archA.rect.h.toFixed(3)}→${archB.rect.h.toFixed(3)}）`);
+/* 描边内边距：fit=text 的框必须把描边半宽算进去，避免文字被框裁切 */
+const plain = L.defaultBox('pad0'); plain.fit = 'text'; plain.content = 'PAD'; plain.fontSize = 64;
+const stroked = JSON.parse(JSON.stringify(plain)); stroked.id = 'pad1'; stroked.stroke = { width: 40, color: '#000000' };
+T.bakeBox(plain, 512); T.bakeBox(stroked, 512);
+ok(stroked.rect.w > plain.rect.w + 30 / 2048, `描边撑大包围盒（${plain.rect.w.toFixed(3)}→${stroked.rect.w.toFixed(3)}）`);
+/* 固定框内容越界：自动切 fit=text，保证完整显示 */
+const fixedLong = L.defaultBox('fx'); fixedLong.fit = 'fixed'; fixedLong.rect = { x: 0.4, y: 0.4, w: 0.1, h: 0.04 };
+fixedLong.content = '超长文本必须完整显示ABCDEFG'; fixedLong.fontSize = 72;
+fixedLong.overflow = 'allow'; fixedLong.autoShrink = { on: false, minFontSize: 8 };
+T.bakeBox(fixedLong, 512);
+ok(fixedLong.fit === 'text' && fixedLong.rect.w > 0.1, '固定框越界自动切框随文字');
 ok(out.pixels.length === out.w * out.h * 4, '像素数组长度 = w*h*4');
 ok(out.coverage > 0 && out.alphaMax > 0, '有覆盖率/最大 alpha');
 let channelOk = true;
@@ -184,6 +195,15 @@ ok(sigA !== sigB, '颜色变化进入 compositeAtlas 签名');
 /* excludeBoxId：该框不参与合成 */
 const excl = T.compositeAtlas([l1], { b1: fake(64, 64, 255) }, 256, { excludeBoxId: 'b1' });
 ok(excl.alphaCount === 0, 'excludeBoxId 后该区域全透明');
+
+/* 跨层同 box id：排除必须带 layerId，不能误伤另一层 */
+const la = layer({ id: 'A', boxes: [{ ...b1, rect: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 } }] });
+const lb = layer({ id: 'B', boxes: [{ ...b1, rect: { x: 0.6, y: 0.6, w: 0.2, h: 0.2 } }] });
+const exA = T.compositeAtlas([la, lb], { b1: fake(64, 64, 255) }, 256, { exclude: { layerId: 'A', boxId: 'b1' } });
+const ax = Math.round(0.2 * 256), ay = Math.round(0.2 * 256);
+const bx = Math.round(0.7 * 256), by = Math.round(0.7 * 256);
+ok(exA.pixels[(ay * 256 + ax) * 4 + 3] === 0, '按 layerId+boxId 排除 A 层 b1');
+ok(exA.pixels[(by * 256 + bx) * 4 + 3] > 0, 'B 层同 id 的 b1 不被误排除');
 
 /* ghost：非活动层 35% */
 const ghost = T.compositeAtlas([l1], { b1: fake(64, 64, 255) }, 256,

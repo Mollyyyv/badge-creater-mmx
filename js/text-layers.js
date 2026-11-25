@@ -123,6 +123,9 @@
       fit: 'text',          // 'text' = 框随文字；'fixed' = 固定框
       rotation: 0,
       scale: 1,
+      /* 字形伸缩：1=原样；0.25..4；由 8 手柄的非等比缩放写入 */
+      stretchX: 1,
+      stretchY: 1,
       /* 排版 */
       content: '',
       font: 'sans-serif',
@@ -284,47 +287,34 @@
   }
 
   function createPresets() {
-    const arcTop = defaultLayer('preset-arc-top');
-    arcTop.name = '上弧标题（朝内）';
-    arcTop.layoutMode = 'archUp';
-    arcTop.orientation = 'faceCenter';
-    arcTop.content = 'TOP ARC TEXT';
-    syncPresetBox(arcTop);
+    function make(id, name, kind, content, layoutPatch, fontSize) {
+      const l = defaultLayer(id);
+      l.name = name;
+      l.layoutMode = kind;
+      l.content = content;
+      l.fontSize = fontSize || 96;
+      syncPresetBox(l);
+      const b = l.boxes[0];
+      b.layout = Object.assign({}, b.layout || {}, { kind }, layoutPatch || {});
+      b.fit = 'text';
+      b.fontSize = l.fontSize;
+      b.content = l.content;
+      clampBox(b);
+      l.layoutMode = b.layout.kind;
+      l.fontSize = b.fontSize;
+      l.content = b.content;
+      return l;
+    }
 
-    const full = defaultLayer('preset-full');
-    full.name = '整圈环字';
-    full.layoutMode = 'ring';
-    full.orientation = 'faceOut';
-    full.content = 'FULL CIRCLE RING TEXT';
-    syncPresetBox(full);
-
-    const title = defaultLayer('preset-title');
-    title.name = '居中直排标题';
-    title.layoutMode = 'straight';
-    title.anchor = { mode: 'center' };
-    title.overflow = 'wrap';
-    title.fontSize = 96;
-    title.content = 'TITLE';
-    syncPresetBox(title);
-
-    const num = defaultLayer('preset-number');
-    num.name = '居中大数字（金属）';
-    num.layoutMode = 'straight';
-    num.anchor = { mode: 'center' };
-    num.fontSize = 220;
-    num.material = 3;            // 金
-    num.overflow = 'shrink';
-    num.content = '26';
-    syncPresetBox(num);
-
-    const lower = defaultLayer('preset-arc-lower');
-    lower.name = '下弧标题';
-    lower.layoutMode = 'archDown';
-    lower.orientation = 'faceOut';
-    lower.content = 'CLASSIC ARC';
-    syncPresetBox(lower);
-
-    return [arcTop, full, title, num, lower];
+    return [
+      make('preset-straight', '直排', 'straight', '徽章', { flowAngle: 0, glyphSkew: 0 }, 96),
+      make('preset-arch-up', '上弧线', 'archUp', '上弧线', { curvature: 50, orientation: 'out' }, 88),
+      make('preset-arch-down', '下弧线', 'archDown', '下弧线', { curvature: 50, orientation: 'out' }, 88),
+      make('preset-ring', '整圈环字', 'ring', '整圈环字', {
+        radius: 0.35, startAngle: 0, direction: 'cw', spread: 'full', orientation: 'out',
+      }, 72),
+      make('preset-diagonal', '斜排', 'diagonal', '斜排', { flowAngle: 30, glyphSkew: 0 }, 96),
+    ];
   }
 
   /* ==================== 契约 v2：约束夹紧 + v1 → v2 迁移 ==================== */
@@ -463,6 +453,8 @@
 
     b.rotation = normDeg(b.rotation);
     b.scale = clamp(b.scale, 0.1, 10, 1);
+    b.stretchX = clamp(b.stretchX, 0.25, 4, 1);
+    b.stretchY = clamp(b.stretchY, 0.25, 4, 1);
 
     b.content = clampContent(b.content);
     b.fontSize = clamp(b.fontSize, 8, 400, 64);
@@ -554,7 +546,7 @@
     return JSON.stringify([
       b.content, b.font, b.weight, b.fontSize, b.letterSpacing, b.lineHeight,
       b.align, b.valign, b.autoShrink, b.overflow, b.fill, b.stroke, b.shadow,
-      b.layout, b.fit, b.rect && b.rect.w, b.rect && b.rect.h,
+      b.layout, b.fit, b.stretchX, b.stretchY, b.rect && b.rect.w, b.rect && b.rect.h,
     ]);
   }
   function isDirtyBoxShape(prev, next) {

@@ -71,5 +71,12 @@ const rr = G.rotateRectAround({ x: 0.2, y: 0.3, w: 0.2, h: 0.1 }, gb, 90);
 ok(near(rr.x + rr.w / 2, 0.45) && near(rr.y + rr.h / 2, 0.3), '90° 组旋转后中心绕到 (0.45,0.3)');
 ok(near(rr.w, 0.2) && near(rr.h, 0.1), '组旋转不改变框尺寸');
 
+/* ---------- 11. 缩放计划：字号/拉伸 ---------- */
+const uniform = G.scalePlan(1.5, 1.5, 64, 1, 1);
+ok(uniform.fontSize === 96 && near(uniform.stretchX, 1) && near(uniform.stretchY, 1), '角 1.5× → 字号 96、无拉伸');
+const wide = G.scalePlan(1.5, 1, 64, 1, 1);
+ok(near(wide.fontSize, 64 * Math.sqrt(1.5)) && near(wide.stretchX, 1.5 / Math.sqrt(1.5)) && near(wide.stretchY, 1 / Math.sqrt(1.5)), '边 1.5× → 字号几何平均、x 拉伸');
+ok(near((wide.fontSize / 64) * wide.stretchX, 1.5), '净字形 x = 框宽 1.5×');
+
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

@@ -115,7 +115,8 @@ function unwrapDelta(current, previous) {
 
 | 手柄 | 框 | 字号 | stretch | 说明 |
 | --- | --- | --- | --- | --- |
-| 四角 | `w*=k, h*=k`（`k=max(kx,ky)` 或对角投影） | `fontSize*=k` | 不变 | 等比；`Shift` 保持比例（与 PPT 一致） |
+| 四角 | `w*=k, h*=k`（默认自由取 kx/ky；`Shift` 时取对角等比 k） | `fontSize*=sqrt(kx*ky)` | `stretchX*=kx/sqrt(kx*ky)`，`stretchY*=ky/sqrt(kx*ky)` | 默认自由缩放；Shift 才等比；缩放后保持 `fit='text'` |
+| 说明 | 缩放不再把框固定成裁剪边界；烘焙时内容越界会自动切回 `fit='text'` | | | 保证文字完整显示 |
 | 左右边 | `w*=kx` | `fontSize*=sqrt(kx*ky)`，ky=1 | `stretchX*=kx/sqrt(kx*ky)` | 净字形 x = kx |
 | 上下边 | `h*=ky` | 同上 | `stretchY*=ky/sqrt(kx*ky)` | 净字形 y = ky |
 | 角+Shift | 等比 | 同角 | 不变 | 不拉伸 |
@@ -143,7 +144,7 @@ if (g.skew) ctx.transform(1, 0, Math.tan(skew), 1, 0, 0);
 ctx.scale(g.scaleX || 1, g.scaleY || 1);
 ```
 
-包围盒用拉伸后的四角；`fit='text'` 时 rect 跟随拉伸后的内容（手动缩放已切 fixed，不会再自动改）。
+包围盒用拉伸后的四角；`fit='text'` 时 rect 跟随拉伸后的内容（手动缩放也保持 text，不把框变成裁剪边界）。
 
 ### 3.4 重置
 

@@ -47,6 +47,9 @@ const presets = L.createPresets();
 ok(presets.length >= 5, '至少 5 个模板');
 ok(presets.some(p => p.layoutMode === 'ring'), '含整圈环字模板');
 ok(presets.some(p => p.boxes[0].layout.kind === 'ring'), '整圈模板框级 layout=ring');
+const kinds = presets.map(p => p.boxes[0].layout.kind);
+ok(['straight', 'archUp', 'archDown', 'ring', 'diagonal'].every(k => kinds.includes(k)), '5 个模板覆盖 5 种布局');
+ok(presets.filter(p => p.boxes[0].layout.kind === 'diagonal').length === 1, '斜排模板存在');
 ok(new Set(presets.map(p => p.id)).size === presets.length, '模板 id 互不相同');
 ok(presets.every(p => p.name && typeof p.content === 'string'), '每个模板都有名称与内容');
 

@@ -63,6 +63,17 @@
     return { x: nx - r.w / 2, y: ny - r.h / 2, w: r.w, h: r.h };
   }
 
+  /* 缩放 → 字号/字形伸缩（公式唯一真源，UI 只消费） */
+  function scalePlan(kx, ky, baseFont, baseStretchX, baseStretchY) {
+    const f = Math.sqrt(Math.max(0.02, kx) * Math.max(0.02, ky));
+    return {
+      fontScale: f,
+      fontSize: Math.max(8, Math.min(400, (Number(baseFont) || 64) * f)),
+      stretchX: Math.max(0.25, Math.min(4, (Number(baseStretchX) || 1) * kx / f)),
+      stretchY: Math.max(0.25, Math.min(4, (Number(baseStretchY) || 1) * ky / f)),
+    };
+  }
+
   /* 弧顶手柄：上下拖动 → 拱高 0..100（向上拖增大） */
   function archCurvatureFromDrag(startCurvature, dyPx, frameHPx) {
     const h = Math.max(40, Number(frameHPx) || 200);
@@ -132,6 +143,6 @@
   NS.textGesture = {
     angleOf, normalizeDeg, snapAngle, rotationFromDrag, resizeRect,
     archCurvatureFromDrag, ringRadiusFromDrag, skewFromDrag,
-    groupBounds, rotateRectAround,
+    groupBounds, rotateRectAround, scalePlan,
   };
 })();

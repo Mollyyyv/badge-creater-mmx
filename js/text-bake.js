@@ -280,7 +280,7 @@
 
   /* 框内排版：统一走 text-layout-v4（5 种布局）。
    * fit=text 时把 rect 更新为内容包围盒（以旧中心为锚），保证选中框跟随文字。 */
-  function layoutBox(box, ctx) {
+  function layoutBox(box, ctx, autoFit) {
     const rect = box.rect || { w: 0.2, h: 0.12 };
     const pxFont = box.fontSize || 64;
     const measurePx = (ch, fontPx) => {
@@ -289,6 +289,20 @@
       return isFinite(w) && w > 0 ? w : (fontPx || pxFont) * 0.6;
     };
     const lay = NS.textLayoutV4.layoutText(box, measurePx);
+    if (autoFit !== false && box.fit === 'fixed' && lay.frame) {
+      const bd = lay.bounds || { x: 0, y: 0, w: 0, h: 0 };
+      const st = box.stroke || {}, sh = box.shadow || {};
+      const extra = Math.ceil((Number(st.width) || 0) / 2 +
+        (Number(sh.blur) || 0) / 2 +
+        Math.max(Math.abs(Number(sh.dx) || 0), Math.abs(Number(sh.dy) || 0)));
+      const outside = bd.x - extra < -0.5 || bd.y - extra < -0.5 ||
+        bd.x + bd.w + extra > lay.frame.w + 0.5 || bd.y + bd.h + extra > lay.frame.h + 0.5;
+      if (lay.overflowed || outside) {
+        /* 固定框也保证完整显示：一旦内容/描边/阴影越界，自动切到框随文字并重排一次 */
+        box.fit = 'text';
+        return layoutBox(box, ctx, false);
+      }
+    }
     if (box.fit === 'text' && lay.frame && lay.frame.w > 0 && lay.frame.h > 0) {
       const cx = rect.x + rect.w / 2, cy = rect.y + rect.h / 2;
       const w = lay.frame.w / BASE, h = lay.frame.h / BASE;
@@ -398,7 +412,7 @@
       ctx.translate((g.x || 0) * sx, (g.y || 0) * sy);
       if (g.angle) ctx.rotate(g.angle);
       if (g.skew) ctx.transform(1, 0, Math.tan(g.skew * Math.PI / 180), 1, 0, 0);
-      if (g.scaleY != null && g.scaleY !== 1) ctx.scale(1, g.scaleY);
+      if (g.scaleX != null || g.scaleY != null) ctx.scale(g.scaleX || 1, g.scaleY || 1);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.font = `${box.weight || 'normal'} ${fontPx}px ${box.font || 'sans-serif'}`;
@@ -472,12 +486,13 @@
       ? opts.buffer
       : new Uint8ClampedArray(need);
     if (opts.buffer) out.fill(0);
+    const ex = opts.exclude || (opts.excludeBoxId ? { boxId: opts.excludeBoxId } : null);
     const list = [];
     for (const l of (layers || [])) {
       if (!l || l.visible === false) continue;
       for (const b of (l.boxes || [])) {
         if (!b || b.visible === false) continue;
-        if (opts.excludeBoxId && b.id === opts.excludeBoxId) continue;
+        if (ex && b.id === ex.boxId && (!ex.layerId || l.id === ex.layerId)) continue;
         if (opts.onlyLayerId && l.id !== opts.onlyLayerId) continue;
         list.push({ l, b });
       }
@@ -568,7 +583,7 @@
       if (wrote) touched.add(l.id);
     }
 
-    const sig = (opts.excludeBoxId ? 'x:' + opts.excludeBoxId + '|' : '') +
+    const sig = (ex ? 'x:' + (ex.layerId || '') + ':' + ex.boxId + '|' : '') +
       (opts.onlyLayerId ? 'o:' + opts.onlyLayerId + '|' : '') +
       (layers || []).map(l => `${l.id}:${l.visible !== false}:${l.opacity == null ? 1 : l.opacity}:${l.z || 0}:` +
       (l.boxes || []).map(b => `${b.id}:${b.z || 0}:${b.visible !== false}:${b.material || 0}:${b.heightOffset == null ? 0.2 : b.heightOffset}:${b.rotation || 0}:${b.rect && b.rect.x},${b.rect && b.rect.y},${b.rect && b.rect.w},${b.rect && b.rect.h}:${bmVer(boxBaked, l.id, b.id)}`).join(',')).join('|');

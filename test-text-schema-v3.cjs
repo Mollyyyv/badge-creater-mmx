@@ -58,6 +58,9 @@ ok(Array.from(bad.content).length === 200, '内容截断到 200 码点');
 ok(bad.layout.kind === 'straight', '非法 kind 回退 straight');
 ok(bad.layout.curvature === 100 && bad.layout.flowAngle === 60 && bad.layout.glyphSkew === 45,
   '弧度/走势/倾斜 clamp');
+bad.stretchX = 99; bad.stretchY = 0.01;
+L.clampBox(bad);
+ok(bad.stretchX === 4 && bad.stretchY === 0.25, 'stretch clamp 0.25..4');
 
 /* ---------- 3. v2 → v3 迁移：直排 ---------- */
 const v2straight = {
