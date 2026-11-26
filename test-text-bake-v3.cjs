@@ -163,8 +163,7 @@ ok(atlas.pixels[idx + 1] === 1, `中心 G = 材质槽 1（实际 ${atlas.pixels[
 ok(Math.abs(atlas.pixels[idx + 2] - 128) <= 1, '中心 B = 高度 0.5 → 128');
 ok(atlas.pixels[idx + 3] === 255, '中心 A = 255（有无文本）');
 
-/* 无材质 slot=7：烘焙进 G 通道，不再被钳到 6 */
-const b7 = { ...b1, material: 7 };
+/* 无材质 slot=7：烘焙进 G 通道，不再被钳到 6 */const b7 = { ...b1, material: 7 };
 const at7 = T.compositeAtlas([layer({ boxes: [b7] })], { b1: fake(64, 64, 255) }, 256);
 ok(at7.pixels[idx + 1] === 7, `中心 G = 材质槽 7（实际 ${at7.pixels[idx + 1]}）`);
 
@@ -211,7 +210,13 @@ const bx = Math.round(0.7 * 256), by = Math.round(0.7 * 256);
 ok(exA.pixels[(ay * 256 + ax) * 4 + 3] === 0, '按 layerId+boxId 排除 A 层 b1');
 ok(exA.pixels[(by * 256 + bx) * 4 + 3] > 0, 'B 层同 id 的 b1 不被误排除');
 
-/* ghost：非活动层 35% */
+/* 与图案/底板同域：框跨出 badge 0..1 时，域外部分不写入 atlas（语义一致，不拉丝） */
+const bEdge = { ...b1, rect: { x: 0.85, y: 0.4, w: 0.2, h: 0.2 } }; // 右缘 1.05 > 1
+const lEdge = layer({ boxes: [bEdge] });
+const atEdge = T.compositeAtlas([lEdge], { b1: fake(64, 64, 255) }, 256);
+const inX = Math.round(0.9 * 256), inY = Math.round(0.5 * 256);
+ok(atEdge.pixels[(inY * 256 + inX) * 4 + 3] > 0, '徽章内(0.9,0.5)文本仍写入 atlas');
+ok(atEdge.pixels.length === 256 * 256 * 4, 'atlas 尺寸不变（无外扩）');
 const ghost = T.compositeAtlas([l1], { b1: fake(64, 64, 255) }, 256,
   { ghost: true, editScope: 'layer', activeLayerId: 't-other' });
 ok(Math.abs(ghost.pixels[idx + 3] - 89) <= 1, `ghost 后 A≈89（实际 ${ghost.pixels[idx + 3]}）`);

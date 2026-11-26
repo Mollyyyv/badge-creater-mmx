@@ -597,6 +597,28 @@ float boxHeightAt(vec2 uv) {
        + uBoxHeight * uTextHeightScale;
 }
 
+/* 平涂（slot 7）软阴影：9 点环形高斯近似，采样文本合成图 alpha。
+ * uv     ：文本 atlas UV（不含阴影偏移）
+ * off    ：阴影偏移（atlas UV，已含长度与仰角）
+ * blur   ：模糊半径（atlas UV）
+ * WebGL1 安全：同一 sampler 多次采样，不新增纹理单元。 */
+float textShadowAt(vec2 uv, vec2 off, float blur) {
+  vec2 c = uv - off;
+  float s = texture2D(uTextTex, c).a * 0.20;
+  float w = 0.10;
+  float d = blur;
+  float o = blur * 0.7071;
+  s += texture2D(uTextTex, c + vec2( d, 0.0)).a * w;
+  s += texture2D(uTextTex, c + vec2(-d, 0.0)).a * w;
+  s += texture2D(uTextTex, c + vec2(0.0,  d)).a * w;
+  s += texture2D(uTextTex, c + vec2(0.0, -d)).a * w;
+  s += texture2D(uTextTex, c + vec2( o,  o)).a * w;
+  s += texture2D(uTextTex, c + vec2(-o,  o)).a * w;
+  s += texture2D(uTextTex, c + vec2( o, -o)).a * w;
+  s += texture2D(uTextTex, c + vec2(-o, -o)).a * w;
+  return s;
+}
+
 void main() {
   /* 相机：屏幕坐标 → 徽章 UV（正视图，仅缩放/平移） */
   vec2 badgeUv = (vTextureCoord - uViewOffset) / max(uViewScale, vec2(0.0001));
@@ -666,17 +688,19 @@ void main() {
     vec4 C = texture2D(uAlbedoTex, luv);
     float slot = clamp(uBoxMat, 0.0, 7.0);
     if (slot >= 6.5) {
-      /* 平涂无材质 + 方向随主光的软阴影 */
+      /* 平涂无材质 + 方向随主光的软阴影（与主 Pass 同式，9 点采样） */
       vec3 flatBase = (uTextColorOn > 0.5 && C.a > 0.5) ? C.rgb : vec3(0.6);
-      vec3 col = flatBase * (0.78 + 0.22 * smoothstep(0.0, 0.025, TP.r));
+      vec3 flatCol = flatBase * (0.78 + 0.22 * smoothstep(0.0, 0.025, TP.r));
       float shadow = 0.0;
       if (uTextShadowOn > 0.5) {
+        float invSize = 1.0 / max(uBoxPx, 1.0);
         vec2 sdir = normalize(uLightDir.xy + vec2(1e-6));
-        vec2 off = -sdir * (uTextShadowLen / max(uBoxPx, 1.0)) * (1.0 - uLightDir.z);
-        float shA = texture2D(uTextTex, luv - off).a;
-        shadow = smoothstep(0.0, uTextShadowSoft / max(uBoxPx, 1.0), shA) * uTextShadowAlpha;
-        col = mix(col, uTextShadowColor, shadow * (1.0 - a));
+        vec2 off = -sdir * (uTextShadowLen * invSize) * (1.0 - uLightDir.z);
+        float blurUv = uTextShadowSoft * invSize;
+        shadow = textShadowAt(luv, off, blurUv) * uTextShadowAlpha;
       }
+      float shFinal = shadow * (1.0 - a);
+      vec3 col = mix(flatCol, uTextShadowColor, shFinal);
       float outA = max(a, shadow);
       gl_FragColor = vec4(col * outA, outA);
       return;
@@ -700,11 +724,14 @@ void main() {
    * → matRegion(slot) + 颜色覆盖 + shade 复用图案材质光照 → 预乘 alpha 输出。 */
   if (uPass > 1.5) {
     if (uTextOn < 0.5) { gl_FragColor = vec4(0.0); return; }
-    /* 画布/相机视口外不采样：否则纹理 clamp 会把边缘文字拉成竖条 */
+    /* 与图案/底板完全相同的两条边界：
+     * ① badge 域 0..1 之外直接丢弃（图案用 puv、底板用 buv，文本用 badgeUv 本身）；
+     * ② 再受 uBaseClip 底座裁切。不 clamp（会拉成竖条），也不外扩。 */
     if (badgeUv.x < 0.0 || badgeUv.x > 1.0 || badgeUv.y < 0.0 || badgeUv.y > 1.0) {
       gl_FragColor = vec4(0.0); return;
     }
-    vec4 T = texture2D(uTextTex, badgeUv);
+    vec2 tc = badgeUv;
+    vec4 T = texture2D(uTextTex, tc);
     float a = T.a;
     if (a <= 0.004) { gl_FragColor = vec4(0.0); return; }
     /* 底板裁切（与图案一致，遵循 uClipMode） */
@@ -718,25 +745,28 @@ void main() {
     /* 字面内部法线：由距离场高度差求（4 邻域 + 主采样），与图案 heightAt 同式。
      * 旧实现只用法线梯度，字面内部是平法线，金属材质只剩环境色 */
     float e = uTextNormalKernel / max(uTextTexSize, 1.0);
-    float hL = textHeightAt(badgeUv - vec2(e, 0.0));
-    float hR = textHeightAt(badgeUv + vec2(e, 0.0));
-    float hD = textHeightAt(badgeUv - vec2(0.0, e));
-    float hU = textHeightAt(badgeUv + vec2(0.0, e));
+    float hL = textHeightAt(tc - vec2(e, 0.0));
+    float hR = textHeightAt(tc + vec2(e, 0.0));
+    float hD = textHeightAt(tc - vec2(0.0, e));
+    float hU = textHeightAt(tc + vec2(0.0, e));
     vec3 N = normalize(vec3(-(hR - hL), -(hU - hD), uEps * 2.0 / uDepthScale));
     float slot = clamp(floor(T.g * 255.0 + 0.5), 0.0, 7.0);
-    vec4 C = texture2D(uAlbedoTex, badgeUv);
+    vec4 C = texture2D(uAlbedoTex, tc);
     if (slot >= 6.5) {
-      /* 平涂无材质 + 方向随主光的软阴影 */
+      /* 平涂无材质 + 方向随主光的软阴影（9 点采样，无硬门限） */
       vec3 flatBase = (uTextColorOn > 0.5 && C.a > 0.5) ? C.rgb : vec3(0.6);
-      vec3 col = flatBase * (0.78 + 0.22 * smoothstep(0.0, 0.025, T.r));
+      vec3 flatCol = flatBase * (0.78 + 0.22 * smoothstep(0.0, 0.025, T.r));
       float shadow = 0.0;
       if (uTextShadowOn > 0.5) {
+        float invSize = 1.0 / max(uTextTexSize, 1.0);
         vec2 sdir = normalize(uLightDir.xy + vec2(1e-6));
-        vec2 off = -sdir * (uTextShadowLen / max(uTextTexSize, 1.0)) * (1.0 - uLightDir.z);
-        float shA = texture2D(uTextTex, badgeUv - off).a;
-        shadow = smoothstep(0.0, uTextShadowSoft / max(uTextTexSize, 1.0), shA) * uTextShadowAlpha;
-        col = mix(col, uTextShadowColor, shadow * (1.0 - a));
+        /* 阴影落在主光对面；仰角越高越短 */
+        vec2 off = -sdir * (uTextShadowLen * invSize) * (1.0 - uLightDir.z);
+        float blurUv = uTextShadowSoft * invSize;
+        shadow = textShadowAt(tc, off, blurUv) * uTextShadowAlpha;
       }
+      float shFinal = shadow * (1.0 - a);          /* 字下方不重复压暗 */
+      vec3 col = mix(flatCol, uTextShadowColor, shFinal);
       float outA = max(a, shadow);
       gl_FragColor = vec4(col * outA, outA);
       return;
@@ -1229,6 +1259,31 @@ void main() {
           <div class="ctrl-row">
             <span class="lbl">材质槽</span>
             <select id="sel-text-material" style="flex:1"></select>
+          </div>
+          <div id="text-shadow-row" style="display:none">
+            <div class="ctrl-row">
+              <span class="lbl">平涂阴影</span>
+              <label class="chk-inline"><input type="checkbox" id="chk-text-shadow" checked> 启用</label>
+              <input type="color" id="text-shadow-color" value="#000000" title="阴影颜色">
+            </div>
+            <div class="ctrl-row">
+              <span class="lbl">长度</span>
+              <input type="range" id="text-shadow-len" min="0" max="120" step="1" value="48" style="flex:1">
+              <input type="number" id="text-shadow-len-num" min="0" max="120" step="1" value="48" style="width:58px">
+            </div>
+            <div class="ctrl-row">
+              <span class="lbl">软边</span>
+              <input type="range" id="text-shadow-soft" min="0" max="40" step="1" value="16" style="flex:1">
+              <input type="number" id="text-shadow-soft-num" min="0" max="40" step="1" value="16" style="width:58px">
+            </div>
+            <div class="ctrl-row">
+              <span class="lbl">不透明度</span>
+              <input type="range" id="text-shadow-alpha" min="0" max="0.8" step="0.01" value="0.55" style="flex:1">
+              <input type="number" id="text-shadow-alpha-num" min="0" max="0.8" step="0.01" value="0.55" style="width:58px">
+            </div>
+            <div class="ctrl-row">
+              <span class="lb-hint" style="font-size:11px">阴影方向跟随主光，与徽章光照一致</span>
+            </div>
           </div>
           <div class="ctrl-row">
             <span class="lbl">字体</span>

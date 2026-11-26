@@ -21,6 +21,8 @@
         reliefHeight: 14, reliefSoft: 55, baseHeight: 8, depthScale: 1.2,
       },
       light: { px: -0.35, py: -0.35, intensity: 1.4, color: [1, 1, 1], ambient: 0.4, fill: 0.5 },
+      /* 平涂（材质槽 7）阴影：全局一套（Q5），默认 48/16/0.55（Q6） */
+      textShadow: { on: true, len: 48, soft: 16, alpha: 0.55, color: [0, 0, 0] },
       previewRes: 1024,
       exportRes: 2048,
       debug: false,
@@ -44,7 +46,7 @@
       base: {
         enabled: false,
         shape: 'circle',
-        borderWidth: 28,
+        borderWidth: 60,
         borderMaterial: 'gold',
         fillColor: [0.5, 0.38, 0.84],
       },
@@ -447,6 +449,14 @@
     const u = NS.renderer.textUniforms;
     const slots = NS.shader.syncTextLayers(u, state.textLayers);
     state.shaderTextSlots = slots;
+    /* 平涂阴影：全局一套（Q5），在唯一的文本 uniform 汇点下发 */
+    const ts = state.textShadow || {};
+    const sc = ts.color || [0, 0, 0];
+    u.uTextShadowOn = ts.on === false ? 0 : 1;
+    u.uTextShadowLen = Number.isFinite(ts.len) ? ts.len : 48;
+    u.uTextShadowSoft = Number.isFinite(ts.soft) ? ts.soft : 16;
+    u.uTextShadowAlpha = Number.isFinite(ts.alpha) ? ts.alpha : 0.55;
+    u.uTextShadowColor = [sc[0], sc[1], sc[2]];
     if (!slots.length) {
       state.textAtlas = null;
       NS.renderer.setTextTexture(null);
@@ -680,8 +690,9 @@
   function clearBase() {
     withHistory('清空底板', () => {
       state.base = {
-        enabled: false, shape: 'circle', borderWidth: 28,
-        borderMaterial: 'gold', fillColor: [0.5, 0.38, 0.84],
+        enabled: false, shape: 'circle', borderWidth: 60,
+        borderMaterial: 'gold',
+        fillColor: [0.5, 0.38, 0.84],
       };
       state.baseTransform = { x: 0, y: 0, scale: 1.2, rotation: 0 };
       state.baseSdf = null;
@@ -1246,7 +1257,7 @@
     if (snap.base) {
       state.base.enabled = !!snap.base.enabled;
       state.base.shape = snap.base.shape || 'circle';
-      state.base.borderWidth = Number.isFinite(snap.base.borderWidth) ? snap.base.borderWidth : 28;
+      state.base.borderWidth = Number.isFinite(snap.base.borderWidth) ? snap.base.borderWidth : 60;
       state.base.borderMaterial = snap.base.borderMaterial || 'gold';
       state.base.fillColor = Array.isArray(snap.base.fillColor) ? [...snap.base.fillColor] : [0.5, 0.38, 0.84];
     }
@@ -1834,6 +1845,22 @@
         break; // 圆盘已写入 state.light.px/py，仅需重同步 uniform
       case 'lightColor':
         state.light.color = value;
+        break;
+      /* 平涂阴影（全局一套）：纯 uniform，不重烘文本 */
+      case 'textShadowOn':
+        state.textShadow.on = !!value;
+        break;
+      case 'textShadowLen':
+        state.textShadow.len = Math.max(0, Math.min(120, Number(value) || 0));
+        break;
+      case 'textShadowSoft':
+        state.textShadow.soft = Math.max(0, Math.min(40, Number(value) || 0));
+        break;
+      case 'textShadowAlpha':
+        state.textShadow.alpha = Math.max(0, Math.min(0.8, Number(value) || 0));
+        break;
+      case 'textShadowColor':
+        state.textShadow.color = Array.isArray(value) ? [...value] : [0, 0, 0];
         break;
       /* ---- 底座图层：形状/边框宽度是几何参数（重建底座 SDF），其余是图层变换 ---- */
       case 'baseEnabled':

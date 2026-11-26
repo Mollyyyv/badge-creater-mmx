@@ -559,12 +559,9 @@
       const cs = Math.cos(rad), sn = Math.sin(rad);
       const hx = (Math.abs(cs) * w + Math.abs(sn) * h) / 2;
       const hy = (Math.abs(sn) * w + Math.abs(cs) * h) / 2;
-      let x0 = Math.floor((cx - hx) * res) - 1, x1 = Math.ceil((cx + hx) * res) + 1;
-      let y0 = Math.floor((cy - hy) * res) - 1, y1 = Math.ceil((cy + hy) * res) + 1;
-      x0 = Math.max(0, x0); y0 = Math.max(0, y0);
-      x1 = Math.min(res - 1, x1); y1 = Math.min(res - 1, y1);
-      if (x1 < x0 || y1 < y0) continue;
-
+      /* 提前剔除：框的 AABB 与 atlas 域（badge 0..1）无交集时跳过。
+       * 真正的像素写入仍由下面的 px/py 判定。 */
+      if (cx + hx < 0 || cx - hx > 1 || cy + hy < 0 || cy - hy > 1) continue;
       const slot = Math.round(Math.max(0, Math.min(7, b.material || 0)));
       const hb = Math.round(Math.max(0, Math.min(1, b.heightOffset == null ? 0.2 : b.heightOffset)) * 255);
       let sa0 = (l.opacity == null ? 1 : Math.max(0, Math.min(1, l.opacity)));
@@ -584,6 +581,7 @@
           const du = ((sx + 0.5) / bw - 0.5) * w;
           const bx = cx + cs * du - sn * dv;
           const by = cy + sn * du + cs * dv;
+          /* 与图案/底板同域：只写 badge 0..1 内（域外由着色器丢弃，语义一致） */
           if (bx < 0 || by < 0 || bx >= 1 || by >= 1) continue;
           const px = (bx * res) | 0, py = (by * res) | 0;
           if (px < 0 || py < 0 || px >= res || py >= res) continue;

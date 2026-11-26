@@ -377,6 +377,26 @@
     return l.boxes.find(b => ids.includes(b.id)) || l.boxes[0];
   }
 
+  /* 平涂阴影控件：仅材质槽 7 显示；值来自全局 state.textShadow */
+  function updateTextShadowRow(material) {
+    const row = $('text-shadow-row');
+    if (!row) return;
+    row.style.display = (+material === 7) ? '' : 'none';
+    const ts = (state && state.textShadow) || {};
+    const set = (id, v) => { const n = $(id); if (n && document.activeElement !== n) n.value = v; };
+    const chk = $('chk-text-shadow');
+    if (chk) chk.checked = ts.on !== false;
+    set('text-shadow-len', Number.isFinite(ts.len) ? ts.len : 48);
+    set('text-shadow-len-num', Number.isFinite(ts.len) ? ts.len : 48);
+    set('text-shadow-soft', Number.isFinite(ts.soft) ? ts.soft : 16);
+    set('text-shadow-soft-num', Number.isFinite(ts.soft) ? ts.soft : 16);
+    set('text-shadow-alpha', Number.isFinite(ts.alpha) ? ts.alpha : 0.55);
+    set('text-shadow-alpha-num', Number.isFinite(ts.alpha) ? ts.alpha : 0.55);
+    const c = ts.color || [0, 0, 0];
+    const hex = '#' + c.map(v => Math.max(0, Math.min(255, Math.round(v * 255))).toString(16).padStart(2, '0')).join('');
+    set('text-shadow-color', hex);
+  }
+
   /* 文本面板全量刷新：层列表 / 控件值 / 按 mode 与 layoutMode 显隐 */
   function updateTextPanel() {
     if (!state || !state.textLayers) return;
@@ -503,6 +523,7 @@
     if (orientSel && document.activeElement !== orientSel) orientSel.value = lay.orientation || 'out';
     $('sel-text-overflow').value = bx.overflow || 'shrink';
     $('sel-text-material').value = String(bx.material || 0);
+    updateTextShadowRow(bx.material || 0);
     const fontSel = $('sel-text-font');
     if (fontSel) {
       const want = bx.font || 'sans-serif';
@@ -822,7 +843,42 @@
     bindPair('text-glyph-skew', 'text-glyph-skew-num', v => ({ glyphSkew: v }));
     $('sel-text-ring-dir').addEventListener('change', e => setLay({ direction: e.target.value }));
     $('sel-text-ring-spread').addEventListener('change', e => setLay({ spread: e.target.value }));
-    $('sel-text-material').addEventListener('change', e => setP('material', +e.target.value));
+    $('sel-text-material').addEventListener('change', e => {
+      setP('material', +e.target.value);
+      updateTextShadowRow(+e.target.value);
+    });
+
+    /* 平涂阴影（全局一套，Q5）：仅材质槽 7 显示。切槽不重烘文本，纯 uniform。 */
+    function onShadow(key, val) {
+      if (handlers.onParam) handlers.onParam(key, val);
+    }
+    const shLen = $('text-shadow-len'), shLenN = $('text-shadow-len-num');
+    const shSoft = $('text-shadow-soft'), shSoftN = $('text-shadow-soft-num');
+    const shAlpha = $('text-shadow-alpha'), shAlphaN = $('text-shadow-alpha-num');
+    const bindShadowPair = (el, num, key) => {
+      const apply = raw => {
+        const v = Math.max(+el.min, Math.min(+el.max, Number(raw) || 0));
+        if (document.activeElement !== el) el.value = v;
+        if (document.activeElement !== num) num.value = v;
+        onShadow(key, v);
+      };
+      el.addEventListener('input', e => apply(e.target.value));
+      num.addEventListener('change', e => apply(e.target.value));
+    };
+    if (shLen) bindShadowPair(shLen, shLenN, 'textShadowLen');
+    if (shSoft) bindShadowPair(shSoft, shSoftN, 'textShadowSoft');
+    if (shAlpha) bindShadowPair(shAlpha, shAlphaN, 'textShadowAlpha');
+    const shChk = $('chk-text-shadow');
+    if (shChk) shChk.addEventListener('change', e => onShadow('textShadowOn', e.target.checked));
+    const shColor = $('text-shadow-color');
+    if (shColor) shColor.addEventListener('input', e => {
+      const h = e.target.value.replace('#', '');
+      onShadow('textShadowColor', [
+        parseInt(h.slice(0, 2), 16) / 255,
+        parseInt(h.slice(2, 4), 16) / 255,
+        parseInt(h.slice(4, 6), 16) / 255,
+      ]);
+    });
     $('sel-text-weight').addEventListener('change', e => setP('weight', e.target.value));
     $('sel-text-font').addEventListener('change', e => {
       if (handlers.onSetTextFont) handlers.onSetTextFont(state.textSelection, e.target.value);

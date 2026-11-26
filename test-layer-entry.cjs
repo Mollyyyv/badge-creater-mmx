@@ -94,6 +94,8 @@ ok(/layerId:\s*l\.id,\s*boxId:\s*b\.id/.test(main), '合成排除按 layerId+box
 ok(/NS\.textLayoutV4\.layoutText/.test(bake), '烘焙走 text-layout-v4');
 ok(/addLayoutGuide/.test(overlay) && /data-lh|dataset\.lh/.test(overlay), '选中框含布局参考线/控制点');
 ok(/archCurvatureFromDrag/.test(overlay) && /ringRadiusFromDrag/.test(overlay) && /skewFromDrag/.test(overlay), '布局控制点映射到参数');
+ok(/borderWidth:\s*60/.test(main) && !/borderWidth:\s*28/.test(main), '底座边框宽度默认 60');
+ok(/snap\.base\.borderWidth\s*:\s*60/.test(main), '快照载入缺省回落 60');
 
 console.log(`\n${pass}/${pass + fail} 通过`);
 process.exit(fail ? 1 : 0);
