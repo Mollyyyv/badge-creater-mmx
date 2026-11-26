@@ -45,9 +45,8 @@
 node test-clip.cjs           # 底座内接形场（图案里侧裁切基准）
 node test-text-layout-v4.cjs # 五种布局（直排/上弧/下弧/整圈/斜排）
 node test-text-gesture.cjs   # 旋转增量 / PPT 缩放 / 布局控制点映射
-node test-text-layout.cjs    # 旧路径采样 + 布字引擎（迁移回归）
 node test-text-serialize.cjs # 图层模型 / JSON 往返 / 锚点
-node test-text-bake.cjs      # 烘焙管线 + 两级缓存（Canvas2D 桩）
+node test-text-bake-v3.cjs   # 框级烘焙 / 图集合成（Canvas2D 桩）
 node test-text-cache.cjs     # 两级缓存 + 叠放顺序 + JSON 1:1（端到端）
 node test-text-sdf.cjs       # 文本材质距离场（EDT 公开接口）
 node test-fonts.cjs          # 字体注册表（分组 / 回退 / 唯一 id）
