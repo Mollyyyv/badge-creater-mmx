@@ -261,6 +261,9 @@ interface VectorizeImageError {
 | R2 | 彩色照片二值化效果差 | 中 | 中 | 4 | 用户反馈「看不清」 | 预设 clean + 阈值可调；help 注明灰度定位 | 提供「反相」兜底 | 前端 |
 | R3 | 大图矢量化卡顿 | 中 | 中 | 4 | P95 超标 | 前端限制 2048×2048 内；vtracer 已有 simplify | 提示「图片过大，建议压缩」 | 前端 |
 | R4 | SVG 旧路径回归 | 低 | 高 | 3 | SVG 导入报错 | 分流隔离，SVG 走原函数 | 回滚 ui.js 单文件 | QA |
+| R5 | 后端进程未重启（旧进程无新路由） | 高 | 中 | 8 | 前端 toast「矢量化请求失败」；网络面板 `POST /api/ai/vectorize-image` 返回 405 纯文本 | 前端识别非 JSON 响应，提示「接口不可用，请重启后端」；文档标注「改后端须重启」 | 重启 `node server/server.js` | 前端/运维 |
+
+> **R5 已实际发生过（2026-11-26）**：用户导入「书页翻动」2048² JPEG 时提示「矢量化请求失败」。已复现定位——该图 216KB / base64 288KB，后端端点与矢量化本身**完全正常**（HTTP 200、7 条路径、630ms）；失败原因是**用户的 server 进程仍是改动前的旧代码**，`POST /api/ai/vectorize-image` 不存在，请求落到静态服务返回 **HTTP 405 纯文本 `Method Not Allowed`**，前端 `resp.json()` 解析失败 → `catch` → toast「矢量化请求失败」。已加固：前端改为先读 `resp.text()` 再判断 JSON，404/405 时明确提示「接口不可用：请重启后端 node server/server.js 后重试」。同轮顺带修复 vtracer 输出缺 `viewBox` 的问题（`server/ai/vectorize.js` 新增 `ensureViewBox`）。
 
 ---
 

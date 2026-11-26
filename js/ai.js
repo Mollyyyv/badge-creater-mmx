@@ -406,12 +406,14 @@
   }
 
   /* ---------- 矢量化弹窗 ---------- */
-  function openVectorize(result) {
+  /* 通用弹窗壳：文生图与对位图直传共用。cfg.request(endpoint, body) 返回 fetch Promise；
+   * cfg.onConfirm(svg, { threshold, auto, invert, preset }) 在确认时回调。 */
+  function openVectorizeCore(cfg) {
     const overlay = el('div', 'ai-vmask');
     overlay.classList.add('show');
     const modal = el('div', 'ai-vmodal');
     const title = el('div', 'modal-title'); title.textContent = '矢量化转 SVG';
-    const note = el('div', 'ai-vnote'); note.textContent = '默认自动阈值；可切手动、反相或换预设。确认后载入「源文件」并触发渲染。';
+    const note = el('div', 'ai-vnote'); note.textContent = cfg.note || '默认自动阈值；可切手动、反相或换预设。确认后载入「源文件」并触发渲染。';
 
     const ctl1 = el('div', 'slider-ctrl');
     const autoBtn = el('button', 'btn'); autoBtn.type = 'button'; autoBtn.textContent = '自动';
@@ -480,17 +482,24 @@
       if (abortCtrl) { try { abortCtrl.abort(); } catch (e) { /* 忽略 */ } }
       abortCtrl = new AbortController();
       setLoading(true);
-      const body = { imageId: result.id, autoThreshold: auto, invert, preset };
-      if (!auto) body.threshold = Number(slider.value);
       try {
-        const resp = await fetch(API + '/vectorize', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-          signal: abortCtrl.signal,
-        });
-        const d = await resp.json().catch(() => ({}));
+        const resp = await cfg.request({ auto, invert, preset, sliderValue: Number(slider.value), signal: abortCtrl.signal });
         if (my !== seq) return;
+        /* 非 JSON 响应（404/405/非 API 路径）：多为后端未重启或版本过旧，给出可操作的提示 */
+        const text = await resp.text();
+        let d = null;
+        try { d = JSON.parse(text); } catch (e) { /* 非 JSON，走下方分支 */ }
+        if (!d || typeof d !== 'object') {
+          currentSvg = '';
+          pimg.removeAttribute('src');
+          const hint = resp.status === 404 || resp.status === 405
+            ? `接口不可用（HTTP ${resp.status}）：请重启后端 node server/server.js 后重试`
+            : `后端返回非 JSON（HTTP ${resp.status}）`;
+          stats.textContent = '失败：' + hint;
+          NS.ui.toast(hint, 'err');
+          setLoading(false);
+          return;
+        }
         if (d.code !== 0) {
           currentSvg = '';
           pimg.removeAttribute('src');
@@ -507,8 +516,9 @@
         setLoading(false);
       } catch (e) {
         if (my !== seq || (e && e.name === 'AbortError')) return;
-        stats.textContent = '失败：请求异常';
-        NS.ui.toast('矢量化请求失败', 'err');
+        const offline = e && e.name === 'TypeError';
+        stats.textContent = '失败：' + (offline ? '后端未启动' : '请求异常');
+        NS.ui.toast(offline ? '连不上后端：请运行 node server/server.js' : '矢量化请求失败', 'err');
         setLoading(false);
       }
     }
@@ -535,17 +545,7 @@
     confirm.addEventListener('click', () => {
       if (loading || !currentSvg) { NS.ui.toast('请等待当前预览完成', 'warn'); return; }
       closeVectorize();
-      const aiMeta = {
-        prompt: result.prompt || '',
-        provider: result.provider || '',
-        model: result.model || '',
-        size: result.size || '',
-        detail: result.detail || 'standard',
-        vectorize: { threshold: lastThreshold, auto: auto, invert: invert, preset: preset },
-        generatedAt: result.created_at || new Date().toISOString(),
-      };
-      handlers.onFile(currentSvg, 'AI生成线稿.svg', 'ai-generate', aiMeta);
-      NS.ui.toast('已载入 AI 线稿 SVG，开始渲染', 'ok');
+      cfg.onConfirm(currentSvg, { threshold: lastThreshold, auto: auto, invert: invert, preset: preset });
     });
     overlay.addEventListener('click', e => { if (e.target === overlay) closeVectorize(); });
     const onKey = e => { if (e.key === 'Escape') closeVectorize(); };
@@ -562,6 +562,67 @@
     setControls();
     setLoading(true);
     request();
+  }
+
+  function openVectorize(result) {
+    openVectorizeCore({
+      note: '默认自动阈值；可切手动、反相或换预设。确认后载入「源文件」并触发渲染。',
+      request({ auto, invert, preset, sliderValue, signal }) {
+        const body = { imageId: result.id, autoThreshold: auto, invert, preset };
+        if (!auto) body.threshold = sliderValue;
+        return fetch(API + '/vectorize', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          signal,
+        });
+      },
+      onConfirm(svg, v) {
+        const aiMeta = {
+          prompt: result.prompt || '',
+          provider: result.provider || '',
+          model: result.model || '',
+          size: result.size || '',
+          detail: result.detail || 'standard',
+          vectorize: { threshold: v.threshold, auto: v.auto, invert: v.invert, preset: v.preset },
+          generatedAt: result.created_at || new Date().toISOString(),
+        };
+        handlers.onFile(svg, 'AI生成线稿.svg', 'ai-generate', aiMeta);
+        NS.ui.toast('已载入 AI 线稿 SVG，开始渲染', 'ok');
+      },
+    });
+  }
+
+  /* ---------- 位图直传矢量化（源文件卡 PNG/JPG 导入） ---------- */
+  function bytesToBase64(bytes) {
+    let bin = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  }
+
+  function importRasterImage(bytes, mime, name) {
+    if (!bytes || !bytes.length) { NS.ui.toast('图片为空', 'warn'); return; }
+    const svgName = String(name || '图片.svg').replace(/\.(png|jpe?g)$/i, '') + '.svg';
+    openVectorizeCore({
+      note: '本地图片将灰度化并矢量化成黑白线稿（彩色图会转黑白）。可切手动、反相或换预设。确认后载入「源文件」并触发渲染。',
+      request({ auto, invert, preset, sliderValue, signal }) {
+        const body = { mime, data: bytesToBase64(bytes), autoThreshold: auto, invert, preset };
+        if (!auto) body.threshold = sliderValue;
+        return fetch(API + '/vectorize-image', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          signal,
+        });
+      },
+      onConfirm(svg) {
+        handlers.onFile(svg, svgName, 'raster-import', null);
+        NS.ui.toast('已矢量化位图并载入画布，开始渲染', 'ok');
+      },
+    });
   }
 
 
@@ -620,5 +681,5 @@
     restoreResults();
   }
 
-  NS.ai = { init };
+  NS.ai = { init, importRasterImage };
 })();

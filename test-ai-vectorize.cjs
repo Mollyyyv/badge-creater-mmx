@@ -53,6 +53,7 @@ const r1 = V.run(bimodal, { autoThreshold: true });
 eq(r1.auto, true, '自动阈值 auto=true');
 ok(r1.threshold_used >= 32 && r1.threshold_used <= 224, 'threshold_used 在 clamp 区间');
 ok(String(r1.svg).includes('<svg'), 'SVG 含 <svg 根节点');
+ok(/viewBox="0 0 64 64"/.test(r1.svg), 'SVG 自动补 viewBox（vtracer 原生不带）');
 ok(r1.paths > 0, 'paths > 0');
 ok(typeof r1.ms === 'number' && r1.ms >= 0, 'ms 为数字');
 eq(r1.preset, 'line', '默认预设 line');
@@ -87,6 +88,39 @@ const throws = (fn, msg) => {
 };
 throws(() => V.run(Buffer.from([0x47, 0x49, 0x46, 0x38, 1, 2]), { autoThreshold: true }), 'GIF 抛 10004');
 throws(() => V.run(bimodal.slice(0, 20), { autoThreshold: true }), '截断 PNG 抛 10004');
+
+/* 9. JPEG 直传（P 源文件卡 PNG/JPG 导入） */
+let J;
+try {
+  J = require('./server/node_modules/jpeg-js');
+} catch (e) {
+  console.error('FAIL: jpeg-js 不可用，跳过 JPEG 用例 — ' + e.code);
+  J = null;
+}
+if (J) {
+  const enc = J.encode({ data: (() => {
+    const png = new PNG({ width: 64, height: 64 });
+    for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
+      const i = (y * 64 + x) * 4;
+      const isLine = x >= 30 && x < 33;
+      png.data[i] = isLine ? 20 : 235;
+      png.data[i + 1] = isLine ? 20 : 235;
+      png.data[i + 2] = isLine ? 20 : 235;
+      png.data[i + 3] = 255;
+    }
+    return png.data;
+  })(), width: 64, height: 64 }, 90);
+  const jbuf = Buffer.from(enc.data);
+  ok(jbuf[0] === 0xff && jbuf[1] === 0xd8, 'JPEG 魔数 FF D8');
+  const rj = V.run(jbuf, { mime: 'image/jpeg', autoThreshold: true });
+  ok(String(rj.svg).includes('<svg'), 'JPEG run 输出含 <svg');
+  ok(rj.paths > 0, 'JPEG paths > 0');
+  /* 经 sniff 魔数识别，无需依赖 mime 字段 */
+  const rj2 = V.run(jbuf, { autoThreshold: true });
+  ok(String(rj2.svg).includes('<svg'), 'JPEG 无 mime 也能 sniff 识别');
+} else {
+  console.log('  · 跳过 JPEG 用例（jpeg-js 不可用）');
+}
 
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

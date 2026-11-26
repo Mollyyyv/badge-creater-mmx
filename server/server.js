@@ -101,6 +101,22 @@ function readJsonBody(req) {
   });
 }
 
+/* 按字节读体（支持超过 2MB 的 base64 大图上传；超限即 destroy 并 reject） */
+function readRawBody(req, maxBytes) {
+  const limit = Number(maxBytes) || 28 * 1024 * 1024;
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', c => {
+      size += c.length;
+      if (size > limit) { reject(new Error('请求体过大')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
 /* ---------- 额度统计（每日计数 + 文件兜底持久化） ---------- */
 const QUOTA_FILE = process.env.AI_QUOTA_FILE
   ? path.resolve(ROOT, process.env.AI_QUOTA_FILE)
@@ -223,6 +239,47 @@ async function vectorizeImage(req, res) {
   }
 }
 
+/* 图片直传矢量化（本地位图 PNG/JPG → SVG，复用 runVectorize 纯函数；不加 AI 额度、不落盘） */
+async function vectorizeImageRaw(req, res) {
+  let raw;
+  try {
+    raw = await readRawBody(req, 28 * 1024 * 1024);
+  } catch (e) {
+    return json(res, 413, { code: 10004, msg: '请求体过大' });
+  }
+  let payload;
+  try {
+    payload = raw.length ? JSON.parse(raw.toString('utf8')) : {};
+  } catch (e) {
+    return json(res, 400, { code: 10004, msg: 'JSON 解析失败' });
+  }
+  const data = String(payload.data || '');
+  if (!data) return json(res, 400, { code: 10004, msg: '图片数据为空' });
+  let buffer;
+  try {
+    buffer = Buffer.from(data, 'base64');
+  } catch (e) {
+    return json(res, 400, { code: 10004, msg: '图片数据非 base64' });
+  }
+  if (!buffer.length) return json(res, 400, { code: 10004, msg: '图片数据非 base64' });
+  if (buffer.length > aiStore.maxBytes) {
+    return json(res, 422, { code: 10004, msg: '图片超过 20MB' });
+  }
+  try {
+    const result = runVectorize(buffer, {
+      mime: payload.mime,
+      threshold: payload.threshold,
+      autoThreshold: payload.autoThreshold,
+      invert: payload.invert,
+      preset: payload.preset,
+    });
+    json(res, 200, { code: 0, msg: 'success', data: result });
+  } catch (err) {
+    const code = (err && err.code) || 10004;
+    json(res, code === 10004 ? 422 : 500, { code, msg: (err && err.msg) || (err && err.message) || '矢量化失败' });
+  }
+}
+
 /* ---------- 静态文件服务 ---------- */
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -298,6 +355,9 @@ const server = http.createServer(async (req, res) => {
   }
   if (p === '/api/ai/vectorize' && req.method === 'POST') {
     try { return await vectorizeImage(req, res); } catch (e) { return json(res, 400, { code: 10004, msg: e.message }); }
+  }
+  if (p === '/api/ai/vectorize-image' && req.method === 'POST') {
+    try { return await vectorizeImageRaw(req, res); } catch (e) { return json(res, 400, { code: 10004, msg: e.message }); }
   }
   if (p === '/api/ai/results' && req.method === 'GET') {
     const limit = Number(u.searchParams.get('limit')) || 20;

@@ -144,6 +144,10 @@ function run(buffer, opts) {
   }
   if (typeof svg !== 'string' || !svg.includes('<svg')) throw fail('矢量化输出非法');
 
+  /* vtracer 只输出 width/height、不带 viewBox。补一个 viewBox 让 SVG 自描述，
+   * 前端 svg-parser 无需依赖 width/height 回退（回退仍在，作为双保险） */
+  svg = ensureViewBox(svg, decoded.width, decoded.height);
+
   return {
     svg,
     threshold_used: thresholdUsed,
@@ -153,6 +157,16 @@ function run(buffer, opts) {
     paths: (svg.match(/<path/g) || []).length,
     ms: Date.now() - t0,
   };
+}
+
+/** 若根 <svg> 缺 viewBox，则按像素尺寸补上（不改已有的 viewBox）。 */
+function ensureViewBox(svg, w, h) {
+  const tag = /<svg\b[^>]*>/.exec(svg);
+  if (!tag) return svg;
+  const open = tag[0];
+  if (/\sviewBox\s*=/.test(open)) return svg;
+  const patched = open.replace(/\s*\/?>$/, m => ` viewBox="0 0 ${w} ${h}"${m}`);
+  return svg.slice(0, tag.index) + patched + svg.slice(tag.index + open.length);
 }
 
 /** 是否存在可分的双峰（用于区分「Otsu 恰好 128」与「单峰回退」）。 */

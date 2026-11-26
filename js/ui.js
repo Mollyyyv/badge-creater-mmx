@@ -1101,7 +1101,40 @@
 
   /* ---------- 文件 ---------- */
 
+  const RASTER_MIME = { 'image/png': 1, 'image/jpeg': 1, 'image/jpg': 1 };
+  function isRaster(f) {
+    if (RASTER_MIME[f.type]) return true;
+    return /\.(png|jpe?g)$/i.test(f.name || '');
+  }
+  /* 前端魔数预筛（与服务端 sniff 对齐，仅降低错误请求量） */
+  function sniffLocal(bytes) {
+    if (!bytes || bytes.length < 3) return false;
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return true; // PNG
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return true; // JPEG
+    return false;
+  }
+  function mimeFromName(name) {
+    return /\.jpe?g$/i.test(name || '') ? 'image/jpeg' : 'image/png';
+  }
+
+  function readImageFile(f) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const bytes = new Uint8Array(reader.result);
+      if (bytes.length > 18 * 1024 * 1024) { toast('图片超过 18MB，请压缩后再导入', 'warn'); return; }
+      if (!sniffLocal(bytes)) { toast('不支持的格式（仅 PNG/JPG）', 'warn'); return; }
+      if (NS.ai && NS.ai.importRasterImage) {
+        NS.ai.importRasterImage(bytes, f.type || mimeFromName(f.name), f.name);
+      } else {
+        toast('矢量化模块未就绪', 'err');
+      }
+    };
+    reader.onerror = () => toast('读取文件失败', 'err');
+    reader.readAsArrayBuffer(f);
+  }
+
   function readFile(f) {
+    if (isRaster(f)) { readImageFile(f); return; }
     const reader = new FileReader();
     reader.onload = () => handlers.onFile(String(reader.result), f.name);
     reader.onerror = () => toast('读取文件失败', 'err');
@@ -1194,7 +1227,7 @@
   }
 
   function sourceName(s) {
-    return s === 'ai-generate' ? 'AI 文生图' : '本地/内置';
+    return s === 'ai-generate' ? 'AI 文生图' : (s === 'raster-import' ? '本地位图导入' : '本地/内置');
   }
 
   /* 旧快照（shapeOffset/shapeScale、base.radiusScale/offset）→ 新图层变换字段 */
