@@ -199,6 +199,13 @@ uniform float uTextTexSize;      /* 文本合成图实际边长（1024/2048/4096
 uniform float uTextColorOn;
 uniform float uTextDistUv;       /* R 通道距离的 UV 归一化上限（默认 0.05） */
 uniform float uTextHeightScale;  /* heightOffset(0..1) → px@2048 */
+uniform float uTextNormalKernel; /* 法线中心差分步长（px@文本图，默认 1.5） */
+/* 平涂无材质（slot 7）软阴影：方向由 uLightDir 派生，长度/软边/透明度/颜色由下面这些控制 */
+uniform float uTextShadowOn;
+uniform float uTextShadowLen;    /* px@2048 */
+uniform float uTextShadowSoft;   /* px@2048 */
+uniform float uTextShadowAlpha;  /* 0..0.6 */
+uniform vec3 uTextShadowColor;
 uniform float uTextOn;   // 1 = 合成图就绪（无文本层时 0，Pass 直接输出透明）
 /* 单框 GPU 预览（uPass = 3）：badgeUv → 框局部 UV 的逆仿射 */
 uniform mat3 uBoxInv;
@@ -656,8 +663,25 @@ void main() {
     float hD = boxHeightAt(luv - vec2(0.0, e));
     float hU = boxHeightAt(luv + vec2(0.0, e));
     vec3 N = normalize(vec3(-(hR - hL), -(hU - hD), uEps * 2.0 / uDepthScale));
-    Mat mt = matRegion(uBoxMat);
     vec4 C = texture2D(uAlbedoTex, luv);
+    float slot = clamp(uBoxMat, 0.0, 7.0);
+    if (slot >= 6.5) {
+      /* 平涂无材质 + 方向随主光的软阴影 */
+      vec3 flatBase = (uTextColorOn > 0.5 && C.a > 0.5) ? C.rgb : vec3(0.6);
+      vec3 col = flatBase * (0.78 + 0.22 * smoothstep(0.0, 0.025, TP.r));
+      float shadow = 0.0;
+      if (uTextShadowOn > 0.5) {
+        vec2 sdir = normalize(uLightDir.xy + vec2(1e-6));
+        vec2 off = -sdir * (uTextShadowLen / max(uBoxPx, 1.0)) * (1.0 - uLightDir.z);
+        float shA = texture2D(uTextTex, luv - off).a;
+        shadow = smoothstep(0.0, uTextShadowSoft / max(uBoxPx, 1.0), shA) * uTextShadowAlpha;
+        col = mix(col, uTextShadowColor, shadow * (1.0 - a));
+      }
+      float outA = max(a, shadow);
+      gl_FragColor = vec4(col * outA, outA);
+      return;
+    }
+    Mat mt = matRegion(slot);
     vec3 baseCol = (uTextColorOn > 0.5 && C.a > 0.5) ? C.rgb : mt.baseColor;
     if (uTextColorOn > 0.5 && C.a > 0.5) mt.baseColor = C.rgb;
     vec3 col = (uUnlit > 0.5) ? baseCol : shade(N, mt);
@@ -693,18 +717,34 @@ void main() {
     }
     /* 字面内部法线：由距离场高度差求（4 邻域 + 主采样），与图案 heightAt 同式。
      * 旧实现只用法线梯度，字面内部是平法线，金属材质只剩环境色 */
-    float e = max(uEps, 1.5) / max(uTextTexSize, 1.0);
+    float e = uTextNormalKernel / max(uTextTexSize, 1.0);
     float hL = textHeightAt(badgeUv - vec2(e, 0.0));
     float hR = textHeightAt(badgeUv + vec2(e, 0.0));
     float hD = textHeightAt(badgeUv - vec2(0.0, e));
     float hU = textHeightAt(badgeUv + vec2(0.0, e));
     vec3 N = normalize(vec3(-(hR - hL), -(hU - hD), uEps * 2.0 / uDepthScale));
-    float slot = clamp(floor(T.g * 255.0 + 0.5), 0.0, 6.0);
+    float slot = clamp(floor(T.g * 255.0 + 0.5), 0.0, 7.0);
     vec4 C = texture2D(uAlbedoTex, badgeUv);
+    if (slot >= 6.5) {
+      /* 平涂无材质 + 方向随主光的软阴影 */
+      vec3 flatBase = (uTextColorOn > 0.5 && C.a > 0.5) ? C.rgb : vec3(0.6);
+      vec3 col = flatBase * (0.78 + 0.22 * smoothstep(0.0, 0.025, T.r));
+      float shadow = 0.0;
+      if (uTextShadowOn > 0.5) {
+        vec2 sdir = normalize(uLightDir.xy + vec2(1e-6));
+        vec2 off = -sdir * (uTextShadowLen / max(uTextTexSize, 1.0)) * (1.0 - uLightDir.z);
+        float shA = texture2D(uTextTex, badgeUv - off).a;
+        shadow = smoothstep(0.0, uTextShadowSoft / max(uTextTexSize, 1.0), shA) * uTextShadowAlpha;
+        col = mix(col, uTextShadowColor, shadow * (1.0 - a));
+      }
+      float outA = max(a, shadow);
+      gl_FragColor = vec4(col * outA, outA);
+      return;
+    }
     Mat mt = matRegion(slot);
     vec3 baseCol = (uTextColorOn > 0.5 && C.a > 0.5) ? C.rgb : mt.baseColor;
     if (uTextColorOn > 0.5 && C.a > 0.5) mt.baseColor = C.rgb;
-    vec3 col = baseCol * (0.78 + 0.22 * smoothstep(0.0, 0.025, T.r));  /* 平涂 + 边缘压暗，避免 R 场法线网格 */
+    vec3 col = (uUnlit > 0.5) ? baseCol : shade(N, mt);
     gl_FragColor = vec4(col * a, a);
     return;
   }

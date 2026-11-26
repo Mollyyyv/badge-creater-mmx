@@ -87,7 +87,16 @@ const uniformDecls = new Set(Array.from(src.matchAll(/^\s*uniform\s+\w+\s+([A-Za
 ok(uniformDecls.has('uTextTex') && uniformDecls.has('uTextOn'), '文本层 uniform 已声明（单张合成图 + 开关）');
 ok(/uPass > 1\.5[\s\S]{0,400}badgeUv\.x < 0\.0/.test(body), '文本 Pass 在画布/相机视口外丢弃（防 clamp 拉丝）');
 ok(/uniform\s+float\s+uTextTexSize/.test(src), '文本分辨率 uniform uTextTexSize 已声明');
-ok(/uTextTexSize/.test(body) && /vec3 col = baseCol/.test(body), '文本步长/平涂基色避免距离场网格');
+ok(/uniform\s+float\s+uTextNormalKernel/.test(src) && /uTextNormalKernel\s*\/\s*max\(uTextTexSize/.test(body), '文本法线核可配（uTextNormalKernel）');
+ok(/uTextTexSize/.test(body) && /slot\s*>=\s*6\.5/.test(body), '文本步长 + 平涂分支存在');
+ok(/uniform\s+float\s+uTextShadowOn/.test(src), 'uTextShadowOn 已声明');
+ok(/uniform\s+float\s+uTextShadowLen/.test(src), 'uTextShadowLen 已声明');
+ok(/uniform\s+float\s+uTextShadowSoft/.test(src), 'uTextShadowSoft 已声明');
+ok(/uniform\s+float\s+uTextShadowAlpha/.test(src), 'uTextShadowAlpha 已声明');
+ok(/uniform\s+vec3\s+uTextShadowColor/.test(src), 'uTextShadowColor 已声明');
+ok(/slot\s*>=\s*6\.5/.test(body), '文本 Pass 存在平涂无材质分支');
+ok(/shade\(N,\s*mt\)/.test(body) && /matRegion\(slot\)/.test(body), '文本 Pass 恢复材质着色（六材质/inherit）');
+ok(/normalize\(uLightDir\.xy/.test(body), '阴影方向由主光派生');
 ok(uniformDecls.has('uClipMode') && uniformDecls.has('uBaseInnerRange') && uniformDecls.has('uBaseInnerTex'), '裁切基准 uniform 已声明');
 
 /* ---------- 4. 与 shader.js createUniforms 三方一致 ---------- */

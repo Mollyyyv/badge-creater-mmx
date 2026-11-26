@@ -110,6 +110,9 @@ void main(void) {
       uTextOn: 0,
       /* 文本材质：R 通道距离的 UV 归一化上限 + heightOffset → px@2048 + 颜色图开关 */
       uTextDistUv: 0.05, uTextHeightScale: 24, uTextColorOn: 0, uTextTexSize: 1024,
+      uTextNormalKernel: 1.5,
+      uTextShadowOn: 1, uTextShadowLen: 24, uTextShadowSoft: 12, uTextShadowAlpha: 0.35,
+      uTextShadowColor: [0, 0, 0],
       /* 单框 GPU 预览（uPass = 3）：badge UV → 框局部 UV 的逆仿射 + 框材质/高度/位图边长 */
       uBoxInv: [1, 0, 0, 0, 1, 0, 0, 0, 1],
       uBoxMat: 0, uBoxHeight: 0.2, uBoxPx: 256,

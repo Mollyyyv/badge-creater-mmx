@@ -163,6 +163,11 @@ ok(atlas.pixels[idx + 1] === 1, `中心 G = 材质槽 1（实际 ${atlas.pixels[
 ok(Math.abs(atlas.pixels[idx + 2] - 128) <= 1, '中心 B = 高度 0.5 → 128');
 ok(atlas.pixels[idx + 3] === 255, '中心 A = 255（有无文本）');
 
+/* 无材质 slot=7：烘焙进 G 通道，不再被钳到 6 */
+const b7 = { ...b1, material: 7 };
+const at7 = T.compositeAtlas([layer({ boxes: [b7] })], { b1: fake(64, 64, 255) }, 256);
+ok(at7.pixels[idx + 1] === 7, `中心 G = 材质槽 7（实际 ${at7.pixels[idx + 1]}）`);
+
 /* 两个框重叠：上层材质槽覆盖下层 */
 const b2 = { ...b1, id: 'b2', z: 1, material: 2, heightOffset: 0.2 };
 const l2 = layer({ boxes: [b1, b2] });

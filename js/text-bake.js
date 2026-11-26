@@ -565,7 +565,7 @@
       x1 = Math.min(res - 1, x1); y1 = Math.min(res - 1, y1);
       if (x1 < x0 || y1 < y0) continue;
 
-      const slot = Math.round(Math.max(0, Math.min(6, b.material || 0)));
+      const slot = Math.round(Math.max(0, Math.min(7, b.material || 0)));
       const hb = Math.round(Math.max(0, Math.min(1, b.heightOffset == null ? 0.2 : b.heightOffset)) * 255);
       let sa0 = (l.opacity == null ? 1 : Math.max(0, Math.min(1, l.opacity)));
       if (opts.ghost && opts.editScope === 'layer' && opts.activeLayerId &&

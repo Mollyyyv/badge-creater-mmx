@@ -858,6 +858,10 @@
       o.textContent = NS.materials.PRESETS[k].name;
       matSel.appendChild(o);
     });
+    const flatOpt = el('option');
+    flatOpt.value = '7';
+    flatOpt.textContent = '无材质（平涂）';
+    matSel.appendChild(flatOpt);
 
     /* 参数滑块 */
     const pWrap = $('text-param-sliders');

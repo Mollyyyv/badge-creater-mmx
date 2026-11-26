@@ -53,7 +53,7 @@ ok(Math.abs(bad.rect.w - 8 / 2048) < 1e-9 && Math.abs(bad.rect.h - 3) < 1e-9,
 ok(Math.abs(bad.rotation - 180) < 1e-9, 'rotation 归一化到 (-180,180]');
 ok(bad.scale === 10 && bad.fontSize === 400, 'scale/fontSize clamp');
 ok(bad.letterSpacing === -20 && Math.abs(bad.lineHeight - 2.4) < 1e-9, '字距/行高 clamp');
-ok(bad.material === 6 && bad.heightOffset === 1, '材质/高度 clamp');
+ok(bad.material === 7 && bad.heightOffset === 1, '材质槽钳 0..7 / 高度 clamp');
 ok(Array.from(bad.content).length === 200, '内容截断到 200 码点');
 ok(bad.layout.kind === 'straight', '非法 kind 回退 straight');
 ok(bad.layout.curvature === 100 && bad.layout.flowAngle === 60 && bad.layout.glyphSkew === 45,

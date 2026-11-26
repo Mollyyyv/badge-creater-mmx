@@ -447,7 +447,7 @@
     if (typeof l.weight !== 'string' || !l.weight) l.weight = 'normal';
     if (typeof l.name !== 'string') l.name = '文本图层';
     if (!['straight', 'archUp', 'archDown', 'ring', 'diagonal'].includes(l.layoutMode)) l.layoutMode = 'straight';
-    l.material = Math.round(clamp(l.material, 0, 6, 0));
+    l.material = Math.round(clamp(l.material, 0, 7, 0));
 
     /* v3 框：最多 12 个，逐个夹紧；id 去重 */
     if (!Array.isArray(l.boxes)) l.boxes = [];
@@ -549,7 +549,7 @@
       b.fill = { type: 'solid', color: hex(f.color, '#ffcc66') };
     }
 
-    b.material = Math.round(clamp(b.material, 0, 6, 0));
+    b.material = Math.round(clamp(b.material, 0, 7, 0));
     b.heightOffset = clamp(b.heightOffset, 0, 1, 0.2);
     b.fit = b.fit === 'fixed' ? 'fixed' : (b.fit === 'text' ? 'text' : (b.content ? 'fixed' : 'text'));
     b.legacy = b.legacy && typeof b.legacy === 'object' ? b.legacy : {};
