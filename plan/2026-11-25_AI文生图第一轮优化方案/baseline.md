@@ -151,6 +151,28 @@ node .tmp/ai-probe/measure-vectorize.cjs
 
 通过标准：1–5 至少 4 条「主体齐全」，A1–A3 全部满足。
 
+## 7.1 第一轮验收结果（2026-11-26）
+
+执行方式：`node scripts/ai-acceptance.mjs`（4 条）+ 2026-11-25 的盾牌 1 条。
+环境：`doubao-seedream-5-0-pro-260628`，1024×1024，`detail=standard`。
+
+| # | 提示词 | 耗时 | 字节 | 校验 | 人工判定 | 图 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 盾牌纹样，中央五角星，两侧麦穗环绕 | 44.9s | 233625 | true / 0 | 主体齐全，无外框文字 | [04-round1-real.jpg](baseline/04-round1-real.jpg) |
+| 2 | 简约校徽，书本与火炬 | 38.1s | 146876 | true / 0 | 主体齐全，无外框文字 | [1-school-badge.jpg](baseline/acceptance/1-school-badge.jpg) |
+| 3 | 麦穗环绕五角星 | 31.4s | 226875 | true / 0 | 主体齐全，无外框文字 | [2-wheat-star.jpg](baseline/acceptance/2-wheat-star.jpg) |
+| 4 | 齿轮与扳手交叉，工业风 | 34.4s | 136824 | true / 0 | 主体齐全，无外框文字 | [3-gear-wrench.jpg](baseline/acceptance/3-gear-wrench.jpg) |
+| 5 | 书本、火炬、橄榄枝环绕 | 37.8s | 232576 | true / 0 | 主体齐全，无外框文字 | [4-books-torch.jpg](baseline/acceptance/4-books-torch.jpg) |
+
+结论：
+
+- **S1 通过（5/5）**：主体齐全、无外框、无文字，均满足。
+- 性能：4 次新样本 P50 34.4s、P95 38.1s，低于 P95 90s 预算。
+- 合规：5 张真实 JPEG 全部 `is_valid=true`、`color_ratio=0`，说明 P1-2 的 JPEG 解码生效（不再走「未解码即通过」）。
+- 报告与原始数据：[report.json](baseline/acceptance/report.json)。
+
+**A1–A3 对抗基准未执行**：执行完 5 条后今日额度 8/10、剩余 2，不足 3 条；待额度重置后补跑并回填本节。
+
 ## 8. 未覆盖项（第二轮再补）
 
 | 项 | 现状 | 影响 |

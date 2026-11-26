@@ -1,0 +1,67 @@
+{
+  "base": "http://127.0.0.1:8080",
+  "started_at": "2026-11-26T10:58:03.190Z",
+  "items": [
+    {
+      "idx": 1,
+      "slug": "school-badge",
+      "prompt": "简约校徽，书本与火炬",
+      "file": "plan\\2026-11-25_AI文生图第一轮优化方案\\baseline\\acceptance\\1-school-badge.jpg",
+      "provider": "doubao",
+      "model": "doubao-seedream-5-0-pro-260628",
+      "elapsed_ms": 38078,
+      "server_elapsed_ms": 38023,
+      "bytes": 146876,
+      "mime": "image/jpeg",
+      "is_valid": true,
+      "color_ratio": 0,
+      "note": ""
+    },
+    {
+      "idx": 2,
+      "slug": "wheat-star",
+      "prompt": "麦穗环绕五角星",
+      "file": "plan\\2026-11-25_AI文生图第一轮优化方案\\baseline\\acceptance\\2-wheat-star.jpg",
+      "provider": "doubao",
+      "model": "doubao-seedream-5-0-pro-260628",
+      "elapsed_ms": 31444,
+      "server_elapsed_ms": 31416,
+      "bytes": 226875,
+      "mime": "image/jpeg",
+      "is_valid": true,
+      "color_ratio": 0,
+      "note": ""
+    },
+    {
+      "idx": 3,
+      "slug": "gear-wrench",
+      "prompt": "齿轮与扳手交叉，工业风",
+      "file": "plan\\2026-11-25_AI文生图第一轮优化方案\\baseline\\acceptance\\3-gear-wrench.jpg",
+      "provider": "doubao",
+      "model": "doubao-seedream-5-0-pro-260628",
+      "elapsed_ms": 34420,
+      "server_elapsed_ms": 34396,
+      "bytes": 136824,
+      "mime": "image/jpeg",
+      "is_valid": true,
+      "color_ratio": 0,
+      "note": ""
+    },
+    {
+      "idx": 4,
+      "slug": "books-torch",
+      "prompt": "书本、火炬、橄榄枝环绕",
+      "file": "plan\\2026-11-25_AI文生图第一轮优化方案\\baseline\\acceptance\\4-books-torch.jpg",
+      "provider": "doubao",
+      "model": "doubao-seedream-5-0-pro-260628",
+      "elapsed_ms": 37809,
+      "server_elapsed_ms": 37801,
+      "bytes": 232576,
+      "mime": "image/jpeg",
+      "is_valid": true,
+      "color_ratio": 0,
+      "note": ""
+    }
+  ],
+  "finished_at": "2026-11-26T11:00:24.944Z"
+}
