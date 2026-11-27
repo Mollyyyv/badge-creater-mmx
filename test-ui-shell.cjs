@@ -143,7 +143,11 @@ ok(/maxLenRatio/.test(main) && /maxLenRatio/.test(ui), '状态字段 maxLenRatio
 ok(/id="text-shadow-readout"/.test(html) && /id="light-readout"/.test(html), '阴影/光照读数元素存在');
 ok(/azElFromPointer/.test(read('js/lighting.js')), 'lighting.js 提供 azElFromPointer 读数');
 
-/* 13. F5 光照动画接线（预览开关 / 时长 / 导出） */
+/* 13. F4 材质轻投影开关 */
+ok(/id="chk-text-shadow-light"/.test(html), '材质轻投影开关存在');
+ok(/textShadowLightOn/.test(ui) && /textShadowLightOn/.test(main), '轻投影开关接线（chk-text-shadow-light → textShadowLightOn）');
+
+/* 14. F5 光照动画接线（预览开关 / 时长 / 导出） */
 ok(/id="chk-light-anim"/.test(html) && /id="light-anim-seconds"/.test(html) && /id="btn-light-anim-export"/.test(html),
   '光照动画控件（预览/时长/导出）存在');
 ok(/onLightAnim/.test(ui) && /onExportLightAnim/.test(ui), 'ui.js 转发 onLightAnim/onExportLightAnim');

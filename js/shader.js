@@ -115,7 +115,7 @@ void main(void) {
       uTextMatOn: 1,
       uTextShadowOn: 1,
       uTextShadowLenMax: 48, uTextShadowLenScale: 1, uTextShadowBlur: 0.5, uTextShadowAlpha: 0.55,
-      uTextShadowColor: [0, 0, 0], uTextShadowOffset: [0, 0],
+      uTextShadowColor: [0, 0, 0], uTextShadowOffset: [0, 0], uTextShadowLightOn: 0,
       /* 单框 GPU 预览（uPass = 3）：badge UV → 框局部 UV 的逆仿射 + 框材质/高度/位图边长 */
       uBoxInv: [1, 0, 0, 0, 1, 0, 0, 0, 1],
       uBoxMat: 0, uBoxHeight: 0.2, uBoxPx: 256,

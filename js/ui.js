@@ -396,6 +396,8 @@
     set('text-shadow-len', ratio); set('text-shadow-len-num', ratio);
     set('text-shadow-blur', blur); set('text-shadow-blur-num', blur);
     set('text-shadow-alpha', alpha); set('text-shadow-alpha-num', alpha);
+    const lightChk = $('chk-text-shadow-light');
+    if (lightChk) lightChk.checked = ts.lightOn === true;
     set('text-shadow-off-x', Number.isFinite(ts.offsetX) ? ts.offsetX : 0);
     set('text-shadow-off-y', Number.isFinite(ts.offsetY) ? ts.offsetY : 0);
     const c = (p && p.color) || ts.color || [0, 0, 0];
@@ -941,6 +943,8 @@
     };
     bindOffset('text-shadow-off-x', 0);
     bindOffset('text-shadow-off-y', 1);
+    const shLight = $('chk-text-shadow-light');
+    if (shLight) shLight.addEventListener('change', e => onShadow('textShadowLightOn', e.target.checked));
     const shChk = $('chk-text-shadow');
     if (shChk) shChk.addEventListener('change', e => onShadow('textShadowOn', e.target.checked));
     const shColor = $('text-shadow-color');

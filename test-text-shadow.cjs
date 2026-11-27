@@ -40,6 +40,11 @@ ok(C.wrapThreshold === 0.25 && near(C.wrapHalfAngle, 0.26), 'CONST 环绕阈值/
 const p1 = S.params({ len: 48, soft: 16 });
 ok(near(p1.lenMaxPx, 48), '旧 len=48 → lenMaxPx 48');
 ok(near(p1.blur, 16 / 40), '旧 soft=16 → blur 0.4');
+/* F4：材质轻投影（lightOn） */
+ok(p1.lightOn === false, '默认不做材质轻投影（lightOn=false，保持 A4 判据干净）');
+ok(S.params({ lightOn: true }).lightOn === true, 'lightOn=true 透传');
+ok(near(p1.lightScaleRatio, 0.35) && near(p1.lightAlphaRatio, 0.5), '轻投影系数：长度 0.35、不透明度 0.5');
+ok(S.CONST.lightScaleRatio === 0.35 && S.CONST.lightAlphaRatio === 0.5, 'CONST 记录轻投影系数');
 const p2 = S.params({ maxLenRatio: 0.6 });
 ok(near(p2.lenMaxPx, 48), 'maxLenRatio 0.6 → 48px');
 const p3 = S.params({ len: 96, maxLenRatio: 0.1 });
@@ -115,6 +120,10 @@ ok((body.match(/textShadowTrace\(/g) || []).length >= 2, 'textShadowTrace 定义
 ok((body.match(/textShadowMask\(/g) || []).length >= 3, 'textShadowMask 定义 1 次 + 两 Pass 调用');
 ok(/uTextShadowLenMax/.test(frag) && /uTextShadowLenScale/.test(frag) && /uTextShadowBlur/.test(frag) && /uTextShadowOffset/.test(frag),
   '新阴影 uniform 已声明');
+/* F4：材质轻投影只在材质分支（slot < 6.5）生效 */
+ok(/uniform\s+float\s+uTextShadowLightOn/.test(frag), 'uTextShadowLightOn 已声明');
+ok(/uTextShadowLightOn > 0\.5/.test(body), '片元存在 lightOn 分支');
+ok(/pr\.z \* 0\.35/.test(body) && /textShadowMask\(tc, vec3\(pr\.xy, pr\.z \* 0\.35\)\)/.test(body) && /\) \* 0\.5;/.test(body), '轻投影长度 ×0.35、不透明度 ×0.5');
 
 /* ---------- 6. shader.js：uniform 默认值 ---------- */
 const shaderSrc = fs.readFileSync(path.join(ROOT, 'js', 'shader.js'), 'utf8');

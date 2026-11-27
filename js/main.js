@@ -32,6 +32,8 @@
         color: [0, 0, 0],
         /* 附加偏移（×半个拖影长度，屏幕比例） */
         offsetX: 0, offsetY: 0,
+        /* F4：材质字轻投影（默认关闭） */
+        lightOn: false,
       },
       previewRes: 1024,
       exportRes: 2048,
@@ -610,6 +612,7 @@
     u.uTextShadowAlpha = sp.alpha;
     u.uTextShadowColor = sp.color;
     u.uTextShadowOffset = sp.offsetUv;
+    u.uTextShadowLightOn = sp.lightOn ? 1 : 0;
     /* 文本材质标量（S2-5）：材质总开关 + 法线核 + atlas 边长（纯函数，可单测） */
     NS.shader.textMatUniforms(u, {
       res: state.textAtlasRes || TEXT_ATLAS_FALLBACK,
@@ -2224,6 +2227,9 @@
         break;
       case 'textShadowBlur':
         state.textShadow.blur = Math.max(0, Math.min(1, Number(value) || 0));
+        break;
+      case 'textShadowLightOn':
+        state.textShadow.lightOn = !!value;
         break;
       case 'textShadowOffset':
         if (Array.isArray(value)) {

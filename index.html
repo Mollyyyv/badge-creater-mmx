@@ -208,6 +208,7 @@ uniform float uTextShadowBlur;     /* 0..1 拖影软度（步数 4..8 + 角度�
 uniform float uTextShadowAlpha;    /* 0..0.8 */
 uniform vec3 uTextShadowColor;
 uniform vec2 uTextShadowOffset;    /* ±1 附加偏移（×半个拖影长度） */
+uniform float uTextShadowLightOn;  /* F4：材质字（slot 0/1..6）是否叠加轻投影 */
 uniform float uTextOn;   // 1 = 合成图就绪（无文本层时 0，Pass 直接输出透明）
 /* 文本材质总开关（S2-5）：1 = 槽 0/1..6 走材质光照、7 = 平涂；0 = 全部按平涂（逃生阀） */
 uniform float uTextMatOn;
@@ -838,6 +839,17 @@ void main() {
     }
     Mat mt = textMatFor(slot, C);
     vec3 col = textShade(badgeUv, tc, T.r * uTextDistUv * 2048.0, N, mt);
+    /* F4 材质轻投影：与平涂阴影同方向，长度 ×0.35、不透明度 ×0.5（默认关闭） */
+    if (uTextShadowLightOn > 0.5 && uTextShadowOn > 0.5) {
+      vec3 pr = textShadowProj();
+      float sl = textShadowMask(tc, vec3(pr.xy, pr.z * 0.35)) * 0.5;
+      float sa = sl * (1.0 - a);
+      vec3 shCol2 = mix(vec3(0.0), uTextShadowColor, 0.5);
+      col = mix(col, shCol2, clamp(sa * 1.6, 0.0, 1.0));
+      float outA2 = max(a, sl);
+      gl_FragColor = vec4(col * outA2, outA2);
+      return;
+    }
     gl_FragColor = vec4(col * a, a);
     return;
   }
@@ -1346,6 +1358,9 @@ void main() {
               <span class="lbl">偏移 X/Y</span>
               <input type="range" id="text-shadow-off-x" min="-1" max="1" step="0.05" value="0" style="flex:1">
               <input type="range" id="text-shadow-off-y" min="-1" max="1" step="0.05" value="0" style="flex:1">
+            </div>
+            <div class="ctrl-row">
+              <label class="chk-inline"><input type="checkbox" id="chk-text-shadow-light"> 材质字也投影（轻投影）</label>
             </div>
             <div class="ctrl-row">
               <span class="lb-hint" id="text-shadow-readout" style="font-size:11px">阴影方向跟随主光；长度随仰角变化（越斜越长）</span>

@@ -28,6 +28,9 @@
     stepsMax: 8,
     ratioToPx: 80,       /* maxLenRatio × 80 = px@2048 */
     fontScaleRef: 96,    /* lenScale = clamp(fontSize / 96, 0.5, 2) */
+    /* F4 材质轻投影：与平涂阴影同方向，但更短更淡（只在 lightOn 时叠加到材质字上） */
+    lightScaleRatio: 0.35,
+    lightAlphaRatio: 0.5,
   };
 
   const num = (v, d) => (typeof v === 'number' && isFinite(v)) ? v : d;
@@ -70,6 +73,10 @@
       color,
       offsetUv,
       steps: Math.round(CONST.stepsMin + (CONST.stepsMax - CONST.stepsMin) * blur),
+      /* F4：材质字轻投影（默认关闭，避免干扰「文本材质与图案层一致」的判据） */
+      lightOn: s.lightOn === true,
+      lightScaleRatio: CONST.lightScaleRatio,
+      lightAlphaRatio: CONST.lightAlphaRatio,
     };
   }
 
