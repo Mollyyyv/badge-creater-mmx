@@ -93,9 +93,12 @@ for (const key of Object.keys(EXPECT)) {
 const STRIDE = 5;
 ok(RZ.LUT_STRIDE === STRIDE, `regionize.LUT_STRIDE === ${STRIDE}（实际 ${RZ.LUT_STRIDE}）`);
 
-const out = RZ.regionLutPixels(null);
+/* liveMat 必填（文本槽 0 = 跟随图案层，INHERIT 写进 s=7），这里用 gold 预设代表「当前全局材质」 */
+const LIVE = M.sanitize(Object.assign({}, M.PRESETS[M.KEYS[0]], { key: M.KEYS[0] }));
+const out = RZ.regionLutPixels(null, LIVE);
 ok(out && out.res === 256 && out.height === 2, 'regionLutPixels 返回 256×2');
 ok(out && out.pixels.length === 256 * 2 * 4, 'LUT 像素字节数 = 2048');
+ok(typeof RZ.LUT_INHERIT_SLOT === 'number' && RZ.LUT_INHERIT_SLOT === 7, 'INHERIT 槽位 = 7');
 
 /* 独立解码：严格按 03-lut-contract.md 第 2 章重写，不复用打包逻辑 */
 function decodeSlot(px, slot) {
@@ -139,11 +142,18 @@ for (let i = 0; i < KEYS.length; i++) {
   ok(close(d.facetTilt, m.facetTilt, UNIT), `${tag} facetTilt 往返`);
 }
 
-/* 槽 0 = inherit，不打包材质：第 1 行前 5 个 texel 必须保持初值（rgb=0, a=255），
- * 说明打包从槽 1 开始，matRegion(slot<0.5) 才走全局标量路径 */
+/* 槽 0 = inherit，不打包材质：第 1 行前 5 个 texel 必须保持初值（全 0），
+ * 说明打包从槽 1 开始，matRegion(slot<0.5) 才走 matInherit 路径（LUT s=7） */
 const slot0 = decodeSlot(out.pixels, 0);
-ok(JSON.stringify(slot0.baseColor) === JSON.stringify([0, 0, 0]) && slot0.ambient === 1,
-  `槽 0 未被写入（inherit 走全局标量；实际 baseColor=${JSON.stringify(slot0.baseColor)} ambient=${slot0.ambient}）`);
+ok(JSON.stringify(slot0.baseColor) === JSON.stringify([0, 0, 0]) && slot0.ambient === 0,
+  `槽 0 未被写入（inherit 走 LUT s=7；实际 baseColor=${JSON.stringify(slot0.baseColor)} ambient=${slot0.ambient}）`);
+/* 预留 texel 全 0：LUT 第 1 行不能出现 alpha=255（会被解包成 transmission/预留垃圾值） */
+let reservedOk = true;
+for (let s = 1; s <= 7; s++) {
+  const b = 256 * 4 + s * 5 * 4;
+  if (out.pixels[b + 18] !== 0 || out.pixels[b + 19] !== 0) reservedOk = false;
+}
+ok(reservedOk, 's=1..7 的预留 texel（+4.z / +4.w）全为 0');
 
 /* ---------- 7. 打包侧与解码侧 stride 一致 ---------- */
 const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');

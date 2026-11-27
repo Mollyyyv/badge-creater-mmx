@@ -592,7 +592,9 @@
     if (filter) {
       filter.uniforms.uIdTex = regionIdTexture || PIXI.Texture.WHITE;
       filter.uniforms.uRegionColorTex = regionColorTexture || PIXI.Texture.WHITE;
-      filter.uniforms.uRegionLut = regionLutTexture || PIXI.Texture.WHITE;
+      /* LUT 永远不能退回 WHITE 占位：全白 texel 会被解包成 holoStrength=1 →
+       * 文本/区域材质变成全息（「一选材质就全息幻彩」根因）。没有新 LUT 时保留旧纹理。 */
+      if (regionLutTexture) filter.uniforms.uRegionLut = regionLutTexture;
     }
   }
 

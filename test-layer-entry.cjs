@@ -44,13 +44,14 @@ ok(/kind === 'group'|kind !== 'text'/.test(stack), 'layer-stack.js 支持整体�
 /* 5. 整体卡入口 */
 ok(/id: 'group'/.test(stack) || /id: "group"/.test(stack), 'layer-stack.js items 含 group');
 
-/* 6. LUT 兜底：不再按 rg 判空传 null */
+/* 6. LUT 兜底：不再按 rg 判空传 null；S2 起必须带 liveMat（INHERIT 槽 s=7） */
 ok(!/rg\s*\?\s*NS\.regionize\.regionLutPixels\(rg\)\s*:\s*null/.test(main),
   'main.js 预览 LUT 不再回落 null');
+ok(/NS\.regionize\.regionLutPixels\(rg,\s*state\.mat\)/.test(main), 'main.js 预览 LUT 传 liveMat（INHERIT s=7）');
 const exporter = read('js/exporter.js');
-ok(/const lutOut = NS\.regionize\.regionLutPixels\(state\.regionGraph\);/.test(exporter) &&
+ok(/const lutOut = NS\.regionize\.regionLutPixels\(state\.regionGraph,\s*state\.mat\);/.test(exporter) &&
   !/if \(state\.regionGraph\) \{\s*\n\s*const lutOut/.test(exporter),
-  'exporter.js 导出 LUT 无条件生成');
+  'exporter.js 导出 LUT 无条件生成且带 liveMat');
 
 /* 7. 文本属性卡不再被 prepend 回参数页 */
 ok(!/paneParams\.prepend\(textSec\)/.test(ui), 'ui.js 不再把文本属性卡 prepend 到参数页');

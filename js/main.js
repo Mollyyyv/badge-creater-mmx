@@ -97,6 +97,7 @@
       textCommitMessage: '', /* 最近一次内容提交的可读提示（面板状态行常驻显示） */
       shaderTextSlots: [],  /* 当前参与显示的层（按 z 升序） */
       textFitExtent: true,  /* 相机适配时把文本并入取景（S1-4；false = 只按图案/底板取景） */
+      textMatOn: true,      /* 文本材质总开关（S2-5）：false = 全部按平涂渲染（逃生阀，对应 uTextMatOn） */
     };
   }
 
@@ -460,6 +461,11 @@
     u.uTextShadowSoft = Number.isFinite(ts.soft) ? ts.soft : 16;
     u.uTextShadowAlpha = Number.isFinite(ts.alpha) ? ts.alpha : 0.55;
     u.uTextShadowColor = [sc[0], sc[1], sc[2]];
+    /* 文本材质标量（S2-5）：材质总开关 + 法线核 + atlas 边长（纯函数，可单测） */
+    NS.shader.textMatUniforms(u, {
+      res: state.textAtlasRes || TEXT_ATLAS_FALLBACK,
+      matOn: state.textMatOn !== false,
+    });
     if (!slots.length) {
       state.textAtlas = null;
       NS.renderer.setTextTexture(null);
@@ -1059,6 +1065,15 @@
         b.legacy = b.legacy || {};
         delete b.legacy.orientation;
       }
+    } else if (key === 'outline') {
+      /* 轮廓（F3）：纯向外扩的底色圈；改变需重烘（写进 color 子图 A=128 层） */
+      b.outline = Object.assign({ on: false, width: 6, color: '#000000' }, b.outline || {}, val || {});
+    } else if (key === 'materialFx') {
+      /* 平涂声明式别名：只允许 'flat' 或 undefined */
+      if (val === 'flat') b.materialFx = 'flat';
+      else delete b.materialFx;
+      if (val === 'flat') b.material = 7;
+      level = 'transform';
     } else if (key in b) {
       b[key] = val;
     } else if (key in l) {
@@ -1076,6 +1091,40 @@
     sync();
     NS.ui.updateTextPanel();
     return l;
+  }
+
+  /* 材质同步（F2）：把当前层「活动框」的材质复制到其它框；只改 material/materialFx。
+   * scope='layer' → 同层其余框；scope='all' → 全部文本层的全部框（含隐藏框，打开显隐即生效）。
+   * @returns 修改的框数 */
+  function syncTextMaterial(layerId, scope) {
+    const src = findTextLayer(layerId);
+    if (!src) return 0;
+    const b0 = activeBox(src);
+    if (!b0) return 0;
+    const mat = Math.round(Math.max(0, Math.min(7, Number(b0.material) || 0)));
+    const fx = b0.materialFx === 'flat' ? 'flat' : undefined;
+    let n = 0;
+    const targets = scope === 'all' ? state.textLayers : [src];
+    for (const l of targets) {
+      if (!l) continue;
+      for (const box of (l.boxes || [])) {
+        if (l === src && box === b0) continue;
+        if (box.material === mat && box.materialFx === fx) continue;
+        box.material = mat;
+        if (fx) box.materialFx = fx; else delete box.materialFx;
+        NS.textLayers.clampBox(box);
+        n++;
+      }
+      syncLayerMirror(l);
+    }
+    if (n) {
+      state.textAtlas = null;
+      syncTextPass();
+      sync();
+      NS.ui.updateTextPanel();
+      NS.ui.toast(`材质已同步到 ${n} 个文本框`);
+    }
+    return n;
   }
 
   /* 字体切换：写 font/fontId + 立即按回退栈重烘；内置字体就绪后再强制重烘一次 */
@@ -1805,9 +1854,9 @@
     NS.renderer.setRegionTextures(
       rg ? NS.regionize.idPixels(rg) : null,
       rg ? NS.regionize.colorOverridePixels(rg) : null,
-      /* 材质 LUT 必须始终上传：rg=null 时 regionLutPixels 仍写入 6 条预设行，
-       * 否则文本/区域的材质槽会采样到 WHITE 占位纹理，六种材质全变白 */
-      NS.regionize.regionLutPixels(rg)
+      /* 材质 LUT 必须始终上传：rg=null 时 regionLutPixels 仍写入 6 条预设行 + 1 条 INHERIT（s=7），
+       * 否则文本/区域的材质槽会采样到 WHITE 占位纹理，六种材质全变白（「一选材质就全息幻彩」根因） */
+      NS.regionize.regionLutPixels(rg, state.mat)
     );
   }
 
@@ -1866,6 +1915,9 @@
       case 'mat':
         state.mat = NS.materials.sanitize({ ...NS.materials.PRESETS[value], key: value });
         NS.ui.updateMat();
+        /* 文本材质槽 0 = 跟随图案层（LUT s=7 INHERIT）：切换全局材质后必须重传 LUT，
+         * 否则文本停留在旧材质（S2-5 契约） */
+        if (state.textLayers && state.textLayers.length) applyRegionTextures();
         break;
       case 'matPriority':
         /* 纯渲染开关：只影响片元的 albedo 覆盖权重，不重建 SDF、不重烘焙贴图 */
@@ -2574,6 +2626,10 @@
       if (id !== 'pattern' && id !== 'base') setTextParam(id, 'name', name);
     },
     onSetTextParam(id, key, val) { return withHistory('改' + key, () => setTextParam(id, key, val), { merge: true }); },
+    /* 材质同步（F2）：'layer' = 同层其余框；'all' = 全部文本层的全部框。一次事务、只改材质 */
+    onSyncTextMaterial(layerId, scope) {
+      return withHistory('同步材质', () => syncTextMaterial(layerId, scope));
+    },
     onSetTextFont(id, fontId) { return setTextFont(id, fontId); },
     onBeginTextEdit(layerId, boxId) { beginTextEdit(layerId, boxId); },
     onPreviewTextContent(layerId, text) { previewTextContent(layerId, text); },

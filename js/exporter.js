@@ -364,7 +364,7 @@
       /* 区域 LUT 纹理（256×2：高度行 + 材质预设行），与预览同一份像素数据（NEAREST 关 mipmap 保字节精确）。
        * 始终生成：regionGraph 为空时仍需 6 条材质预设行，供文本/区域材质槽采样。 */
       if (exportRegionLutTexture) { exportRegionLutTexture.destroy(true); exportRegionLutTexture = null; }
-      const lutOut = NS.regionize.regionLutPixels(state.regionGraph);
+      const lutOut = NS.regionize.regionLutPixels(state.regionGraph, state.mat);
       exportRegionLutTexture = PIXI.Texture.fromBuffer(lutOut.pixels, lutOut.res, lutOut.height, { scaleMode: PIXI.SCALE_MODES.NEAREST, mipmap: PIXI.MIPMAP_MODES.OFF, alphaMode: PIXI.ALPHA_MODES.NPM });
       exportFilter.uniforms.uRegionLut = exportRegionLutTexture;
       const baseTex = exportBaseTexture || PIXI.Texture.WHITE;

@@ -385,46 +385,59 @@
 
   /* 合并 LUT 纹理（WebGL1 禁止动态索引 uniform 数组，改用 texture2D 动态 UV）：
    * 256×2 RGBA8，第 0 行 = 区域 id → 高度偏移（px@2048，0..40 直接存字节）；
-   * 第 1 行 = 材质预设，槽 s=1..6 每槽占 LUT_STRIDE(5) 个 texel [s*5 .. s*5+4]：
+   * 第 1 行 = 材质预设，槽 s=1..6 为六种预设，**s=7 为 INHERIT（跟随图案层全局材质 liveMat）**，
+   * 每槽占 LUT_STRIDE(5) 个 texel [s*5 .. s*5+4]：
    *   +0 = (baseR, baseG, baseB, ambient*255)
    *   +1 = (diffuse*255, specular*255, metallic*255, roughness*255)
    *   +2 = (shininess, ior/2.55*255, hueShiftSpeed/2*255, hologramStrength*255)
    *   +3 = (envStrength/2*255, sparkle*255, dispersion/2*255, transmission*255)
    *   +4 = (facetScale, facetTilt*255, 预留 0, 预留 0)
-   * 打包与片元 matLutFetch 的乘数必须成对修改（test-materials.cjs 守护）。 */
+   * 打包与片元 texelToMat 的乘数必须成对修改（test-materials.cjs / test-text-material.cjs 守护）。 */
   const LUT_STRIDE = 5;
+  const LUT_INHERIT_SLOT = 7;
 
-  function regionLutPixels(rg) {
+  /* 把一份材质写进 LUT 的某个槽（打包是唯一真源，解包在片元 texelToMat） */
+  function writeLutSlot(px, s, m) {
+    const b = 256 * 4 + (s * LUT_STRIDE) * 4;
+    px[b] = m.baseColor[0]; px[b + 1] = m.baseColor[1]; px[b + 2] = m.baseColor[2]; px[b + 3] = Math.round(m.ambient * 255);
+    px[b + 4] = Math.round(m.diffuse * 255); px[b + 5] = Math.round(m.specular * 255);
+    px[b + 6] = Math.round(m.metallic * 255); px[b + 7] = Math.round(m.roughness * 255);
+    px[b + 8] = Math.max(0, Math.min(255, Math.round(m.shininess)));
+    px[b + 9] = Math.round(m.ior / 2.55 * 255);
+    px[b + 10] = Math.round(m.hueShiftSpeed / 2 * 255);
+    px[b + 11] = Math.round(m.hologramStrength * 255);
+    px[b + 12] = Math.round(m.envStrength / 2 * 255);
+    px[b + 13] = Math.round(m.sparkle * 255);
+    px[b + 14] = Math.round(m.dispersion / 2 * 255);
+    px[b + 15] = Math.round(m.transmission * 255);
+    px[b + 16] = Math.round(m.facetScale);
+    px[b + 17] = Math.round(m.facetTilt * 255);
+    /* b+18 / b+19 预留：保持 0 */
+  }
+
+  function regionLutPixels(rg, liveMat) {
+    if (!liveMat || !Array.isArray(liveMat.baseColor)) {
+      throw new TypeError('regionLutPixels: liveMat 必填（文本材质槽 0 = 跟随图案层，需要实时材质）');
+    }
     const W = 256, H = 2, px = new Uint8Array(W * H * 4);
-    for (let i = 3; i < px.length; i += 4) px[i] = 255;
+    /* 默认全 0（含 alpha）：LUT 第 1 行是数据行，alpha=255 会被解包当成传输率/holo 等垃圾值。
+     * 预留 texel 必须保持 0（test-materials / test-text-material 守护）。 */
     if (rg) for (const r of rg.regions) if (r.id >= 0 && r.id < W) {
       px[r.id * 4] = Math.max(0, Math.min(255, Math.round(r.heightOffset)));
+      px[r.id * 4 + 3] = 255;   /* 第 0 行 alpha 无意义，保持不透明便于调试 */
     }
     const KEYS = NS.materials.KEYS;
     for (let i = 0; i < KEYS.length; i++) {
-      const m = NS.materials.PRESETS[KEYS[i]]; const s = i + 1;
-      const b = W * 4 + (s * LUT_STRIDE) * 4;
-      px[b] = m.baseColor[0]; px[b+1] = m.baseColor[1]; px[b+2] = m.baseColor[2]; px[b+3] = Math.round(m.ambient * 255);
-      px[b+4] = Math.round(m.diffuse * 255); px[b+5] = Math.round(m.specular * 255);
-      px[b+6] = Math.round(m.metallic * 255); px[b+7] = Math.round(m.roughness * 255);
-      px[b+8] = Math.max(0, Math.min(255, Math.round(m.shininess)));
-      px[b+9] = Math.round(m.ior / 2.55 * 255);
-      px[b+10] = Math.round(m.hueShiftSpeed / 2 * 255);
-      px[b+11] = Math.round(m.hologramStrength * 255);
-      px[b+12] = Math.round(m.envStrength / 2 * 255);
-      px[b+13] = Math.round(m.sparkle * 255);
-      px[b+14] = Math.round(m.dispersion / 2 * 255);
-      px[b+15] = Math.round(m.transmission * 255);
-      px[b+16] = Math.round(m.facetScale);
-      px[b+17] = Math.round(m.facetTilt * 255);
-      /* b+18 / b+19 预留：保持 0 */
+      writeLutSlot(px, i + 1, NS.materials.PRESETS[KEYS[i]]);
     }
+    /* INHERIT：跟随图案层当前材质（main/exporter 传 state.mat） */
+    writeLutSlot(px, LUT_INHERIT_SLOT, liveMat);
     return { pixels: px, res: W, height: H };
   }
 
   NS.regionize = {
     build, regionAt, idPixels, colorOverridePixels, regionLutPixels,
-    RES, MIN_AREA, MAX_COLORS, LUT_STRIDE,
-    _test: { quantize, components, kindOf, parentOf, regionAt, idPixels, colorOverridePixels, regionLutPixels },
+    RES, MIN_AREA, MAX_COLORS, LUT_STRIDE, LUT_INHERIT_SLOT,
+    _test: { quantize, components, kindOf, parentOf, regionAt, idPixels, colorOverridePixels, regionLutPixels, writeLutSlot },
   };
 })();

@@ -207,6 +207,8 @@ uniform float uTextShadowSoft;   /* px@2048 */
 uniform float uTextShadowAlpha;  /* 0..0.6 */
 uniform vec3 uTextShadowColor;
 uniform float uTextOn;   // 1 = 合成图就绪（无文本层时 0，Pass 直接输出透明）
+/* 文本材质总开关（S2-5）：1 = 槽 0/1..6 走材质光照、7 = 平涂；0 = 全部按平涂（逃生阀） */
+uniform float uTextMatOn;
 /* 单框 GPU 预览（uPass = 3）：badgeUv → 框局部 UV 的逆仿射 */
 uniform mat3 uBoxInv;
 uniform float uBoxMat;      // 材质槽 0..6
@@ -442,22 +444,31 @@ vec4 matLutFetch(float s, float row) {
   return texture2D(uRegionLut, vec2((s * 5.0 + row + 0.5) / 256.0, 0.75));
 }
 
-/* 逐区域材质（P1 区域级编辑）：槽 0 = inherit 走全局标量 uniform 现有路径，
- * 保证零区域编辑时观感与改动前完全一致；槽 1..6 = 从 uRegionLut 第 1 行索引六种预设参数
- * （值来自 NS.materials.PRESETS，LUT 打包见 regionize.regionLutPixels）。 */
+/* 材质包解包（唯一真源）：LUT 5 个 texel + metalFill → Mat。
+ * 乘数必须与 js/regionize.js#writeLutSlot 成对（test-materials / test-text-material 守护）。
+ * metalFill 由调用方显式给出：图案层传 uLineMetalFill，文本层传 0.0（文本不做线稿补光）。 */
+Mat texelToMat(vec4 a, vec4 b, vec4 c, vec4 d, vec4 e, float metalFill) {
+  return Mat(a.rgb, a.a, b.x, b.y, c.x * 255.0, b.z, b.w, c.y * 2.55,
+             step(0.001, c.w), c.z * 2.0, c.w, metalFill,
+             d.x * 2.0, d.y, d.z * 2.0, d.w, e.x, e.y);
+}
+
+/* 逐区域材质（P1 区域级编辑）：槽 0 = inherit 走 matShape()（全局标量 uniform），
+ * 槽 1..6 = 从 uRegionLut 第 1 行索引六种预设参数（值来自 NS.materials.PRESETS）。 */
 Mat matRegion(float slot) {
   if (slot < 0.5) return matShape();
-  /* clamp 到 1..6：id 图 B 通道异常值（或占位白纹理）会解出越界槽，
+  /* clamp 到 1..6：id 图 B 通道异常值（或占位纹理）会解出越界槽，
    * texture2D 的 CLAMP_TO_EDGE 会读到行尾垃圾 texel → 必须钳住 */
   float s = clamp(floor(slot + 0.5), 1.0, 6.0);
-  vec4 a = matLutFetch(s, 0.0);
-  vec4 b = matLutFetch(s, 1.0);
-  vec4 c = matLutFetch(s, 2.0);
-  vec4 d = matLutFetch(s, 3.0);
-  vec4 e = matLutFetch(s, 4.0);
-  return Mat(a.rgb, a.a, b.x, b.y, c.x * 255.0, b.z, b.w, c.y * 2.55,
-             step(0.001, c.w), c.z * 2.0, c.w, uLineMetalFill,
-             d.x * 2.0, d.y, d.z * 2.0, d.w, e.x * 255.0, e.y);
+  return texelToMat(matLutFetch(s, 0.0), matLutFetch(s, 1.0), matLutFetch(s, 2.0),
+                    matLutFetch(s, 3.0), matLutFetch(s, 4.0), uLineMetalFill);
+}
+
+/* INHERIT（文本材质槽 0）：读 LUT 第 7 槽 = 图案层当前全局材质（state.mat 实时值），
+ * 因此切换图案材质时文本会自动跟随（无需重烘文本，只需重传 LUT）。 */
+Mat matInherit() {
+  return texelToMat(matLutFetch(7.0, 0.0), matLutFetch(7.0, 1.0), matLutFetch(7.0, 2.0),
+                    matLutFetch(7.0, 3.0), matLutFetch(7.0, 4.0), 0.0);
 }
 
 /* ===== 钻石增强（v1.1）=====
@@ -608,6 +619,29 @@ float boxHeightAt(vec2 uv) {
        + uBoxHeight * uTextHeightScale;
 }
 
+/* 文本材质解析（唯一选择点，主 Pass 与预览 Pass 共用）：
+ *   slot 0 = 跟随图案层（matInherit，LUT s=7）；1..6 = 六种预设；7 = 平涂（本函数不处理，由调用方分流）
+ *   uTextColorOn 时用烘焙填充色覆盖基色（平涂由调用方用自己的基色，不走这里） */
+Mat textMatFor(float slot, vec4 C) {
+  Mat mt = (slot < 0.5) ? matInherit() : matRegion(slot);
+  if (uTextColorOn > 0.5 && C.a > 0.5) mt.baseColor = C.rgb;
+  return mt;
+}
+
+/* 文本着色（唯一入口，主 Pass 与预览 Pass 必须都走它，保证松手前后不跳变）：
+ *   badgeUv：徽章 UV（钻石增强的透底/碎面域，跨分辨率稳定）
+ *   luv    ：纹理采样 UV（主 Pass = 徽章 UV；预览 Pass = 框局部 UV）
+ *   dPx    ：到字面边界的距离（px@2048），与 facetEnhance 同量纲
+ *   N      ：法线；mt：材质
+ *   uUnlit 时：基色 × 倒角明暗（不输出全息/碎面/环境反射，见方案 D11） */
+vec3 textShade(vec2 badgeUv, vec2 luv, float dPx, vec3 N, Mat mt) {
+  if (uUnlit > 0.5) {
+    return mt.baseColor * (0.84 + 0.16 * smoothstep(0.0, 6.0, dPx));
+  }
+  vec3 col = shade(N, mt);
+  return facetEnhance(badgeUv, luv, dPx, N, col, mt);
+}
+
 /* 平涂（slot 7）软阴影：9 点环形高斯近似，采样文本合成图 alpha。
  * uv     ：文本 atlas UV（不含阴影偏移）
  * off    ：阴影偏移（atlas UV，已含长度与仰角）
@@ -692,6 +726,7 @@ void main() {
     vec3 N = normalize(vec3(-(hR - hL), -(hU - hD), uEps * 2.0 / uDepthScale));
     vec4 C = texture2D(uAlbedoTex, luv);
     float slot = clamp(uBoxMat, 0.0, 7.0);
+    if (uTextMatOn < 0.5) slot = 7.0;      /* 平涂逃生阀：与主 Pass 同一规则，松手不跳变 */
     if (slot >= 6.5) {
       /* 平涂无材质 + 方向随主光的软阴影（与主 Pass 同式，9 点采样） */
       vec3 flatBase = (uTextColorOn > 0.5 && C.a > 0.5) ? C.rgb : vec3(0.6);
@@ -710,13 +745,10 @@ void main() {
       gl_FragColor = vec4(col * outA, outA);
       return;
     }
-    Mat mt = matRegion(slot);
-    vec3 baseCol = (uTextColorOn > 0.5 && C.a > 0.5) ? C.rgb : mt.baseColor;
-    if (uTextColorOn > 0.5 && C.a > 0.5) mt.baseColor = C.rgb;
-    vec3 col = (uUnlit > 0.5) ? baseCol : shade(N, mt);
+    Mat mt = textMatFor(slot, C);
     /* 钻石增强：拖动单个文本框时的 GPU 预览必须与主 Pass 同观感（否则松手会「跳变」）。
-     * m0 用 alpha 粗估"到边界距离"（框位图 R 通道是 UV 归一化距离，单位不同） */
-    if (uUnlit < 0.5) col = facetEnhance(badgeUv, luv, a * 40.0, N, col, mt);
+     * dPx 与主 Pass 同量纲（px@2048），不再用 a*40.0 粗估 */
+    vec3 col = textShade(badgeUv, luv, TP.r * uTextDistUv * 2048.0, N, mt);
     gl_FragColor = vec4(col * a, a);
     return;
   }
@@ -726,7 +758,7 @@ void main() {
    * 几何图：R = 到字面边界的距离、G = 材质槽、B = heightOffset、A = 覆盖。
    * 颜色图：RGB = 烘焙 fill/gradient/stroke 颜色。
    * 采样 → 受底板裁切（遵循 uClipMode）→ 由距离场求内部法线
-   * → matRegion(slot) + 颜色覆盖 + shade 复用图案材质光照 → 预乘 alpha 输出。 */
+   * → textMatFor(slot) + textShade（与图案层同材质光照）→ 预乘 alpha 输出。 */
   if (uPass > 1.5) {
     if (uTextOn < 0.5) { gl_FragColor = vec4(0.0); return; }
     /* 与图案/底板相同的两条边界（画布全域方案 D1）：
@@ -751,6 +783,7 @@ void main() {
     float hU = textHeightAt(tc + vec2(0.0, e));
     vec3 N = normalize(vec3(-(hR - hL), -(hU - hD), uEps * 2.0 / uDepthScale));
     float slot = clamp(floor(T.g * 255.0 + 0.5), 0.0, 7.0);
+    if (uTextMatOn < 0.5) slot = 7.0;      /* 平涂逃生阀 */
     vec4 C = texture2D(uAlbedoTex, tc);
     if (slot >= 6.5) {
       /* 平涂无材质 + 方向随主光的软阴影（9 点采样，无硬门限） */
@@ -771,10 +804,8 @@ void main() {
       gl_FragColor = vec4(col * outA, outA);
       return;
     }
-    Mat mt = matRegion(slot);
-    vec3 baseCol = (uTextColorOn > 0.5 && C.a > 0.5) ? C.rgb : mt.baseColor;
-    if (uTextColorOn > 0.5 && C.a > 0.5) mt.baseColor = C.rgb;
-    vec3 col = (uUnlit > 0.5) ? baseCol : shade(N, mt);
+    Mat mt = textMatFor(slot, C);
+    vec3 col = textShade(badgeUv, tc, T.r * uTextDistUv * 2048.0, N, mt);
     gl_FragColor = vec4(col * a, a);
     return;
   }

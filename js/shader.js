@@ -111,6 +111,8 @@ void main(void) {
       /* 文本材质：R 通道距离的 UV 归一化上限 + heightOffset → px@2048 + 颜色图开关 */
       uTextDistUv: 0.05, uTextHeightScale: 24, uTextColorOn: 0, uTextTexSize: 1024,
       uTextNormalKernel: 1.5,
+      /* 文本材质总开关（S2-5）：1 = 槽 0/1..6 走材质光照，7 = 平涂；0 = 全部按平涂输出（逃生阀） */
+      uTextMatOn: 1,
       uTextShadowOn: 1, uTextShadowLen: 48, uTextShadowSoft: 16, uTextShadowAlpha: 0.55,
       uTextShadowColor: [0, 0, 0],
       /* 单框 GPU 预览（uPass = 3）：badge UV → 框局部 UV 的逆仿射 + 框材质/高度/位图边长 */
@@ -313,6 +315,26 @@ void main(void) {
     return t * t * (3 - 2 * t);
   }
 
+  /**
+   * 文本材质标量（S2-5 契约，纯函数，可 Node 单测）：
+   *   uTextMatOn       1 | 0（0 = 全部按平涂，逃生阀）
+   *   uTextTexSize     atlas 边长（= 画布 0..1 的密度基准）
+   *   uTextNormalKernel 法线差分步长（1.5 @1024，2.0 @2048，4.0 @4096）
+   * @param {object} u 目标 uniform 对象
+   * @param {{res:number, matOn?:boolean}} o
+   * @returns 写入的键清单
+   */
+  function textMatUniforms(u, o) {
+    const opt = o || {};
+    if (!u) return null;
+    const res = Math.max(1, Number(opt.res) || 2048);
+    const kernel = Math.max(1.5, 2.0 * res / 2048);
+    u.uTextMatOn = opt.matOn === false ? 0 : 1;
+    u.uTextTexSize = res;
+    u.uTextNormalKernel = kernel;
+    return { uTextMatOn: u.uTextMatOn, uTextTexSize: res, uTextNormalKernel: kernel };
+  }
+
   /* 着色器编译/链接自检：在裸 GL 上编译顶点 + 片元，捕获并打印编译日志 */
   function selfCheck() {
     let gl = null;
@@ -377,5 +399,5 @@ void main(void) {
     }
   }
 
-  NS.shader = { VERTEX_SRC, readFragmentSrc, stripPrecisionLine, configurePixi, createUniforms, syncUniforms, syncTextLayers, selfCheck };
+  NS.shader = { VERTEX_SRC, readFragmentSrc, stripPrecisionLine, configurePixi, createUniforms, syncUniforms, syncTextLayers, textMatUniforms, selfCheck };
 })();
