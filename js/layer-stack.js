@@ -59,8 +59,10 @@
     let url = null;
     try {
       if (item.kind === 'text') {
+        /* F6：缩略图按材质槽着色（槽 0 跟随图案层当前材质，见 layer-thumb.materialColor） */
+        const matKey = (st.mat && st.mat.key) || 'gold';
         url = NS.layerThumb.textLayerDataUrl(layer, 112,
-          boxId => st.boxBaked && st.boxBaked[layer.id + ':' + boxId]);
+          boxId => st.boxBaked && st.boxBaked[layer.id + ':' + boxId], { matKey });
       } else if (NS.renderer && NS.renderer.captureLayerThumbnail) {
         url = NS.renderer.captureLayerThumbnail(id, 128);
       }
