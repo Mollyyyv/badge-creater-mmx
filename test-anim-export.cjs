@@ -1,4 +1,4 @@
-/*!
+﻿/*!
  * test-anim-export.cjs — 光照动画帧参数（F5）+ 缩略图按材质着色（F6）的纯函数契约
  * 运行：node test-anim-export.cjs   （退出码 0 = 全绿）
  */
@@ -53,5 +53,24 @@ ok(c7 === '#123456', '平涂 7 → 填充色');
 const cBad = TH.materialColor({ material: 99 }, { matKey: 'silver' });
 ok(cBad === '#' + M.PRESETS.silver.baseColor.map(v => v.toString(16).padStart(2, '0')).join(''), '越界槽 → 跟随全局');
 
-console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
-process.exit(fail ? 1 : 0);
+/* ---------- 3. exportAnimation：无 MediaRecorder 时必须优雅失败（不抛、不改 state） ---------- */
+(async () => {
+  ok(Array.isArray(A.MEDIA.candidates) && A.MEDIA.candidates[0] === 'video/webm;codecs=vp9', 'MEDIA 候选编码 vp9 优先');
+  const r = await A.exportAnimation({ seconds: 1, fps: 12, speed: 36, grabFrame: () => {}, createCanvas: () => ({}) });
+  ok(r && r.ok === false && r.reason === 'no-mediarecorder', '无 MediaRecorder 时返回 {ok:false, reason:no-mediarecorder}');
+  ok(r.frames === 12, '即使失败也给出帧数（12）');
+  /* 有 MediaRecorder 但无 canvas → no-canvas（需要 window.document 存在才走 MediaRecorder 分支） */
+  global.window.document = {};
+  global.window.MediaRecorder = function () {};
+  global.window.HTMLCanvasElement = function () {};
+  global.window.HTMLCanvasElement.prototype.captureStream = function () { return { getTracks: () => [] }; };
+  const r2 = await A.exportAnimation({ seconds: 1, fps: 12 });
+  ok(r2 && r2.ok === false && r2.reason === 'no-canvas', '有 MediaRecorder 但未提供 canvas → {ok:false, reason:no-canvas}');
+  delete global.window.document;
+  delete global.window.MediaRecorder;
+  delete global.window.HTMLCanvasElement;
+
+  console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
+  process.exit(fail ? 1 : 0);
+})();
+

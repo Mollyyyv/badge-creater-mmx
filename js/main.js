@@ -108,6 +108,8 @@
       shaderTextSlots: [],  /* 当前参与显示的层（按 z 升序） */
       textFitExtent: true,  /* 相机适配时把文本并入取景（S1-4；false = 只按图案/底板取景） */
       textMatOn: true,      /* 文本材质总开关（S2-5）：false = 全部按平涂渲染（逃生阀，对应 uTextMatOn） */
+      /* 光照动画（F5）：预览时主光绕行 + uTime 推进；导出按同一帧参数渲染 WebM */
+      lightAnim: { on: false, speedDegPerSec: 36, seconds: 3, fps: 24, elevation: 0 },
     };
   }
 
@@ -320,18 +322,128 @@
     NS.renderer.setLayerVisibility(pv, bv);
     if (NS.selectionOverlay) NS.selectionOverlay.sync();
     /* 帧级 uniform 立即同步一次（S2-3：pause 后首帧与拖动光照时都不依赖 ticker） */
-    if (NS.renderer.syncFrameUniforms) NS.renderer.syncFrameUniforms();
+    if (NS.renderer.syncFrameUniforms) NS.renderer.syncFrameUniforms(animClock > 0 ? animClock : undefined);
     /* 文字出视口时给出「定位到文字」提示（S1-4） */
     if (NS.ui.setTextLocateHint) NS.ui.setTextLocateHint(textNeedsLocate());
   }
 
   /* 光照来源（注入给 renderer，与 syncUniforms 同源）：主光/补光方向。
-   * 灯盘上的网格可被拖出盘外（|p| > 1 表示仰角已到地面），方向需要 normalize。 */
+   * 灯盘上的网格可被拖出盘外（|p| > 1 表示仰角已到地面），方向需要 normalize。
+   * F5：光照动画预览时优先使用临时光向（animLight），不改 state、不进历史/快照。 */
+  let animLight = null;        // { px, py } | null
+  let animClock = 0;           // 光照动画时钟偏移（秒），参与 uTime
+  let animRaf = 0;
+  let animT0 = 0;
+
   function lightProviderCtx() {
-    const raw = NS.lighting.lightDirFromPointer(state.light.px, state.light.py);
+    const src = animLight || state.light;
+    const raw = NS.lighting.lightDirFromPointer(src.px, src.py);
     const len = Math.hypot(raw[0], raw[1], raw[2]) || 1;
     const dir = [raw[0] / len, raw[1] / len, raw[2] / len];
     return { lightDir: dir, fillDir: NS.lighting.fillDirFrom(dir) };
+  }
+
+  /* ---------------- 光照动画（F5）：预览 / 一键导出 ---------------- */
+
+  function setAnimLight(p) {
+    animLight = p ? { px: p.px, py: p.py } : null;
+    if (NS.renderer.syncFrameUniforms) NS.renderer.syncFrameUniforms();
+  }
+
+  function stopLightAnim(silent) {
+    if (animRaf) { cancelAnimationFrame(animRaf); animRaf = 0; }
+    const cb = document.getElementById('chk-light-anim');
+    if (cb && cb.checked) cb.checked = false;
+    animLight = null;
+    animClock = 0;
+    state.lightAnim.on = false;
+    if (NS.renderer.syncFrameUniforms) NS.renderer.syncFrameUniforms();
+    if (!silent) NS.ui.setStatus('光照动画预览已停止');
+  }
+
+  function startLightAnim() {
+    if (!NS.animExport) return;
+    stopLightAnim(true);
+    state.lightAnim.on = true;
+    animT0 = performance.now();
+    const tick = () => {
+      const t = (performance.now() - animT0) / 1000;
+      const az = (t * state.lightAnim.speedDegPerSec) % 360;
+      /* 动画期间把 uTime 一并推进（全息色相滚动），与导出帧参数同一口径 */
+      animClock = t;
+      const pt = NS.animExport.azimuthToPointer(az, state.lightAnim.elevation);
+      setAnimLight(pt);
+      const cb = document.getElementById('chk-light-anim');
+      if (!cb || !cb.checked) { stopLightAnim(true); return; }
+      animRaf = requestAnimationFrame(tick);
+    };
+    animRaf = requestAnimationFrame(tick);
+    const cb = document.getElementById('chk-light-anim');
+    if (cb) cb.checked = true;
+    NS.ui.setStatus('光照动画预览中（主光 ' + state.lightAnim.speedDegPerSec + '°/s）');
+  }
+
+  /* 导出：逐帧用 renderer.captureFrame 画进同一张 canvas，再由 MediaRecorder 编码 WebM */
+  async function exportLightAnim() {
+    if (!NS.animExport || !NS.renderer.captureFrame) return null;
+    stopLightAnim(true);
+    NS.ui.setStatus('光照动画导出：正在渲染帧…');
+    NS.ui.setProgress(0, '动画');
+    await new Promise(r => setTimeout(r, 30));
+    const canvas = document.createElement('canvas');
+    let frameCanvas = canvas;
+    const res = await NS.animExport.exportAnimation({
+      seconds: state.lightAnim.seconds,
+      fps: state.lightAnim.fps,
+      speed: state.lightAnim.speedDegPerSec,
+      elevation: state.lightAnim.elevation,
+      canvas,
+      grabFrame(p) {
+        const pt = NS.animExport.azimuthToPointer(p.azimuth, state.lightAnim.elevation);
+        animLight = { px: pt.px, py: pt.py };
+        animClock = p.time;
+        if (NS.renderer.syncFrameUniforms) NS.renderer.syncFrameUniforms();
+        frameCanvas = NS.renderer.captureFrame(canvas) || canvas;
+      },
+      onFrame(k, n) { NS.ui.setProgress(k / n * 0.95, '动画'); },
+    });
+    animLight = null;
+    animClock = 0;
+    if (NS.renderer.syncFrameUniforms) NS.renderer.syncFrameUniforms();
+    NS.ui.setProgress(null);
+    if (res && res.ok && res.blob) {
+      try {
+        const name = '徽章-光照动画-' + Math.round(state.lightAnim.seconds) + 's.webm';
+        const a = document.createElement('a');
+        const url = URL.createObjectURL(res.blob);
+        a.href = url; a.download = name;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        NS.ui.setStatus('已导出 ' + name + '（' + res.frames + ' 帧）');
+        NS.ui.toast('光照动画已导出（' + res.frames + ' 帧）');
+      } catch (e) {
+        NS.ui.toast('动画下载失败：' + e.message, true);
+      }
+    } else {
+      const why = res && res.reason === 'no-mediarecorder'
+        ? '当前浏览器不支持 MediaRecorder 录制'
+        : '录制失败';
+      NS.ui.toast('光照动画导出失败：' + why + '（已保留预览）', true);
+      NS.ui.setStatus('光照动画导出失败：' + why);
+    }
+    return res;
+  }
+
+  function applyLightAnim(opts) {
+    const o = opts || {};
+    if (o.speedDegPerSec != null) state.lightAnim.speedDegPerSec = Math.max(6, Math.min(180, Number(o.speedDegPerSec) || 36));
+    if (o.seconds != null) state.lightAnim.seconds = Math.max(1, Math.min(10, Number(o.seconds) || 3));
+    if (o.fps != null) state.lightAnim.fps = [12, 24, 30].includes(Number(o.fps)) ? Number(o.fps) : 24;
+    if (o.elevation != null) state.lightAnim.elevation = Math.max(0, Math.min(90, Number(o.elevation) || 0));
+    if (o.play != null) {
+      if (o.play) startLightAnim(); else stopLightAnim();
+    }
+    return state.lightAnim;
   }
 
   /* ================= 文本图层（uPass=2，框级烘焙 / 合成） ================= */
@@ -2194,6 +2306,10 @@
         /* 文本材质总开关（S2-5）：纯 uniform，不重烘、不改模型 */
         state.textMatOn = !!value;
         break;
+      /* ---- 光照动画（F5）：纯预览/导出，不进历史、不写快照 ---- */
+      case 'lightAnim':
+        applyLightAnim(value);
+        break;
       case 'baseVisible':
         state.baseVisible = !!value;
         NS.ui.updateLayerBar();
@@ -2832,6 +2948,9 @@
     onDeleteSelected() { return deleteSelectedBoxes(); },
     onDuplicateBox(layerId, boxId) { return withHistory('复制文本框', () => duplicateBox(layerId, boxId)); },
     onCenterSelectedBox(axis) { return centerSelectedBox(axis); },
+    /* 光照动画（F5）：预览开关与导出 */
+    onLightAnim(cfg) { applyLightAnim(cfg || {}); },
+    onExportLightAnim() { return exportLightAnim(); },
     onTextStats() { return textStats(); },
 
     /* ---- 快照 ---- */

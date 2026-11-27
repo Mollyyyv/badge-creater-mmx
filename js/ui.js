@@ -887,6 +887,22 @@
       if (!state.textSelection || !handlers.onSyncTextMaterial) return;
       handlers.onSyncTextMaterial(state.textSelection, 'all');
     });
+    /* 光照动画（F5）：预览开关 + 时长 + 导出 */
+    const animChk = $('chk-light-anim');
+    if (animChk) animChk.addEventListener('change', e => {
+      if (!handlers.onLightAnim) return;
+      const sec = $('light-anim-seconds');
+      handlers.onLightAnim({ play: e.target.checked, seconds: sec ? Number(sec.value) : undefined });
+    });
+    const animSec = $('light-anim-seconds');
+    if (animSec) animSec.addEventListener('change', e => {
+      if (handlers.onLightAnim) handlers.onLightAnim({ seconds: Number(e.target.value) });
+    });
+    const animExport = $('btn-light-anim-export');
+    if (animExport) animExport.addEventListener('click', () => {
+      if (handlers.onExportLightAnim) handlers.onExportLightAnim();
+    });
+
     /* 文本材质总开关（S2-5 逃生阀） */
     const matOn = $('chk-text-mat-on');
     if (matOn) matOn.addEventListener('change', e => {

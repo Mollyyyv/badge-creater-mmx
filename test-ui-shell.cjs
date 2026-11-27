@@ -143,5 +143,15 @@ ok(/maxLenRatio/.test(main) && /maxLenRatio/.test(ui), '状态字段 maxLenRatio
 ok(/id="text-shadow-readout"/.test(html) && /id="light-readout"/.test(html), '阴影/光照读数元素存在');
 ok(/azElFromPointer/.test(read('js/lighting.js')), 'lighting.js 提供 azElFromPointer 读数');
 
+/* 13. F5 光照动画接线（预览开关 / 时长 / 导出） */
+ok(/id="chk-light-anim"/.test(html) && /id="light-anim-seconds"/.test(html) && /id="btn-light-anim-export"/.test(html),
+  '光照动画控件（预览/时长/导出）存在');
+ok(/onLightAnim/.test(ui) && /onExportLightAnim/.test(ui), 'ui.js 转发 onLightAnim/onExportLightAnim');
+ok(/function startLightAnim/.test(main) && /function exportLightAnim/.test(main), 'main.js 提供光照动画预览与导出');
+ok(/captureFrame/.test(rendererSrc), 'renderer.js 提供 captureFrame（逐帧抓图）');
+ok(/animLight/.test(main) && /lightProviderCtx/.test(main) && /animLight \|\| state\.light/.test(main),
+  '预览光向走 animLight（不改 state.light）');
+ok(/js\/anim-export\.js/.test(html), 'index.html 引入 anim-export.js');
+
 console.log('\n' + pass + '/' + (pass + fail) + ' 通过');
 process.exit(fail ? 1 : 0);

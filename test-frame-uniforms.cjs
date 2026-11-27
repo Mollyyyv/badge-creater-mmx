@@ -55,7 +55,8 @@ ok(/NS\.shader\.frameUniforms\(u, ctx\)/.test(rendererSrc), 'renderer.tick 经 f
 ok(/function buildFrameCtx/.test(rendererSrc) && /lightProvider/.test(rendererSrc), 'renderer 有 lightProvider 注入点');
 ok(/NS\.renderer\.setLightProvider\(lightProviderCtx\)/.test(mainSrc), 'main 注入 lightProvider');
 ok(/NS\.renderer\.syncFrameUniforms\(\)/.test(mainSrc), 'main.sync 末尾立即同步一次帧级 uniform');
-ok(/NS\.lighting\.lightDirFromPointer\(state\.light\.px, state\.light\.py\)/.test(mainSrc), 'lightProvider 与 syncUniforms 同源（lightDirFromPointer）');
+ok(/NS\.lighting\.lightDirFromPointer\(src\.px, src\.py\)/.test(mainSrc) && /const src = animLight \|\| state\.light;/.test(mainSrc),
+  'lightProvider 与 syncUniforms 同源（lightDirFromPointer；F5 预览优先用 animLight）');
 ok(/NS\.shader\.frameUniforms\(exportFilter\.uniforms, [\s\S]{0,80}?\)/.test(exporterSrc) ||
   /shader\.frameUniforms\(/.test(exporterSrc), 'exporter 也经 frameUniforms（导出一致）');
 

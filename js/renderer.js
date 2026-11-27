@@ -797,6 +797,24 @@
     }
   }
 
+  /* 光照动画单帧（F5）：把当前图层根渲染到目标 canvas（不编码、不改 state）。
+   * target 为空时新建一张。供 anim-export 的 grabFrame 回调使用。 */
+  function captureFrame(target) {
+    if (!app || !layerRoot) return null;
+    try {
+      const src = app.renderer.extract.canvas(layerRoot);
+      const c = target || document.createElement('canvas');
+      if (c.width !== src.width) c.width = src.width;
+      if (c.height !== src.height) c.height = src.height;
+      const ctx = c.getContext('2d');
+      ctx.clearRect(0, 0, c.width, c.height);
+      ctx.drawImage(src, 0, 0);
+      return c;
+    } catch (e) {
+      return null;
+    }
+  }
+
   /* 边缘抗锯齿宽度（SDF 像素）：1.3 屏幕像素折算，限制在 [0.2, 4] 防止极端缩放闪烁 */
   function updateAa() {
     if (!sdfInfo || !wrapEl || !app) { aaPx = 1.3; return; }
@@ -808,7 +826,7 @@
 
   NS.renderer = {
     init, setSdf, setBaseSdf, setBaseInner, setPaint, setRegionTextures, clearSdf, fit, zoomBy, updateAa, viewCenter,
-    setTextTexture, setTextVisible, setPreviewAlpha,    readStats, diagnose, captureThumbnail, screenToSdfUv, setFillMode,
+    setTextTexture, setTextVisible, setPreviewAlpha,    readStats, diagnose, captureThumbnail, captureFrame, screenToSdfUv, setFillMode,
     setLayerVisibility, extentOf, setLightProvider, buildFrameCtx, syncFrameUniforms,
     setLayerAlpha, captureLayerThumbnail,
     setPreviewBox, updatePreviewBox, clearPreview, getViewMetrics, getViewUniforms,

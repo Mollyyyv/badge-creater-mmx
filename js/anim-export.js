@@ -12,6 +12,10 @@
   const NS = window.Badge = window.Badge || {};
 
   const LIMITS = { fps: [12, 24, 30], seconds: [1, 10], speed: [6, 180], maxFrames: 300 };
+  const MEDIA = {
+    candidates: ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'],
+    bitrate: 8e6,
+  };
 
   function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
 
@@ -48,9 +52,15 @@
   }
 
   /**
-   * 浏览器侧：导出 WebM（MediaRecorder）或 PNG 序列 zip。
-   * 失败一律回退并抛给调用方 toast；不修改 state。
-   * @param opts { state, seconds, fps, speed, elevation, onFrame(k, n), grabFrame() -> canvas }
+   * 浏览器侧：按帧渲染 → 编码 WebM（MediaRecorder + captureStream）。
+   *
+   * 关键点（与「导出第 k 帧 == 预览第 k 帧」的契约对齐）：
+   *   · 所有帧画在**同一张** canvas 上（captureStream 捕获的是这张 canvas 的实时内容）；
+   *   · grabFrame(p, k, n) 负责把第 k 帧画进这张 canvas（main 里用 renderer 单帧渲染 + putImageData）；
+   *   · 每帧 `await 帧时长`（fps 间隔），MediaRecorder 才能按时间轴采到每一帧。
+   *
+   * 失败（无 MediaRecorder / 不支持 mimeType / 录制异常）→ 返回 { ok:false } 由调用方 toast，
+   * 不抛异常、不修改 state。
    */
   async function exportAnimation(opts) {
     const o = opts || {};
@@ -58,40 +68,42 @@
     const fps = clamp(Number(o.fps) || 24, LIMITS.fps[0], LIMITS.fps[2]);
     const speed = clamp(Number(o.speed) || 36, LIMITS.speed[0], LIMITS.speed[1]);
     const n = frameCount(fps, sec);
-    const frames = [];
-    for (let k = 0; k < n; k++) {
-      const p = frameParams(k, fps, sec, speed);
-      const canvas = o.grabFrame ? o.grabFrame(p, k, n) : null;
-      if (canvas) frames.push({ k, canvas });
-      if (o.onFrame) o.onFrame(k, n);
+    const hasDoc = typeof document !== 'undefined' || !!window.document;
+    if (typeof window.MediaRecorder !== 'function' || !hasDoc ||
+        !window.HTMLCanvasElement || !window.HTMLCanvasElement.prototype.captureStream) {
+      return { ok: false, reason: 'no-mediarecorder', frames: n };
     }
-    if (!frames.length) return { ok: false, reason: 'empty' };
-    const canRec = typeof window.MediaRecorder === 'function' &&
-      typeof document !== 'undefined' && !!HTMLCanvasElement.prototype.captureStream;
-    if (canRec) {
-      try {
-        const c0 = frames[0].canvas;
-        const stream = c0.captureStream(fps);
-        const rec = new window.MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp9', videoBitsPerSecond: 8e6 });
-        const chunks = [];
-        rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
-        const done = new Promise(res => { rec.onstop = res; });
-        rec.start();
-        const track = stream.getVideoTracks()[0];
-        for (const fr of frames) {
-          /* 以帧作为 MediaStreamTrack 的输入：换 canvas 不通用，这里用 requestFrame 语义按帧写 */
-          if (track && track.requestFrame) track.requestFrame();
-          await new Promise(r => setTimeout(r, 1000 / fps));
-        }
-        rec.stop();
-        await done;
-        return { ok: true, method: 'webm', blob: new Blob(chunks, { type: 'video/webm' }), frames: n };
-      } catch (e) {
-        /* 回退到 PNG 序列 */
+    const canvas = o.canvas || (o.createCanvas ? o.createCanvas() : null);
+    if (!canvas) return { ok: false, reason: 'no-canvas', frames: n };
+    let stream = null;
+    let rec = null;
+    const chunks = [];
+    try {
+      const mime = MEDIA.candidates.find(mm => window.MediaRecorder.isTypeSupported && window.MediaRecorder.isTypeSupported(mm)) ||
+        'video/webm';
+      stream = canvas.captureStream(fps);
+      rec = new window.MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: MEDIA.bitrate });
+      rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+      const stopped = new Promise(resolve => { rec.onstop = resolve; });
+      rec.start();
+      for (let k = 0; k < n; k++) {
+        const p = frameParams(k, fps, sec, speed);
+        if (o.grabFrame) o.grabFrame(p, k, n);          // 把第 k 帧画进同一张 canvas
+        await new Promise(r => setTimeout(r, 1000 / fps));
+        if (o.onFrame) o.onFrame(k + 1, n);
       }
+      rec.stop();
+      await stopped;
+      const blob = new Blob(chunks, { type: 'video/webm' });
+      if (!blob.size) return { ok: false, reason: 'empty-blob', frames: n };
+      return { ok: true, method: 'webm', mime, blob, frames: n };
+    } catch (e) {
+      return { ok: false, reason: 'record-failed', error: String(e && e.message || e), frames: n };
+    } finally {
+      try { if (rec && rec.state !== 'inactive') rec.stop(); } catch (e2) { /* ignore */ }
+      try { if (stream) stream.getTracks().forEach(t => t.stop()); } catch (e3) { /* ignore */ }
     }
-    return { ok: true, method: 'png-sequence', frames: frames.map(f => f.canvas), count: n };
   }
 
-  NS.animExport = { LIMITS, frameCount, frameParams, azimuthToPointer, frameLightDir, exportAnimation };
+  NS.animExport = { LIMITS, MEDIA, frameCount, frameParams, azimuthToPointer, frameLightDir, exportAnimation };
 })();
