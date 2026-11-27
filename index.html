@@ -727,6 +727,13 @@ void main() {
     vec4 C = texture2D(uAlbedoTex, luv);
     float slot = clamp(uBoxMat, 0.0, 7.0);
     if (uTextMatOn < 0.5) slot = 7.0;      /* 平涂逃生阀：与主 Pass 同一规则，松手不跳变 */
+    /* 轮廓像素（F3）与主 Pass 同判：A=128 → 纯色轮廓 */
+    if (C.a > 0.3 && C.a < 0.7) {
+      float oPx = TP.r * uTextDistUv * 2048.0;
+      vec3 ocol = C.rgb * (0.9 + 0.1 * smoothstep(0.0, 4.0, oPx));
+      gl_FragColor = vec4(ocol * a, a);
+      return;
+    }
     if (slot >= 6.5) {
       /* 平涂无材质 + 方向随主光的软阴影（与主 Pass 同式，9 点采样） */
       vec3 flatBase = (uTextColorOn > 0.5 && C.a > 0.5) ? C.rgb : vec3(0.6);
@@ -774,6 +781,14 @@ void main() {
     if (a <= 0.004) { gl_FragColor = vec4(0.0); return; }
     /* 底板裁切（与图案一致，遵循 uClipMode） */
     if (sharedClipDist(badgeUv) <= -uAaPx) { gl_FragColor = vec4(0.0); return; }
+    vec4 C = texture2D(uAlbedoTex, tc);
+    /* 轮廓像素（F3）：颜色图 A=128 表示纯向外扩的底色圈，走纯色 + 轻微明暗，不参与材质 */
+    if (C.a > 0.3 && C.a < 0.7) {
+      float oPx = T.r * uTextDistUv * 2048.0;
+      vec3 ocol = C.rgb * (0.9 + 0.1 * smoothstep(0.0, 4.0, oPx));
+      gl_FragColor = vec4(ocol * a, a);
+      return;
+    }
     /* 字面内部法线：由距离场高度差求（4 邻域 + 主采样），与图案 heightAt 同式。
      * 旧实现只用法线梯度，字面内部是平法线，金属材质只剩环境色 */
     float e = uTextNormalKernel / max(uTextTexSize, 1.0);
@@ -784,7 +799,6 @@ void main() {
     vec3 N = normalize(vec3(-(hR - hL), -(hU - hD), uEps * 2.0 / uDepthScale));
     float slot = clamp(floor(T.g * 255.0 + 0.5), 0.0, 7.0);
     if (uTextMatOn < 0.5) slot = 7.0;      /* 平涂逃生阀 */
-    vec4 C = texture2D(uAlbedoTex, tc);
     if (slot >= 6.5) {
       /* 平涂无材质 + 方向随主光的软阴影（9 点采样，无硬门限） */
       vec3 flatBase = (uTextColorOn > 0.5 && C.a > 0.5) ? C.rgb : vec3(0.6);
@@ -1285,7 +1299,10 @@ void main() {
           <div class="ctrl-row">
             <span class="lbl">材质槽</span>
             <select id="sel-text-material" style="flex:1"></select>
+            <button type="button" class="btn" id="btn-text-mat-layer" title="把当前框材质同步到同层其余文本框">同层</button>
+            <button type="button" class="btn" id="btn-text-mat-all" title="把当前框材质同步到全部文本层">全部</button>
           </div>
+          <label class="check-row"><input type="checkbox" id="chk-text-mat-on" checked> 材质光照（关闭 = 全部按平涂渲染）</label>
           <div id="text-shadow-row" style="display:none">
             <div class="ctrl-row">
               <span class="lbl">平涂阴影</span>
@@ -1344,6 +1361,13 @@ void main() {
             <span class="lbl">描边</span>
             <input type="number" class="num" id="text-stroke-w" min="0" max="24" step="1" style="width:56px">
             <input type="color" id="text-stroke-color">
+          </div>
+          <div class="ctrl-row">
+            <span class="lbl">轮廓</span>
+            <label class="chk-inline"><input type="checkbox" id="chk-text-outline"> 外扩</label>
+            <input type="number" class="num" id="text-outline-w" min="0" max="24" step="1" value="6"
+              style="width:56px" title="轮廓宽度 px@2048（纯向外扩，不占字宽）">
+            <input type="color" id="text-outline-color" value="#000000" title="轮廓颜色">
           </div>
           <label class="check-row"><input type="checkbox" id="text-autoshrink"> 最小字号保护（autoShrink）</label>
           <div class="fill-hint" id="text-status">尚无文本图层：点上方模板或「新建空层」</div>

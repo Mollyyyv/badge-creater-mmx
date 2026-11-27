@@ -2157,6 +2157,10 @@
         sync();
         NS.ui.updateLayerBar();
         break;
+      case 'textMatOn':
+        /* 文本材质总开关（S2-5）：纯 uniform，不重烘、不改模型 */
+        state.textMatOn = !!value;
+        break;
       case 'baseVisible':
         state.baseVisible = !!value;
         NS.ui.updateLayerBar();

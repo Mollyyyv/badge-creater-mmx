@@ -141,6 +141,8 @@
       /* 外观 */
       fill: { type: 'solid', color: '#ffcc66' },
       stroke: { width: 0, color: '#000000' },
+      /* 轮廓（F3）：纯向外扩的底色圈，不占字面宽度；默认关闭 */
+      outline: { on: false, width: 6, color: '#000000' },
       shadow: { blur: 0, dx: 0, dy: 0, color: '#000000', alpha: 0.35 },
       material: 0,
       heightOffset: 0.2,
@@ -533,6 +535,10 @@
     const st = b.stroke = Object.assign({ width: 0, color: '#000000' }, b.stroke || {});
     st.width = clamp(st.width, 0, 24, 0);
     st.color = hex(st.color, '#000000');
+    const ol = b.outline = Object.assign({ on: false, width: 6, color: '#000000' }, b.outline || {});
+    ol.on = ol.on === true;
+    ol.width = clamp(ol.width, 0, 24, 6);
+    ol.color = hex(ol.color, '#000000');
     const sh = b.shadow = Object.assign({ blur: 0, dx: 0, dy: 0, color: '#000000', alpha: 0.35 }, b.shadow || {});
     sh.blur = clamp(sh.blur, 0, 40, 0);
     sh.dx = clamp(sh.dx, -40, 40, 0);
@@ -550,6 +556,10 @@
     }
 
     b.material = Math.round(clamp(b.material, 0, 7, 0));
+    /* 平涂声明式别名（方案 3.3）：materialFx='flat' ⇔ material=7，幂等 */
+    if (b.materialFx === 'flat') b.material = 7;
+    else if (b.material === 7) b.materialFx = 'flat';
+    else delete b.materialFx;
     b.heightOffset = clamp(b.heightOffset, 0, 1, 0.2);
     b.fit = b.fit === 'fixed' ? 'fixed' : (b.fit === 'text' ? 'text' : (b.content ? 'fixed' : 'text'));
     b.legacy = b.legacy && typeof b.legacy === 'object' ? b.legacy : {};
@@ -606,6 +616,7 @@
     return JSON.stringify([
       b.content, b.font, b.weight, b.fontSize, b.letterSpacing, b.lineHeight,
       b.align, b.valign, b.autoShrink, b.overflow, b.fill, b.stroke, b.shadow,
+      b.outline,
       b.layout, b.fit, b.stretchX, b.stretchY, b.rect && b.rect.w, b.rect && b.rect.h,
     ]);
   }

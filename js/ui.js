@@ -523,6 +523,7 @@
     if (orientSel && document.activeElement !== orientSel) orientSel.value = lay.orientation || 'out';
     $('sel-text-overflow').value = bx.overflow || 'shrink';
     $('sel-text-material').value = String(bx.material || 0);
+    if ($('chk-text-mat-on')) $('chk-text-mat-on').checked = state.textMatOn !== false;
     updateTextShadowRow(bx.material || 0);
     const fontSel = $('sel-text-font');
     if (fontSel) {
@@ -546,6 +547,10 @@
     $('text-grad-to').value = to.toLowerCase();
     $('text-stroke-w').value = (bx.stroke && bx.stroke.width) || 0;
     $('text-stroke-color').value = ((bx.stroke && bx.stroke.color) || '#000000').toLowerCase();
+    const ol = bx.outline || { on: false, width: 6, color: '#000000' };
+    if ($('chk-text-outline')) $('chk-text-outline').checked = ol.on === true;
+    if ($('text-outline-w')) $('text-outline-w').value = ol.width == null ? 6 : ol.width;
+    if ($('text-outline-color')) $('text-outline-color').value = String(ol.color || '#000000').toLowerCase();
     $('text-autoshrink').checked = !!(bx.autoShrink && bx.autoShrink.on);
 
     /* 滑块回填 */
@@ -630,7 +635,7 @@
       const b = el('button', 'btn');
       b.textContent = p.name;
       b.title = p.desc || ('新建：' + p.name);
-      b.dataset.presetId = p.id;
+      b.setAttribute('data-presetId', p.id);
       b.addEventListener('click', () => handlers.onAddTextLayerPreset(p.id));
       presetWrap.appendChild(b);
     }
@@ -865,6 +870,22 @@
       setP('material', +e.target.value);
       updateTextShadowRow(+e.target.value);
     });
+    /* 材质同步（F2）：把当前框材质复制到同层其余框 / 全部文本层 */
+    const syncSame = $('btn-text-mat-layer');
+    if (syncSame) syncSame.addEventListener('click', () => {
+      if (!state.textSelection || !handlers.onSyncTextMaterial) return;
+      handlers.onSyncTextMaterial(state.textSelection, 'layer');
+    });
+    const syncAll = $('btn-text-mat-all');
+    if (syncAll) syncAll.addEventListener('click', () => {
+      if (!state.textSelection || !handlers.onSyncTextMaterial) return;
+      handlers.onSyncTextMaterial(state.textSelection, 'all');
+    });
+    /* 文本材质总开关（S2-5 逃生阀） */
+    const matOn = $('chk-text-mat-on');
+    if (matOn) matOn.addEventListener('change', e => {
+      if (handlers.onParam) handlers.onParam('textMatOn', e.target.checked);
+    });
 
     /* 平涂阴影（全局一套，Q5）：仅材质槽 7 显示。切槽不重烘文本，纯 uniform。 */
     function onShadow(key, val) {
@@ -918,6 +939,11 @@
     });
     $('text-stroke-w').addEventListener('change', e => setP('stroke', { width: Math.max(0, +e.target.value || 0) }));
     $('text-stroke-color').addEventListener('input', e => setP('stroke', { color: e.target.value }));
+    /* 轮廓（F3）：纯向外扩的底色圈 */
+    if ($('chk-text-outline')) $('chk-text-outline').addEventListener('change', e => setP('outline', { on: e.target.checked }));
+    if ($('text-outline-w')) $('text-outline-w').addEventListener('change', e =>
+      setP('outline', { on: true, width: Math.max(0, Math.min(24, +e.target.value || 0)) }));
+    if ($('text-outline-color')) $('text-outline-color').addEventListener('input', e => setP('outline', { color: e.target.value }));
     $('text-autoshrink').addEventListener('change', e => setP('autoShrink', { on: e.target.checked }));
 
     /* 模板按钮未初始化前，层列表为空 */

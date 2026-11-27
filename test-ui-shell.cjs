@@ -125,5 +125,14 @@ ok(/getViewUniforms/.test(rendererSrc), 'renderer.js 导出 getViewUniforms');
 ok(/exportExtent/.test(main) && /extentOf/.test(exporterSrc), '导出使用并入文本的取景（exportExtent）');
 ok(/js\/text-extent\.js/.test(html), 'index.html 引入 text-extent.js');
 
+/* 11. S2/S4 新增控件（材质同步 / 材质光照开关 / 轮廓） */
+ok(/id="btn-text-mat-layer"/.test(html) && /id="btn-text-mat-all"/.test(html), '材质同步按钮（同层/全部）存在');
+ok(/id="chk-text-mat-on"/.test(html) && /textMatOn/.test(main), '文本材质总开关接线（chk-text-mat-on → textMatOn）');
+ok(/id="chk-text-outline"/.test(html) && /id="text-outline-w"/.test(html) && /id="text-outline-color"/.test(html),
+  '轮廓控件（开关/宽度/颜色）存在');
+ok(/setP\('outline'/.test(ui), 'ui.js 轮廓控件写回 outline 字段');
+ok(/getTextPresetsV2/.test(ui) && /onAddTextLayerPreset/.test(ui), 'ui.js 模板区使用 v2 预设');
+ok(/data-presetId|dataset\.presetId/.test(ui), '预设按钮带 data-presetId');
+
 console.log('\n' + pass + '/' + (pass + fail) + ' 通过');
 process.exit(fail ? 1 : 0);

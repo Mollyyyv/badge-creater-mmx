@@ -10,12 +10,14 @@
   const B = 2048;
   const PAD = 4;
 
-  /* 内容包围盒内边距：除基础 PAD 外，把描边半宽、阴影模糊/偏移算进来，
-   * 否则 fit=text 的框会裁掉描边/阴影，看起来“文字被框切断”。 */
+  /* 内容包围盒内边距：除基础 PAD 外，把描边半宽、轮廓全宽、阴影模糊/偏移算进来，
+   * 否则 fit=text 的框会裁掉描边/轮廓/阴影，看起来“文字被框切断”。 */
   function padOf(box) {
     const st = (box && box.stroke) || {};
     const sh = (box && box.shadow) || {};
-    const extra = (Number(st.width) || 0) / 2 +
+    const ol = (box && box.outline) || {};
+    const outlineW = (ol.on === true) ? (Number(ol.width) || 0) : 0;
+    const extra = (Number(st.width) || 0) / 2 + outlineW +
       (Number(sh.blur) || 0) / 2 +
       Math.max(Math.abs(Number(sh.dx) || 0), Math.abs(Number(sh.dy) || 0));
     return PAD + Math.ceil(Math.max(0, extra));

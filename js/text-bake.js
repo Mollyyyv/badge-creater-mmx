@@ -417,6 +417,53 @@
     return b;
   }
 
+  /* 轮廓（F3）：把字面像素向外扩 dil 像素写入颜色图。
+   * 只在「字面覆盖 alpha ≤ 8」的空像素上画，字面本身（A=255）保持不变 → 纯向外扩，不占字宽。
+   * 颜色图 A 三态：0 = 空、128 = 轮廓、255 = 字面（片元 isFace/isOutline 判定）。 */
+  function applyOutline(colorPixels, geometry, w, h, box, R) {
+    const ol = box && box.outline;
+    if (!ol || ol.on !== true) return 0;
+    const width = Number(ol.width) || 0;
+    if (!(width > 0)) return 0;
+    const dil = Math.max(1, Math.round(width * (R || 1024) / BASE));
+    const hex = String(ol.color || '#000000').replace('#', '');
+    const cr = parseInt(hex.slice(0, 2), 16) || 0;
+    const cg = parseInt(hex.slice(2, 4), 16) || 0;
+    const cb = parseInt(hex.slice(4, 6), 16) || 0;
+    /* 两遍膨胀（水平/垂直），等价于曼哈顿距离 ≤ dil 的圆盘近似，O(n·dil) */
+    const src = new Uint8Array(w * h);
+    for (let i = 0; i < w * h; i++) src[i] = geometry[i * 4 + 3] > 8 ? 1 : 0;
+    const tmp = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (src[y * w + x]) { tmp[y * w + x] = 1; continue; }
+        for (let k = 1; k <= dil; k++) {
+          const l = x - k, r = x + k;
+          if ((l >= 0 && src[y * w + l]) || (r < w && src[y * w + r])) { tmp[y * w + x] = 1; break; }
+        }
+      }
+    }
+    const dst = new Uint8Array(w * h);
+    for (let x = 0; x < w; x++) {
+      for (let y = 0; y < h; y++) {
+        if (tmp[y * w + x]) { dst[y * w + x] = 1; continue; }
+        for (let k = 1; k <= dil; k++) {
+          const u = y - k, d = y + k;
+          if ((u >= 0 && tmp[u * w + x]) || (d < h && tmp[d * w + x])) { dst[y * w + x] = 1; break; }
+        }
+      }
+    }
+    let painted = 0;
+    for (let i = 0; i < w * h; i++) {
+      if (!dst[i] || src[i]) continue;
+      const o = i * 4;
+      if (geometry[o + 3] > 8) continue;
+      colorPixels[o] = cr; colorPixels[o + 1] = cg; colorPixels[o + 2] = cb; colorPixels[o + 3] = 128;
+      painted++;
+    }
+    return painted;
+  }
+
   function bakeBox(box, maxSize, density) {
     /* 先排版：fit=text 会在这里把 rect 更新为内容包围盒 */
     const probe = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
@@ -463,8 +510,11 @@
 
     const img = ctx.getImageData(0, 0, bw, bh);
     const d = img.data;
-    /* 颜色图：保留 Canvas2D 烘焙的 RGB（fill/gradient/stroke），用于片元基色覆盖 */
+    /* 颜色图：保留 Canvas2D 烘焙的 RGB（fill/gradient/stroke），用于片元基色覆盖。
+     * 轮廓（F3）：在字面像素外扩 dil 像素，写入 A=128 + 轮廓色；
+     * 字面保持 A=255 —— 片元据此区分「字面走材质 / 轮廓走纯色」，不需要新纹理。 */
     const colorPixels = new Uint8ClampedArray(d);
+    applyOutline(colorPixels, d, bw, bh, box, R);
     const distInfo = distancePixels(d, bw, bh, R);
     const smoothDist = distInfo ? smoothDistanceField(distInfo.dist, bw, bh) : null;
     let coverage = 0, alphaMax = 0;
