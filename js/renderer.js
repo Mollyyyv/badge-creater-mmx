@@ -73,7 +73,48 @@
 
   function init(wrap) {
     wrapEl = wrap;
+
+    /* 前置检查：把「脚本没加载」与「WebGL 不可用」分开报错。
+     * 否则 PIXI 缺失时会抛 `Cannot read properties of undefined (reading 'init')`，
+     * 被 boot() 的 catch 误报成 WebGL 问题。 */
+    const P = (typeof window !== 'undefined' && window.PIXI) ? window.PIXI : null;
+    if (!P || !P.Application) {
+      const e = new Error('PixiJS 未加载（vendor/pixi-7.4.2.min.js）：请确认文件存在，'
+        + '且直接用浏览器打开 index.html（部分环境拦截 file:// 下的脚本）');
+      e.code = 'NO_PIXI';
+      throw e;
+    }
+    if (typeof NS.shader === 'undefined' || !NS.shader || typeof NS.shader.configurePixi !== 'function') {
+      const e = new Error('js/shader.js 未加载或导出缺失（NS.shader）');
+      e.code = 'NO_SHADER';
+      throw e;
+    }
+    if (!wrap) {
+      const e = new Error('缺少画布容器 #canvas-wrap');
+      e.code = 'NO_WRAP';
+      throw e;
+    }
+
     NS.shader.configurePixi();
+
+    /* WebGL 能力探测：手工建一个临时上下文，失败时给出明确原因 */
+    try {
+      const probe = document.createElement('canvas');
+      const gl = probe.getContext('webgl') || probe.getContext('experimental-webgl');
+      if (!gl) {
+        const e = new Error('WebGL 不可用：浏览器未启用 WebGL 或显卡驱动被禁用'
+          + '（chrome://gpu 可查看；远程桌面/精简虚拟机常见）');
+        e.code = 'NO_WEBGL';
+        throw e;
+      }
+      const lose = gl.getExtension('WEBGL_lose_context');
+      if (lose) lose.loseContext();
+    } catch (err) {
+      if (err && err.code) throw err;
+      const e = new Error('WebGL 不可用：' + (err && err.message ? err.message : String(err)));
+      e.code = 'NO_WEBGL';
+      throw e;
+    }
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = Math.max(1, wrap.clientWidth);
@@ -824,10 +865,15 @@
     if (onViewChange) onViewChange();
   }
 
+  /* 光照源注入：main 每帧提供 { lightDir, fillDir }，renderer 只读不写 state */
+  function setLightProviderImpl(fn) {
+    lightProvider = typeof fn === 'function' ? fn : null;
+  }
+
   NS.renderer = {
     init, setSdf, setBaseSdf, setBaseInner, setPaint, setRegionTextures, clearSdf, fit, zoomBy, updateAa, viewCenter,
     setTextTexture, setTextVisible, setPreviewAlpha,    readStats, diagnose, captureThumbnail, captureFrame, screenToSdfUv, setFillMode,
-    setLayerVisibility, extentOf, setLightProvider, buildFrameCtx, syncFrameUniforms,
+    setLayerVisibility, extentOf, setLightProvider: setLightProviderImpl, buildFrameCtx, syncFrameUniforms,
     setLayerAlpha, captureLayerThumbnail,
     setPreviewBox, updatePreviewBox, clearPreview, getViewMetrics, getViewUniforms,
     get previewUniforms() { return previewFilter ? previewFilter.uniforms : previewUniforms; },

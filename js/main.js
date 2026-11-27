@@ -3078,16 +3078,101 @@
 
   let rendererReady = false;
 
+  /* 启动所需模块清单：名字 → 判定函数（返回 true 表示可用）。
+   * 任何一条为 false 都说明对应 <script> 没加载成功（路径错 / file:// 被拦 / 语法错误中断后续），
+   * 此时不能继续裸调 NS.x.init，否则只会得到 `Cannot read properties of undefined (reading 'init')`。 */
+  function moduleSpec() {
+    return [
+      ['ui', () => !!(NS.ui && typeof NS.ui.init === 'function')], 'js/ui.js',
+      ['ai', () => !!(NS.ai && typeof NS.ai.init === 'function')], 'js/ai.js',
+      ['renderer', () => !!(NS.renderer && typeof NS.renderer.init === 'function')], 'js/renderer.js',
+      ['shader', () => !!(NS.shader && typeof NS.shader.createUniforms === 'function')], 'js/shader.js',
+      ['materials', () => !!(NS.materials && NS.materials.PRESETS)], 'js/materials.js',
+      ['lighting', () => !!(NS.lighting && typeof NS.lighting.fillDirFrom === 'function')], 'js/lighting.js',
+      ['textLayers', () => !!(NS.textLayers && typeof NS.textLayers.serialize === 'function')], 'js/text-layers.js',
+      ['textBake', () => !!(NS.textBake && typeof NS.textBake.compositeAtlas === 'function')], 'js/text-bake.js',
+      ['exporter', () => !!(NS.exporter && typeof NS.exporter.exportPng === 'function')], 'js/exporter.js',
+      ['help', () => !!NS.help], 'js/help.js',
+      ['palettes', () => !!NS.palettes], 'js/palettes.js',
+    ];
+  }
+
+  /* 返回 { ok, missing: [{ name, file }], broken: [...NS 存在但导出缺失] } */
+  function checkModules() {
+    const list = moduleSpec();
+    const missing = [];
+    const broken = [];
+    for (let i = 0; i < list.length; i += 2) {
+      const name = list[i][0];
+      const test = list[i][1];
+      const file = list[i + 1];
+      if (!NS[name]) { missing.push({ name, file }); continue; }
+      let good = false;
+      try { good = !!test(); } catch (e) { good = false; }
+      if (!good) broken.push({ name, file });
+    }
+    const pixi = !!window.PIXI;
+    return {
+      ok: missing.length === 0 && broken.length === 0 && pixi,
+      missing, broken, pixi,
+    };
+  }
+
+  function describeModuleProblem(rep) {
+    const parts = [];
+    if (!rep.pixi) parts.push('vendor/pixi-7.4.2.min.js');
+    rep.missing.forEach(m => parts.push(`${m.file}（NS.${m.name} 未定义）`));
+    rep.broken.forEach(m => parts.push(`${m.file}（NS.${m.name} 已存在但导出不完整）`));
+    return parts.join('、');
+  }
+
+  /* 统一致命错误出口：控制台留原始异常 + 状态栏/日志/toast 三处可见 */
+  function fatal(title, err) {
+    const detail = err && err.message ? err.message : String(err);
+    const code = err && err.code ? ` [${err.code}]` : '';
+    if (typeof console !== 'undefined') console.error('[boot] ' + title + code, err);
+    try { NS.ui && NS.ui.appendLog && NS.ui.appendLog(title + '：' + detail); } catch (e) { /* 忽略 */ }
+    try { NS.ui && NS.ui.setStatus && NS.ui.setStatus(title + '：' + detail); } catch (e) { /* 忽略 */ }
+    try { NS.ui && NS.ui.toast && NS.ui.toast(title + '：' + detail, true); } catch (e) { /* 忽略 */ }
+  }
+
   function boot() {
-    NS.ui.init(state, handlers);
-    NS.ai.init(state, handlers);
+    if (!NS.ui || typeof NS.ui.init !== 'function') {
+      /* ui 自身缺失：连 toast 都没有，只能写 DOM 与 console */
+      const msg = 'JS 模块加载失败：' + describeModuleProblem(checkModules())
+        + '。请确认用浏览器直接打开 index.html，且 js/ 与 vendor/ 目录完整。';
+      if (typeof console !== 'undefined') console.error('[boot] ' + msg);
+      const box = document.getElementById('boot-error');
+      if (box) { box.hidden = false; box.textContent = msg; }
+      return;
+    }
+
+    const rep = checkModules();
+    if (!rep.ok) {
+      fatal('启动中止：模块加载失败', new Error(describeModuleProblem(rep)
+        + '。常见原因：直接用浏览器打开本地 index.html 时部分环境拦截 file:// 下的脚本，'
+        + '或 js/ 目录文件缺失；建议用本地静态服务器打开，或核对上述文件是否存在'));
+      return;
+    }
+
+    try {
+      NS.ui.init(state, handlers);
+      NS.ai.init(state, handlers);
+    } catch (err) {
+      fatal('界面初始化失败', err);
+      return;
+    }
     refreshSnapshotUi(null);
     NS.ui.setStatus('正在初始化 PixiJS 渲染器…');
     try {
       NS.renderer.init(document.getElementById('canvas-wrap'));
     } catch (err) {
-      NS.ui.toast('PixiJS 初始化失败：' + err.message + '（请检查浏览器 WebGL 支持）', true);
-      NS.ui.setStatus('渲染器不可用：' + err.message);
+      /* 这里只剩三种真实原因：Pixi 未加载 / WebGL 不可用 / 渲染器内部异常，文案随 code 区分 */
+      if (err && err.code === 'NO_PIXI') fatal('PixiJS 未加载', err);
+      else if (err && err.code === 'NO_WEBGL') fatal('渲染器无法创建（WebGL 不可用）', err);
+      else if (err && err.code === 'NO_SHADER') fatal('着色器模块未加载', err);
+      else if (err && err.code === 'NO_WRAP') fatal('画布容器缺失', err);
+      else fatal('PixiJS 初始化失败', err);
       return;
     }
     rendererReady = true;
@@ -3150,6 +3235,8 @@
   NS.lightDirFromPointer = (px, py) => NS.lighting.lightDirFromPointer(px, py);
   NS.exportExtent = exportExtent;
   NS.litDebug = { lightProviderCtx, textNeedsLocate };
+  /* 启动诊断：控制台可 `Badge.boot.checkModules()` 自查哪个脚本没加载 */
+  NS.boot = { checkModules, describeModuleProblem };
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', boot);

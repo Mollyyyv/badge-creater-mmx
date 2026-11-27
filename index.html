@@ -943,6 +943,8 @@ void main() {
 </head>
 <body>
 <div class="app">
+  <!-- 启动失败出口：脚本加载失败 / 模块缺失 / WebGL 不可用时在此点名，避免只剩一句 TypeError -->
+  <div id="boot-error" class="boot-error" role="alert" hidden></div>
   <header class="topbar">
     <button class="btn ghost nav-back" id="btn-back" title="返回砺安平台">‹ 返回砺安平台</button>
     <div class="brand">徽章渲染工作台<span class="brand-sub">砺安 · 徽章伪 3D</span></div>
@@ -1609,46 +1611,70 @@ void main() {
 
 <div id="param-stash" hidden></div>
 
-<script src="vendor/pixi-7.4.2.min.js"></script>
-<script src="js/matrix.js"></script>
-<script src="js/parse-svg-path.js"></script>
-<script src="js/svg-path-contours.js"></script>
-<script src="js/svg-parser.js"></script>
-<script src="js/contours.js"></script>
-<script src="js/albedo.js"></script>
-<script src="js/sdf.js"></script>
-<script src="js/stroke-sdf.js"></script>
-<script src="js/base-sdf.js"></script>
-<script src="js/fonts.js"></script>
-<script src="js/text-layout.js"></script>
-<script src="js/text-layout-v4.js"></script>
-<script src="js/text-warp.js"></script>
-<script src="js/text-layers.js"></script>
-<script src="js/text-commit.js"></script>
-<script src="js/text-bake.js"></script>
-<script src="js/text-atlas.js"></script>
-<script src="js/text-extent.js"></script>
-<script src="js/text-shadow.js"></script>
-<script src="js/anim-export.js"></script>
-<script src="js/history.js"></script>
-<script src="js/layer-thumb.js"></script>
-<script src="js/context-menu.js"></script>
-<script src="js/layer-stack.js"></script>
-<script src="js/text-gesture.js"></script>
-<script src="js/selection-overlay.js"></script>
-<script src="js/region-fill.js"></script>
-<script src="js/regionize.js"></script>
-<script src="js/materials.js"></script>
-<script src="js/lighting.js"></script>
-<script src="js/shader.js"></script>
-<script src="js/renderer.js"></script>
-<script src="js/export-config.js"></script>
-<script src="js/exporter.js"></script>
-<script src="js/sample-svg.js"></script>
-<script src="js/help.js"></script>
-<script src="js/palettes.js"></script>
-<script src="js/ui.js"></script>
-<script src="js/ai.js"></script>
-<script src="js/main.js"></script>
+<script>
+/* 启动期脚本加载失败可见化：js/ 下任何一个 <script> 加载失败（路径错 / file:// 被拦 / 文件缺失），
+ * 在这里就被点名，而不是等 main.js 里出现 `Cannot read properties of undefined (reading 'init')`。
+ * 必须在其它 <script> 之前定义 window.__bootScriptError。 */
+window.__bootScriptError = (function () {
+  var listed = [];
+  var shown = false;
+  function render() {
+    var box = document.getElementById('boot-error');
+    if (!box) return;
+    box.hidden = false;
+    box.textContent = '脚本加载失败：' + listed.join('、')
+      + '\n请确认这些文件存在，并且用浏览器直接打开 index.html（部分环境拦截 file:// 下的脚本，'
+      + '可改用本地静态服务器，例如 `python -m http.server` 后访问 http://127.0.0.1:8000/）。';
+  }
+  return function (src) {
+    if (listed.indexOf(src) < 0) listed.push(src);
+    if (typeof console !== 'undefined') console.error('[boot] 脚本加载失败: ' + src);
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', render, { once: true });
+    } else if (!shown) { shown = true; render(); }
+  };
+})();
+</script>
+<script src="vendor/pixi-7.4.2.min.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/matrix.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/parse-svg-path.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/svg-path-contours.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/svg-parser.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/contours.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/albedo.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/sdf.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/stroke-sdf.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/base-sdf.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/fonts.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/text-layout.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/text-layout-v4.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/text-warp.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/text-layers.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/text-commit.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/text-bake.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/text-atlas.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/text-extent.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/text-shadow.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/anim-export.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/history.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/layer-thumb.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/context-menu.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/layer-stack.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/text-gesture.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/selection-overlay.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/region-fill.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/regionize.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/materials.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/lighting.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/shader.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/renderer.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/export-config.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/exporter.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/sample-svg.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/help.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/palettes.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/ui.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/ai.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/main.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 </body>
 </html>

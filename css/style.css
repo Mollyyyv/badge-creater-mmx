@@ -627,6 +627,23 @@ select:focus { outline: none; border-color: var(--accent); }
 .toast.warn { border-left: 4px solid var(--amber); }
 .toast.err { border-left: 4px solid var(--accent); }
 
+/* 启动失败横幅：常驻可见（不像 toast 会自动消失），可选中复制文本便于反馈 */
+.boot-error {
+  margin: 10px 12px 0;
+  padding: 10px 14px;
+  border: 1px solid #e9b2b2;
+  border-left: 4px solid var(--accent);
+  border-radius: 8px;
+  background: #fff6f6;
+  color: #8a2b2b;
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  z-index: 70;
+}
+
 .modal-mask {
   position: fixed; inset: 0; z-index: 70;
   background: rgba(16, 24, 40, .38);
