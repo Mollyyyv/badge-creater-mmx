@@ -309,6 +309,26 @@ void main(void) {
     return list;
   }
 
+  /**
+   * 帧级 uniform（唯一写入口，S2-3）：光照方向 / 时间 / 抗锯齿宽度 / 相机。
+   * 预览四套过滤器（图案/底板/文本/单框预览）与导出三套过滤器都必须经它写，
+   * 否则会出现「文本 Pass 的 uLightDir 停在默认值、拖光照毫无反应」这类漂移。
+   * @param {object} u 目标 uniform 对象
+   * @param {{lightDir:number[], fillDir:number[], time:number, aaPx:number, viewScale:number[], viewOffset:number[]}} ctx
+   * @returns 写入的键清单（便于单测）
+   */
+  function frameUniforms(u, ctx) {
+    if (!u) return null;
+    const c = ctx || {};
+    if (Array.isArray(c.lightDir) && c.lightDir.length === 3) u.uLightDir = c.lightDir;
+    if (Array.isArray(c.fillDir) && c.fillDir.length === 3) u.uFillDir = c.fillDir;
+    if (typeof c.time === 'number' && isFinite(c.time)) u.uTime = c.time;
+    if (typeof c.aaPx === 'number' && isFinite(c.aaPx)) u.uAaPx = c.aaPx;
+    if (Array.isArray(c.viewScale) && c.viewScale.length === 2) u.uViewScale = c.viewScale;
+    if (Array.isArray(c.viewOffset) && c.viewOffset.length === 2) u.uViewOffset = c.viewOffset;
+    return { uLightDir: u.uLightDir, uFillDir: u.uFillDir, uTime: u.uTime, uAaPx: u.uAaPx, uViewScale: u.uViewScale, uViewOffset: u.uViewOffset };
+  }
+
   /* GLSL smoothstep 的 JS 等价（用于 uniform 侧一次性计算） */
   function smooth(a, b, x) {
     const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
@@ -399,5 +419,5 @@ void main(void) {
     }
   }
 
-  NS.shader = { VERTEX_SRC, readFragmentSrc, stripPrecisionLine, configurePixi, createUniforms, syncUniforms, syncTextLayers, textMatUniforms, selfCheck };
+  NS.shader = { VERTEX_SRC, readFragmentSrc, stripPrecisionLine, configurePixi, createUniforms, syncUniforms, frameUniforms, syncTextLayers, textMatUniforms, selfCheck };
 })();

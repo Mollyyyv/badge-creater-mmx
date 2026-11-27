@@ -309,8 +309,16 @@
     else if (dbg === 1 || dbg === 2) pv = false;
     NS.renderer.setLayerVisibility(pv, bv);
     if (NS.selectionOverlay) NS.selectionOverlay.sync();
+    /* 帧级 uniform 立即同步一次（S2-3：pause 后首帧与拖动光照时都不依赖 ticker） */
+    if (NS.renderer.syncFrameUniforms) NS.renderer.syncFrameUniforms();
     /* 文字出视口时给出「定位到文字」提示（S1-4） */
     if (NS.ui.setTextLocateHint) NS.ui.setTextLocateHint(textNeedsLocate());
+  }
+
+  /* 光照来源（注入给 renderer，与 syncUniforms 同源）：主光/补光方向 */
+  function lightProviderCtx() {
+    const dir = NS.lighting.lightDirFromPointer(state.light.px, state.light.py);
+    return { lightDir: dir, fillDir: NS.lighting.fillDirFrom(dir) };
   }
 
   /* ================= 文本图层（uPass=2，框级烘焙 / 合成） ================= */
@@ -2792,6 +2800,8 @@
     NS.renderer.onLayerDragEnd = endTextDrag;
     NS.renderer.onOverlayPointerDown = onOverlayPointerDown;
     NS.renderer.extentProvider = layerExtent;
+    /* 光照来源注入（S2-3）：tick 每帧从 state.light 取方向，与图案层 syncUniforms 同一函数 */
+    NS.renderer.setLightProvider(lightProviderCtx);
     initShortcuts();
     NS.ui.resetAll();
     loadSvg(NS.sampleSvg, '内置示例.svg');

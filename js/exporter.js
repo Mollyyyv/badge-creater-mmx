@@ -464,10 +464,18 @@
       }
       const span = Math.max(ext[2] - ext[0], ext[3] - ext[1]) * 1.04;
       const ccx = (ext[0] + ext[2]) / 2, ccy = (ext[1] + ext[3]) / 2;
+      /* 帧级 uniform 走同一单点（S2-3）：导出相机 + 光照 + 时间，与预览同一函数 */
+      const dir = NS.lighting.lightDirFromPointer(state.light.px, state.light.py);
+      const frameCtx = {
+        lightDir: dir,
+        fillDir: NS.lighting.fillDirFrom(dir),
+        time: 1.0,
+        aaPx: 1.3,
+        viewScale: [1 / span, 1 / span],
+        viewOffset: [0.5 - ccx / span, 0.5 - ccy / span],
+      };
       [exportFilter.uniforms, exportBaseFilter.uniforms, exportTextFilter.uniforms].forEach(u => {
-        u.uViewScale = [1 / span, 1 / span];
-        u.uViewOffset = [0.5 - ccx / span, 0.5 - ccy / span];
-        u.uTime = 1.0;
+        NS.shader.frameUniforms(u, frameCtx);
       });
       /* 填色开关以「本次是否真的上传了纹理」为准，避免占位白纹理被当成填色 */
       exportFilter.uniforms.uPaintOn = exportPaintTexture ? 1 : 0;

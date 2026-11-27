@@ -53,6 +53,7 @@
   let onLayerZoom = null;     /* 滚轮缩放当前图层（f, clientX, clientY） */
   let onLayerDrag = null;     /* 拖拽移动当前图层（dx, dy CSS 像素） */
   let extentProvider = null;  /* 返回徽章 UV 的取景包围盒 [x0,y0,x1,y1] */
+  let lightProvider = null;   /* () => { lightDir:[x,y,z], fillDir:[x,y,z] }（main 注入，与 syncUniforms 同源） */
   let fillMode = false;
   let showPattern = true;
   let showBase = true;
@@ -267,12 +268,39 @@
     if (!app || !filter) return;
     const view = computeView();
     const t = (performance.now() - t0) / 1000;
+    /* 帧级 uniform 统一经 frameUniforms 写入（S2-3）：四套预览过滤器拿到的光照/相机
+     * 由同一函数、同一时刻给出，杜绝「文本/预览 Pass 的 uLightDir 从未被写」这类漂移 */
+    const ctx = buildFrameCtx(t, view);
     [uniforms, baseUniforms, textUniforms, previewUniforms].forEach(u => {
       u.uTime = t;
       u.uAaPx = aaPx;
       u.uViewScale = view.scale;
       u.uViewOffset = view.offset;
+      if (lightProvider) NS.shader.frameUniforms(u, ctx);
     });
+  }
+
+  /* 组装帧级 uniform 上下文（供 tick 与 main.sync 复用） */
+  function buildFrameCtx(time, view) {
+    const light = lightProvider ? (lightProvider() || {}) : null;
+    return {
+      lightDir: light && light.lightDir ? light.lightDir : [0, 0, 1],
+      fillDir: light && light.fillDir ? light.fillDir : [0, 0, 1],
+      time: time == null ? 0 : time,
+      aaPx: aaPx,
+      viewScale: (view || computeView()).scale,
+      viewOffset: (view || computeView()).offset,
+    };
+  }
+
+  /* 立即对四套预览过滤器写一次帧级 uniform（不依赖 ticker，pause 后首帧也正确） */
+  function syncFrameUniforms(time) {
+    const view = computeView();
+    const ctx = buildFrameCtx(time == null ? (performance.now() - t0) / 1000 : time, view);
+    [uniforms, baseUniforms, textUniforms, previewUniforms].forEach(u => {
+      if (lightProvider) NS.shader.frameUniforms(u, ctx);
+    });
+    return ctx;
   }
 
   /* 相机：徽章 UV（0..1）在屏幕上的缩放与偏移（CSS 像素 / 屏幕归一化） */
@@ -781,7 +809,7 @@
   NS.renderer = {
     init, setSdf, setBaseSdf, setBaseInner, setPaint, setRegionTextures, clearSdf, fit, zoomBy, updateAa, viewCenter,
     setTextTexture, setTextVisible, setPreviewAlpha,    readStats, diagnose, captureThumbnail, screenToSdfUv, setFillMode,
-    setLayerVisibility, extentOf,
+    setLayerVisibility, extentOf, setLightProvider, buildFrameCtx, syncFrameUniforms,
     setLayerAlpha, captureLayerThumbnail,
     setPreviewBox, updatePreviewBox, clearPreview, getViewMetrics, getViewUniforms,
     get previewUniforms() { return previewFilter ? previewFilter.uniforms : previewUniforms; },
@@ -805,5 +833,6 @@
     set onLayerZoom(fn) { onLayerZoom = fn; },
     set onLayerDrag(fn) { onLayerDrag = fn; },
     set extentProvider(fn) { extentProvider = fn; },
+    setLightProvider(fn) { lightProvider = typeof fn === 'function' ? fn : null; },
   };
 })();
