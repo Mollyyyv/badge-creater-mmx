@@ -24,5 +24,17 @@
       const len = Math.hypot(mainDir[0], mainDir[1]) || 1;
       return [-mainDir[0] / len * ce, -mainDir[1] / len * ce, se];
     },
+
+    /* 光照盘读数（纯函数）：方位角（0° = 正上，顺时针为正）/ 仰角（0..90°） */
+    azElFromPointer(px, py) {
+      const x = px, y = py;                  /* 光照盘：y 向下 */
+      let az;
+      /* 屏幕 y 向下：正上方指针 (0,-1) → 0°，右侧 (1,0) → 90°，正下方 (0,1) → 180°，左侧 → -90° */
+      if (Math.abs(x) < 1e-9 && Math.abs(y) < 1e-9) az = 0;
+      else az = Math.atan2(x, -y) * 180 / Math.PI;
+      if (Math.abs(az) > 180) az = az - Math.sign(az) * 360;
+      const r = Math.min(1, Math.hypot(px, py));
+      return { azimuth: az, elevation: 90 - r * 90 };
+    },
   };
 })();

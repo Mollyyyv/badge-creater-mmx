@@ -200,12 +200,14 @@ uniform float uTextColorOn;
 uniform float uTextDistUv;       /* R 通道距离的 UV 归一化上限（默认 0.05） */
 uniform float uTextHeightScale;  /* heightOffset(0..1) → px@2048 */
 uniform float uTextNormalKernel; /* 法线中心差分步长（px@文本图，默认 1.5） */
-/* 平涂无材质（slot 7）软阴影：方向由 uLightDir 派生，长度/软边/透明度/颜色由下面这些控制 */
+/* 平涂无材质（slot 7）阴影：方向由 uLightDir 派生；长度 = LenMax×LenScale×tan(仰角)，见 textShadowProj */
 uniform float uTextShadowOn;
-uniform float uTextShadowLen;    /* px@2048 */
-uniform float uTextShadowSoft;   /* px@2048 */
-uniform float uTextShadowAlpha;  /* 0..0.6 */
+uniform float uTextShadowLenMax;   /* 最大投影长度 px@2048（= maxLenRatio × 80，默认 48） */
+uniform float uTextShadowLenScale; /* 字号缩放 = clamp(maxFontSize/96, 0.5, 2) */
+uniform float uTextShadowBlur;     /* 0..1 拖影软度（步数 4..8 + 角度环绕） */
+uniform float uTextShadowAlpha;    /* 0..0.8 */
 uniform vec3 uTextShadowColor;
+uniform vec2 uTextShadowOffset;    /* ±1 附加偏移（×半个拖影长度） */
 uniform float uTextOn;   // 1 = 合成图就绪（无文本层时 0，Pass 直接输出透明）
 /* 文本材质总开关（S2-5）：1 = 槽 0/1..6 走材质光照、7 = 平涂；0 = 全部按平涂（逃生阀） */
 uniform float uTextMatOn;
@@ -642,26 +644,55 @@ vec3 textShade(vec2 badgeUv, vec2 luv, float dPx, vec3 N, Mat mt) {
   return facetEnhance(badgeUv, luv, dPx, N, col, mt);
 }
 
-/* 平涂（slot 7）软阴影：9 点环形高斯近似，采样文本合成图 alpha。
- * uv     ：文本 atlas UV（不含阴影偏移）
- * off    ：阴影偏移（atlas UV，已含长度与仰角）
- * blur   ：模糊半径（atlas UV）
- * WebGL1 安全：同一 sampler 多次采样，不新增纹理单元。 */
-float textShadowAt(vec2 uv, vec2 off, float blur) {
-  vec2 c = uv - off;
-  float s = texture2D(uTextTex, c).a * 0.20;
-  float w = 0.10;
-  float d = blur;
-  float o = blur * 0.7071;
-  s += texture2D(uTextTex, c + vec2( d, 0.0)).a * w;
-  s += texture2D(uTextTex, c + vec2(-d, 0.0)).a * w;
-  s += texture2D(uTextTex, c + vec2(0.0,  d)).a * w;
-  s += texture2D(uTextTex, c + vec2(0.0, -d)).a * w;
-  s += texture2D(uTextTex, c + vec2( o,  o)).a * w;
-  s += texture2D(uTextTex, c + vec2(-o,  o)).a * w;
-  s += texture2D(uTextTex, c + vec2( o, -o)).a * w;
-  s += texture2D(uTextTex, c + vec2(-o, -o)).a * w;
-  return s;
+/* 平涂（slot 7）阴影模型（见 plan/2026-11-27_.../03-flat-shadow.md §2）：
+ *   阴影 = 字形沿「光源反方向」的斜投影拖影，长度 lenPx = L·tanθ（θ = 光仰角，L = uTextShadowLenMax×LenScale）。
+ *   方向 dirUv = −normalize(uLightDir.xy)（屏幕 y 向下）；正上方光 lenUv=0 → 阴影收进字形。
+ * lenPx 用 px@2048 换算到 UV（atlas 覆盖画布 0..1，与 uTextTexSize 无关）。 */
+
+/* 斜投影：返回 (dir.x, dir.y, lenUv)。与 js/text-shadow.js#project 同式（常量成对）。 */
+vec3 textShadowProj() {
+  vec2 h = uLightDir.xy;
+  float hl = length(h);
+  if (hl < 1e-4) return vec3(0.0, -1.0, 0.0);          /* 正上方光：无投影 */
+  float sinT = max(hl, 0.06);                           /* |L.xy| = cosθ，下限防除零 */
+  float lz = max(uLightDir.z, 1e-4);                    /* L.z = sinθ */
+  float lenPx = clamp(uTextShadowLenMax * uTextShadowLenScale * sinT / lz, 0.0, 120.0);
+  return vec3(-h / hl, lenPx / 2048.0);
+}
+
+/* 拖影采样：沿 dir 步进 N 次取 alpha 最大值（近似「沿投影方向的 eikonal 距离」）。
+ * steps 由 uTextShadowBlur 决定（4=硬边，8=软边）；采样次数 ≤ 8，WebGL1 安全。
+ * soft > 0.25 时再叠加 ±15° 两条旁支，做小角度锥形软化。 */
+float textShadowTrace(vec2 uv, vec2 dir, float lenUv, float steps, float soft) {
+  float acc = 0.0;
+  for (float i = 1.0; i <= 8.0; i += 1.0) {
+    if (i > steps) break;
+    float t = i / steps;
+    acc = max(acc, texture2D(uTextTex, uv + dir * (lenUv * t)).a);
+  }
+  if (soft > 0.25) {
+    float k = soft * 0.26;
+    mat2 r1 = mat2(cos(k), -sin(k), sin(k), cos(k));
+    float a1 = 0.0, a2 = 0.0;
+    for (float j = 1.0; j <= 8.0; j += 1.0) {
+      if (j > steps) break;
+      float t2 = j / steps;
+      a1 = max(a1, texture2D(uTextTex, uv + (r1 * dir) * (lenUv * t2)).a);
+      a2 = max(a2, texture2D(uTextTex, uv + (transpose(r1) * dir) * (lenUv * t2)).a);
+    }
+    acc = max(acc, max(a1, a2) * 0.75);
+  }
+  return acc;
+}
+
+/* 阴影合成（主 Pass 与预览 Pass 共用）：返回阴影 alpha（0..uTextShadowAlpha） */
+float textShadowMask(vec2 uv, vec3 proj) {
+  if (uTextShadowOn < 0.5) return 0.0;
+  float soft = clamp(uTextShadowBlur, 0.0, 1.0);
+  float steps = mix(4.0, 8.0, soft);
+  /* 附加偏移：±1 表示 ±1 个字高的拖影长度（uTextShadowOffset 为屏幕比例） */
+  vec2 o = uTextShadowOffset * (proj.z * 0.5);
+  return textShadowTrace(uv + o, proj.xy, proj.z, steps, soft) * uTextShadowAlpha;
 }
 
 void main() {
@@ -735,19 +766,13 @@ void main() {
       return;
     }
     if (slot >= 6.5) {
-      /* 平涂无材质 + 方向随主光的软阴影（与主 Pass 同式，9 点采样） */
+      /* 平涂无材质 + 斜投影拖影（与主 Pass 同式：textShadowProj + textShadowMask） */
       vec3 flatBase = (uTextColorOn > 0.5 && C.a > 0.5) ? C.rgb : vec3(0.6);
       vec3 flatCol = flatBase * (0.78 + 0.22 * smoothstep(0.0, 0.025, TP.r));
-      float shadow = 0.0;
-      if (uTextShadowOn > 0.5) {
-        float invSize = 1.0 / max(uBoxPx, 1.0);
-        vec2 sdir = normalize(uLightDir.xy + vec2(1e-6));
-        vec2 off = -sdir * (uTextShadowLen * invSize) * (1.0 - uLightDir.z);
-        float blurUv = uTextShadowSoft * invSize;
-        shadow = textShadowAt(luv, off, blurUv) * uTextShadowAlpha;
-      }
+      float shadow = textShadowMask(luv, textShadowProj());
       float shFinal = shadow * (1.0 - a);
-      vec3 col = mix(flatCol, uTextShadowColor, shFinal);
+      vec3 shCol = mix(vec3(0.0), uTextShadowColor, 0.5);
+      vec3 col = mix(flatCol, shCol, clamp(shFinal * 1.6, 0.0, 1.0));
       float outA = max(a, shadow);
       gl_FragColor = vec4(col * outA, outA);
       return;
@@ -800,20 +825,13 @@ void main() {
     float slot = clamp(floor(T.g * 255.0 + 0.5), 0.0, 7.0);
     if (uTextMatOn < 0.5) slot = 7.0;      /* 平涂逃生阀 */
     if (slot >= 6.5) {
-      /* 平涂无材质 + 方向随主光的软阴影（9 点采样，无硬门限） */
+      /* 平涂无材质 + 斜投影拖影（长度 = L·tan(仰角)，方向 = 光源反方向） */
       vec3 flatBase = (uTextColorOn > 0.5 && C.a > 0.5) ? C.rgb : vec3(0.6);
       vec3 flatCol = flatBase * (0.78 + 0.22 * smoothstep(0.0, 0.025, T.r));
-      float shadow = 0.0;
-      if (uTextShadowOn > 0.5) {
-        float invSize = 1.0 / max(uTextTexSize, 1.0);
-        vec2 sdir = normalize(uLightDir.xy + vec2(1e-6));
-        /* 阴影落在主光对面；仰角越高越短 */
-        vec2 off = -sdir * (uTextShadowLen * invSize) * (1.0 - uLightDir.z);
-        float blurUv = uTextShadowSoft * invSize;
-        shadow = textShadowAt(tc, off, blurUv) * uTextShadowAlpha;
-      }
+      float shadow = textShadowMask(tc, textShadowProj());
       float shFinal = shadow * (1.0 - a);          /* 字下方不重复压暗 */
-      vec3 col = mix(flatCol, uTextShadowColor, shFinal);
+      vec3 shCol = mix(vec3(0.0), uTextShadowColor, 0.5);
+      vec3 col = mix(flatCol, shCol, clamp(shFinal * 1.6, 0.0, 1.0));
       float outA = max(a, shadow);
       gl_FragColor = vec4(col * outA, outA);
       return;
@@ -1583,6 +1601,7 @@ void main() {
 <script src="js/text-bake.js"></script>
 <script src="js/text-atlas.js"></script>
 <script src="js/text-extent.js"></script>
+<script src="js/text-shadow.js"></script>
 <script src="js/history.js"></script>
 <script src="js/layer-thumb.js"></script>
 <script src="js/context-menu.js"></script>

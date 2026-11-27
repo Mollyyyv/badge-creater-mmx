@@ -113,8 +113,9 @@ void main(void) {
       uTextNormalKernel: 1.5,
       /* 文本材质总开关（S2-5）：1 = 槽 0/1..6 走材质光照，7 = 平涂；0 = 全部按平涂输出（逃生阀） */
       uTextMatOn: 1,
-      uTextShadowOn: 1, uTextShadowLen: 48, uTextShadowSoft: 16, uTextShadowAlpha: 0.55,
-      uTextShadowColor: [0, 0, 0],
+      uTextShadowOn: 1,
+      uTextShadowLenMax: 48, uTextShadowLenScale: 1, uTextShadowBlur: 0.5, uTextShadowAlpha: 0.55,
+      uTextShadowColor: [0, 0, 0], uTextShadowOffset: [0, 0],
       /* 单框 GPU 预览（uPass = 3）：badge UV → 框局部 UV 的逆仿射 + 框材质/高度/位图边长 */
       uBoxInv: [1, 0, 0, 0, 1, 0, 0, 0, 1],
       uBoxMat: 0, uBoxHeight: 0.2, uBoxPx: 256,

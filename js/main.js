@@ -459,19 +459,35 @@
   }
 
   /* 把文本层栈同步到文本 Pass：可见层列表 → uTextOn；像素走 rebuildAtlas */
+  /* 可见文本的最大字号（px@2048）：驱动阴影长度缩放 lenScale */
+  function visibleMaxFontSize() {
+    let m = 0;
+    for (const l of (state.textLayers || [])) {
+      if (!l || l.visible === false) continue;
+      for (const b of (l.boxes || [])) {
+        if (!b || b.visible === false) continue;
+        m = Math.max(m, Number(b.fontSize) || 0);
+      }
+    }
+    return m || 96;
+  }
+
   function syncTextPass() {
     if (!NS.renderer || !NS.renderer.textUniforms) return;
     const u = NS.renderer.textUniforms;
     const slots = NS.shader.syncTextLayers(u, state.textLayers);
     state.shaderTextSlots = slots;
-    /* 平涂阴影：全局一套（Q5），在唯一的文本 uniform 汇点下发 */
-    const ts = state.textShadow || {};
-    const sc = ts.color || [0, 0, 0];
-    u.uTextShadowOn = ts.on === false ? 0 : 1;
-    u.uTextShadowLen = Number.isFinite(ts.len) ? ts.len : 48;
-    u.uTextShadowSoft = Number.isFinite(ts.soft) ? ts.soft : 16;
-    u.uTextShadowAlpha = Number.isFinite(ts.alpha) ? ts.alpha : 0.55;
-    u.uTextShadowColor = [sc[0], sc[1], sc[2]];
+    /* 平涂阴影：全局一套（Q5），在唯一的文本 uniform 汇点下发。
+     * 参数换算（旧 len/soft → 新 lenMax/blur）与字号缩放都在 NS.textShadow.params（纯函数）。 */
+    const maxFontSize = visibleMaxFontSize();
+    const sp = NS.textShadow.params(state.textShadow, maxFontSize);
+    u.uTextShadowOn = sp.on ? 1 : 0;
+    u.uTextShadowLenMax = sp.lenMaxPx;
+    u.uTextShadowLenScale = sp.lenScale;
+    u.uTextShadowBlur = sp.blur;
+    u.uTextShadowAlpha = sp.alpha;
+    u.uTextShadowColor = sp.color;
+    u.uTextShadowOffset = sp.offsetUv;
     /* 文本材质标量（S2-5）：材质总开关 + 法线核 + atlas 边长（纯函数，可单测） */
     NS.shader.textMatUniforms(u, {
       res: state.textAtlasRes || TEXT_ATLAS_FALLBACK,
