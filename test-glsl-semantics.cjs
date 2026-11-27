@@ -182,7 +182,32 @@ for (const L of cases) {
 }
 ok(projOk, 'textShadowProj 与 js/text-shadow.js#project 多组光向对拍一致' + (projErr ? '（错误：' + projErr + '）' : ''));
 
-/* ---------- ③ 常量成对（文本级） ---------- */
+
+/* ---------- ③ 结构体匹配：Mat(...) 实参个数/顺序 vs struct Mat ---------- */
+const structSrc = (body.match(/struct Mat\s*\{([\s\S]*?)\};/) || [])[1] || '';
+const structFields = (structSrc.match(/float\s+\w+\s*;/g) || []).length +
+  (structSrc.match(/vec[234]\s+\w+\s*;/g) || []).length;
+const splitArgs = (a) => {
+  const out = []; let depth = 0, cur = '';
+  for (const ch of a) {
+    if (ch === '(' || ch === '[') depth++;
+    if (ch === ')' || ch === ']') depth--;
+    if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; } else cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+};
+const ctorSrc = (body.match(/Mat\(a\.rgb,[\s\S]*?e\.y\)/) || [''])[0];
+const ctorArgs = splitArgs(ctorSrc.replace(/^Mat\(/, '').replace(/\)$/, ''));
+ok(structFields === 18, `Mat 结构体 18 个字段（实际 ${structFields}）`);
+ok(ctorArgs.length === 18, `texelToMat 的 Mat(...) 传 18 个实参（实际 ${ctorArgs.length}）`);
+ok(ctorArgs[0] === 'a.rgb' && ctorArgs[1] === 'a.a' && ctorArgs[2] === 'b.x' && ctorArgs[3] === 'b.y',
+  '结构体前四参：baseColor/ambient/diffuse/specular');
+ok(ctorArgs[7] === 'c.y * 2.55', '第 8 参 ior = c.y×2.55（与打包 /2.55×255 成对）');
+ok(ctorArgs[11] === 'metalFill', '第 12 参 metalFill 由调用方显式给出');
+ok(ctorArgs[16] === 'e.x' && ctorArgs[17] === 'e.y', '末两参 facetScale/facetTilt = e.x/e.y');
+
+/* ---------- ④ 常量成对（文本级） ---------- */
 ok(/c\.y \* 2\.55/.test(texelBody), 'texelToMat：ior 乘数 2.55 与打包 ior/2.55×255 成对');
 ok(/c\.z \* 2\.0/.test(texelBody) && /d\.x \* 2\.0/.test(texelBody) && /d\.z \* 2\.0/.test(texelBody),
   'texelToMat：hueSpeed/envStrength/dispersion 乘数 2.0 与打包 /2×255 成对');

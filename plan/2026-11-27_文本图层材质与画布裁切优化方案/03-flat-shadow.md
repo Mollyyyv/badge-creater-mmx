@@ -53,10 +53,15 @@ Q = P − L · (H / Lz)
 **数值化（px@2048）**：
 
 ```
-sinT  = max(len(L.xy), 0.06)                       // 透视缩短下限，避免除零（R7）
-lenPx = clamp(SHADOW_MAX_PX * Lz / sinT, 0, 120)    // = SHADOW_MAX_PX · tanθ
+lz    = max(L.z, 1e-4)                             // 避免除零（R7）
+sinT  = max(len(L.xy), 0.06)                       // 透视缩短下限（R7）
+lenPx = clamp(L · sinT / lz, 0, 120)               // = L / tanθ，θ = 光线与底板夹角
 dir   = (L.xy / len(L.xy)) * (−1)                   // 屏幕位移方向 = 光源反方向
 ```
+
+> ⚠ **历史记录（勿实现）**：v1.0 初版把 θ 定义为「仰角」并写成
+> `lenPx = clamp(SHADOW_MAX_PX * (Lz 除以 sinT), 0, 120)`（即 `Lz/sinT` 形式），
+> 该式与物理相反（光越斜影越短、光近水平时归零），已于 v1.1 由 §10「实施校正」修正为上面的 `L / tanθ`。
 
 `SHADOW_MAX_PX` 由 `uTextShadowLenMax × uTextShadowLenScale` 决定：`uTextShadowLenMax` 默认 **48px@2048**（= `maxLenRatio 0.6 × 80`，约 0.75 个字号 64 的字高）；`uTextShadowLenScale = clamp(maxFontSize/96, 0.5, 2.0)` 由 `syncTextPass` 按「所有可见框的最大字号」预计算——这样「字号大 → 拖影长」也符合直觉。
 

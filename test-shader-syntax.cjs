@@ -98,6 +98,8 @@ ok(/uniform\s+float\s+uTextShadowLenMax/.test(src), 'uTextShadowLenMax 已声明
 ok(/uniform\s+float\s+uTextShadowLenScale/.test(src), 'uTextShadowLenScale 已声明');
 ok(/uniform\s+float\s+uTextShadowBlur/.test(src), 'uTextShadowBlur 已声明');
 ok(/uniform\s+vec2\s+uTextShadowOffset/.test(src), 'uTextShadowOffset 已声明');
+ok(/uniform\s+float\s+uTextShadowLightOn/.test(src), 'uTextShadowLightOn 已声明（F4）');
+ok(/uniform\s+float\s+uTextMatOn/.test(src), 'uTextMatOn 已声明（S2-5）');
 ok(!/uniform\s+float\s+uTextShadowLen\s*;/.test(src) && !/uniform\s+float\s+uTextShadowSoft\s*;/.test(src), '旧 uTextShadowLen/Soft 已删除');
 ok(/uniform\s+float\s+uTextShadowAlpha/.test(src), 'uTextShadowAlpha 已声明');
 ok(/uniform\s+vec3\s+uTextShadowColor/.test(src), 'uTextShadowColor 已声明');
