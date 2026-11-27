@@ -3136,7 +3136,20 @@
     get baked() { return state.boxBaked; },
     get atlas() { return state.textAtlas; },
     get textUniforms() { return NS.renderer && NS.renderer.textUniforms; },
+    /* 统一刷新入口（回归脚本/控制台用）：立即重同步 uniform，不必等 ticker */
+    syncFrameUniforms() {
+      if (NS.renderer && NS.renderer.syncFrameUniforms) NS.renderer.syncFrameUniforms(animClock > 0 ? animClock : undefined);
+      return true;
+    },
   };
+
+  /* 回归脚本 / 控制台使用的公开面：与模块内部同名，供 scripts/text-light-regression.mjs 调用。
+   * 只暴露「已经存在且安全」的入口，不新增业务路径。 */
+  NS.handlers = handlers;
+  NS.applyParam = applyParam;
+  NS.lightDirFromPointer = (px, py) => NS.lighting.lightDirFromPointer(px, py);
+  NS.exportExtent = exportExtent;
+  NS.litDebug = { lightProviderCtx, textNeedsLocate };
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', boot);
