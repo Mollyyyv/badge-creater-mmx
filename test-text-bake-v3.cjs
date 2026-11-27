@@ -210,13 +210,39 @@ const bx = Math.round(0.7 * 256), by = Math.round(0.7 * 256);
 ok(exA.pixels[(ay * 256 + ax) * 4 + 3] === 0, '按 layerId+boxId 排除 A 层 b1');
 ok(exA.pixels[(by * 256 + bx) * 4 + 3] > 0, 'B 层同 id 的 b1 不被误排除');
 
-/* 与图案/底板同域：框跨出 badge 0..1 时，域外部分不写入 atlas（语义一致，不拉丝） */
-const bEdge = { ...b1, rect: { x: 0.85, y: 0.4, w: 0.2, h: 0.2 } }; // 右缘 1.05 > 1
+/* atlas = 画布：框跨出 badge 0..1 时，**画布内的部分仍要写入**（G1：文本不被画布矩形裁切） */
+const bEdge = { ...b1, rect: { x: 0.85, y: 0.4, w: 0.2, h: 0.2 } }; // 右缘 1.05 > 1，但整框仍在画布内
 const lEdge = layer({ boxes: [bEdge] });
 const atEdge = T.compositeAtlas([lEdge], { b1: fake(64, 64, 255) }, 256);
 const inX = Math.round(0.9 * 256), inY = Math.round(0.5 * 256);
-ok(atEdge.pixels[(inY * 256 + inX) * 4 + 3] > 0, '徽章内(0.9,0.5)文本仍写入 atlas');
+ok(atEdge.pixels[(inY * 256 + inX) * 4 + 3] > 0, '画布内(0.9,0.5)文本写入 atlas');
 ok(atEdge.pixels.length === 256 * 256 * 4, 'atlas 尺寸不变（无外扩）');
+/* 框只要有一部分在画布内，整框写入（这里框左缘 0.95 < 1，属于「跨出右缘」） */
+const bHalfOut = { ...b1, rect: { x: 0.95, y: 0.4, w: 0.2, h: 0.2 } };
+const atHalf = T.compositeAtlas([layer({ boxes: [bHalfOut] })], { b1: fake(64, 64, 255) }, 256);
+/* 框的 x≥0.95 段完全在画布内，必须写入（旧实现在 bx>=1 处 continue，框被切在画布边界）。
+ * 位图未设 fontSize 时框高只有 pad，文字可能落在两侧，故整幅统计 */
+ok(atHalf.alphaCount > 0, '框跨出右缘时画布内部分仍写入');
+/* 框完全在画布外：不越界写入、不抛错（提前剔除与像素裁剪都不应命中数组越界） */
+const bOutside = { ...b1, rect: { x: 1.2, y: 0.4, w: 0.2, h: 0.2 } };
+const atOutside = T.compositeAtlas([layer({ boxes: [bOutside] })], { b1: fake(64, 64, 255) }, 256);
+ok(atOutside.alphaCount === 0 && atOutside.pixels.length === 256 * 256 * 4, '框完全在画布外 → atlas 全空且不抛错');
+/* 注意：0..1 之外的写入在 atlas 里只能落在未定义区域，无法用像素断言稳定复现；
+ * 「不提前截断」由代码审查 + 浏览器 V1-2（3× 放大 + 平移）验收保证，
+ * 这里只锁定可测的不变量：画布最后一列必须有内容（截断发生在画布边界，不在更早位置）。 */
+let rightColumnPx = 0;
+for (let yy = 0; yy < 256; yy++) if (atEdge.pixels[(yy * 256 + 255) * 4 + 3] > 0) rightColumnPx++;
+ok(rightColumnPx > 0, '画布最后一列（x≈0.998）写入内容：截断只发生在画布边界，不在更早的位置');
+
+/* 超大框保护（Q7）：面积 > 4 个画布时跳过并记录 bigSkipped */
+const bHuge = { ...b1, rect: { x: -1, y: -1, w: 3, h: 3 } };
+const atHuge = T.compositeAtlas([layer({ boxes: [bHuge] })], { b1: fake(64, 64, 255) }, 256);
+ok(atHuge.alphaCount === 0 && Array.isArray(atHuge.bigSkipped) && atHuge.bigSkipped.length === 1,
+  '面积 > 4 画布的框被跳过并记录 bigSkipped');
+/* 签名含分辨率：atlas 尺寸变化时必须触发重新上传（用同一份位图，只改 res） */
+const sigResA = T.compositeAtlas([layer({ boxes: [b1] })], { b1: fake(64, 64, 255) }, 256).sig;
+const sigResB = T.compositeAtlas([layer({ boxes: [b1] })], { b1: fake(64, 64, 255) }, 512).sig;
+ok(sigResA !== sigResB, '合成签名包含分辨率（res 变化 → 签名变化）');
 const ghost = T.compositeAtlas([l1], { b1: fake(64, 64, 255) }, 256,
   { ghost: true, editScope: 'layer', activeLayerId: 't-other' });
 ok(Math.abs(ghost.pixels[idx + 3] - 89) <= 1, `ghost 后 A≈89（实际 ${ghost.pixels[idx + 3]}）`);

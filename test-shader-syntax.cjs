@@ -106,6 +106,10 @@ ok(/uTextShadowLen:\s*48/.test(fs.readFileSync(path.join(__dirname,'js','shader.
    /uTextShadowSoft:\s*16/.test(fs.readFileSync(path.join(__dirname,'js','shader.js'),'utf8')) &&
    /uTextShadowAlpha:\s*0\.55/.test(fs.readFileSync(path.join(__dirname,'js','shader.js'),'utf8')), '阴影默认 48/16/0.55');
 ok(uniformDecls.has('uClipMode') && uniformDecls.has('uBaseInnerRange') && uniformDecls.has('uBaseInnerTex'), '裁切基准 uniform 已声明');
+/* 画布全域方案（S1-3）：三处底板裁切合并为 sharedClipDist 单点 */
+ok((body.match(/float sharedClipDist\(vec2 badgeUv\)/g) || []).length === 1, 'sharedClipDist 只定义一次');
+ok((body.match(/sharedClipDist\(badgeUv\)/g) || []).length >= 3, 'sharedClipDist 被文本/预览/图案三处调用（≥3 处）');
+ok((body.match(/if \(uBaseClip < 0\.5 \|\| uClipMode > 1\.5\) return 1\.0;/g) || []).length === 1, '内联裁切条件只在 sharedClipDist 内出现一次');
 
 /* ---------- 4. 与 shader.js createUniforms 三方一致 ---------- */
 /* 纹理型 uniform（sampler2D）由 renderer/exporter 在构造 Filter 时注入，不要求预先声明在 createUniforms */

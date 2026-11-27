@@ -559,9 +559,17 @@
       const cs = Math.cos(rad), sn = Math.sin(rad);
       const hx = (Math.abs(cs) * w + Math.abs(sn) * h) / 2;
       const hy = (Math.abs(sn) * w + Math.abs(cs) * h) / 2;
-      /* 提前剔除：框的 AABB 与 atlas 域（badge 0..1）无交集时跳过。
+      /* 提前剔除：框的 AABB 与 atlas 域（= 画布 0..1）无交集时跳过。
        * 真正的像素写入仍由下面的 px/py 判定。 */
       if (cx + hx < 0 || cx - hx > 1 || cy + hy < 0 || cy - hy > 1) continue;
+      /* 超大框保护（方案 Q7）：面积超过 DEFAULTS.maxAreaRatio 个画布时跳过，
+       * 避免单个框把 res² 的 atlas 写满（性能预算 R1）。 */
+      const maxArea = (NS.textExtent && NS.textExtent.DEFAULTS.maxAreaRatio) || 4;
+      if (w * h > maxArea) {
+        if (!opts._bigSkipped) opts._bigSkipped = [];
+        opts._bigSkipped.push(b.id);
+        continue;
+      }
       const slot = Math.round(Math.max(0, Math.min(7, b.material || 0)));
       const hb = Math.round(Math.max(0, Math.min(1, b.heightOffset == null ? 0.2 : b.heightOffset)) * 255);
       let sa0 = (l.opacity == null ? 1 : Math.max(0, Math.min(1, l.opacity)));
@@ -581,8 +589,8 @@
           const du = ((sx + 0.5) / bw - 0.5) * w;
           const bx = cx + cs * du - sn * dv;
           const by = cy + sn * du + cs * dv;
-          /* 与图案/底板同域：只写 badge 0..1 内（域外由着色器丢弃，语义一致） */
-          if (bx < 0 || by < 0 || bx >= 1 || by >= 1) continue;
+          /* atlas = 画布（方案 D1）：不再按 badge 0..1 截断内容，
+           * 只做「画布外/数组越界」的像素裁剪（bx∈[0,1) 是纹理域，不是内容域）。 */
           const px = (bx * res) | 0, py = (by * res) | 0;
           if (px < 0 || py < 0 || px >= res || py >= res) continue;
           const sa = a / 255 * sa0;
@@ -617,12 +625,14 @@
     }
 
     const sig = (ex ? 'x:' + (ex.layerId || '') + ':' + ex.boxId + '|' : '') +
-      (opts.onlyLayerId ? 'o:' + opts.onlyLayerId + '|' : '') +
+      (opts.onlyLayerId ? 'o:' + opts.onlyLayerId + '|' : '') + 'r:' + res + '|' +
       (layers || []).map(l => `${l.id}:${l.visible !== false}:${l.opacity == null ? 1 : l.opacity}:${l.z || 0}:` +
       (l.boxes || []).map(b => `${b.id}:${b.z || 0}:${b.visible !== false}:${b.material || 0}:${b.heightOffset == null ? 0.2 : b.heightOffset}:${b.rotation || 0}:${b.rect && b.rect.x},${b.rect && b.rect.y},${b.rect && b.rect.w},${b.rect && b.rect.h}:${bmVer(boxBaked, l.id, b.id)}`).join(',')).join('|');
     return {
       pixels: out, res, count: touched.size, alphaCount, sig,
       color: colorOut ? { pixels: colorOut, res } : null,
+      /* 因「面积 > maxAreaRatio」被跳过的框 id（调用方用于 toast 提示） */
+      bigSkipped: opts._bigSkipped || [],
     };
   }
 

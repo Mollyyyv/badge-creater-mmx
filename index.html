@@ -240,6 +240,17 @@ vec2 layerUv(vec2 b, vec2 off, float scale, vec2 rot) {
   return vec2(p.x * rot.x + p.y * rot.y, -p.x * rot.y + p.y * rot.x) + 0.5;
 }
 
+/* 底板裁切（图案 Pass / 文本 Pass / 单框预览 Pass 共用，唯一实现）：
+ * 返回「到裁切边界的距离」：>0 在内、<=0 在外；uBaseClip=0（底板不可见）或
+ * uClipMode=2（不裁切）时返回 1.0 —— 与改动前逐值一致。 */
+float sharedClipDist(vec2 badgeUv) {
+  if (uBaseClip < 0.5 || uClipMode > 1.5) return 1.0;
+  vec2 buv0 = layerUv(badgeUv, uBaseUvOff, uBaseUvScale, uBaseRot);
+  return (uClipMode < 0.5)
+    ? baseSolidDist(texture2D(uBaseSdfTex, buv0))      /* 底座外侧（默认） */
+    : innerDist(texture2D(uBaseInnerTex, buv0));       /* 边框里侧 */
+}
+
 /* 区域 id 解码（P1 区域级编辑）：uIdTex 的 R+G 存区域 id（16bit，NEAREST 采样保证
  * 字节精确，否则区域边界插值破坏 id 判等与材质 LUT 索引），B 存材质槽（0..6），
  * A 存 id 掩码。regionIdUv(ruv) 读区域图 UV；regionIdAt(puv) 读图案层内容 UV。
@@ -671,14 +682,8 @@ void main() {
     vec4 TP = texture2D(uTextTex, luv);
     float a = TP.a;
     if (a <= 0.004) { gl_FragColor = vec4(0.0); return; }
-    /* 底板裁切（与文本 Pass 相同） */
-    if (uBaseClip > 0.5 && uClipMode < 2.0) {
-      vec2 buv0 = layerUv(badgeUv, uBaseUvOff, uBaseUvScale, uBaseRot);
-      float cd0 = (uClipMode < 0.5)
-        ? baseSolidDist(texture2D(uBaseSdfTex, buv0))
-        : innerDist(texture2D(uBaseInnerTex, buv0));
-      if (cd0 <= -uAaPx) { gl_FragColor = vec4(0.0); return; }
-    }
+    /* 底板裁切（与文本 Pass 共用 sharedClipDist） */
+    if (sharedClipDist(badgeUv) <= -uAaPx) { gl_FragColor = vec4(0.0); return; }
     float e = 1.5 / max(uBoxPx, 1.0);
     float hL = boxHeightAt(luv - vec2(e, 0.0));
     float hR = boxHeightAt(luv + vec2(e, 0.0));
@@ -724,9 +729,10 @@ void main() {
    * → matRegion(slot) + 颜色覆盖 + shade 复用图案材质光照 → 预乘 alpha 输出。 */
   if (uPass > 1.5) {
     if (uTextOn < 0.5) { gl_FragColor = vec4(0.0); return; }
-    /* 与图案/底板完全相同的两条边界：
-     * ① badge 域 0..1 之外直接丢弃（图案用 puv、底板用 buv，文本用 badgeUv 本身）；
-     * ② 再受 uBaseClip 底座裁切。不 clamp（会拉成竖条），也不外扩。 */
+    /* 与图案/底板相同的两条边界（画布全域方案 D1）：
+     * ① 画布（纹理域）0..1 之外直接丢弃——atlas 只覆盖画布 0..1，越界采样会 CLAMP 拉成竖条；
+     *    这里的 0..1 是「视口/纹理域」，不是内容边界：文本内容由 atlas 全域烘焙，不再被它截断。
+     * ② 再受 sharedClipDist（底座裁切），与图案层同一函数、同一基准。不 clamp（会拉成竖条），也不外扩。 */
     if (badgeUv.x < 0.0 || badgeUv.x > 1.0 || badgeUv.y < 0.0 || badgeUv.y > 1.0) {
       gl_FragColor = vec4(0.0); return;
     }
@@ -735,13 +741,7 @@ void main() {
     float a = T.a;
     if (a <= 0.004) { gl_FragColor = vec4(0.0); return; }
     /* 底板裁切（与图案一致，遵循 uClipMode） */
-    if (uBaseClip > 0.5 && uClipMode < 2.0) {
-      vec2 buv0 = layerUv(badgeUv, uBaseUvOff, uBaseUvScale, uBaseRot);
-      float cd0 = (uClipMode < 0.5)
-        ? baseSolidDist(texture2D(uBaseSdfTex, buv0))
-        : innerDist(texture2D(uBaseInnerTex, buv0));
-      if (cd0 <= -uAaPx) { gl_FragColor = vec4(0.0); return; }
-    }
+    if (sharedClipDist(badgeUv) <= -uAaPx) { gl_FragColor = vec4(0.0); return; }
     /* 字面内部法线：由距离场高度差求（4 邻域 + 主采样），与图案 heightAt 同式。
      * 旧实现只用法线梯度，字面内部是平法线，金属材质只剩环境色 */
     float e = uTextNormalKernel / max(uTextTexSize, 1.0);
@@ -786,16 +786,11 @@ void main() {
     return;
   }
   /* 底板裁切（裁切基准可切换：底座外侧 / 边框里侧 / 不裁切）。
-   * 底板独立位移/缩放/旋转后依然正确：bu 由底板自身图层变换从徽章 UV 反算 */
-  if (uBaseClip > 0.5 && uClipMode < 2.0) {
-    vec2 buv = layerUv(badgeUv, uBaseUvOff, uBaseUvScale, uBaseRot);
-    float clipD = (uClipMode < 0.5)
-      ? baseSolidDist(texture2D(uBaseSdfTex, buv))      /* 外侧（默认，保持现状） */
-      : innerDist(texture2D(uBaseInnerTex, buv));       /* 边框里侧 */
-    if (clipD <= -uAaPx) {
-      gl_FragColor = vec4(0.0);
-      return;
-    }
+   * 底板独立位移/缩放/旋转后依然正确：bu 由底板自身图层变换从徽章 UV 反算；
+   * 与文本层共用 sharedClipDist，保证两条 Pass 的裁切基准永远一致 */
+  if (sharedClipDist(badgeUv) <= -uAaPx) {
+    gl_FragColor = vec4(0.0);
+    return;
   }
 
   vec4 t = texture2D(uSdfTex, puv);
@@ -1530,6 +1525,7 @@ void main() {
 <script src="js/text-commit.js"></script>
 <script src="js/text-bake.js"></script>
 <script src="js/text-atlas.js"></script>
+<script src="js/text-extent.js"></script>
 <script src="js/history.js"></script>
 <script src="js/layer-thumb.js"></script>
 <script src="js/context-menu.js"></script>
