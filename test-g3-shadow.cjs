@@ -40,7 +40,13 @@ ok(/uTextShadowLenMax: 48/.test(shader) && /uTextShadowBlur: 0\.5/.test(shader),
 /* ---------- ② 拖影实现 ---------- */
 ok(/float textShadowTrace\(vec2 uv, vec2 dir, float lenUv, float steps, float soft\)/.test(body), 'textShadowTrace 带方向/步数/软度');
 ok(/for \(float i = 1\.0; i <= 8\.0; i \+= 1\.0\)/.test(body), '步进循环上限 8（WebGL1 常量循环）');
-ok(/transpose\(r1\)/.test(body), 'soft>0.25 时的 ±15° 角度软化');
+/* ±15° 锥形软化：GLSL ES 1.00 没有 transpose()，实现改为「同一旋转公式代 -k」得到反向旋转，
+ * 两条旁支分别采样一次；这里断言「有两条方向不同的旁支 + 都用了 ±k 的三角函数」。 */
+ok(/vec2 d1 = vec2\(ck \* dir\.x - sk \* dir\.y, sk \* dir\.x \+ ck \* dir\.y\)/.test(body)
+  && /vec2 d2 = vec2\(ck \* dir\.x \+ sk \* dir\.y, -sk \* dir\.x \+ ck \* dir\.y\)/.test(body),
+  'soft>0.25 时的 ±15° 角度软化（d1/d2 互为反向旋转）');
+ok(/a1 = max\(a1, texture2D\(uTextTex, uv \+ d1 \*/.test(body) && /a2 = max\(a2, texture2D\(uTextTex, uv \+ d2 \*/.test(body),
+  '两条旁支各自采样并取最大');
 ok((body.match(/textShadowMask\(/g) || []).length >= 3, 'textShadowMask 两 Pass 共用（≥3 处）');
 ok(/vec3 textShadowProj\(\)/.test(body), 'textShadowProj 由 uLightDir 派生');
 

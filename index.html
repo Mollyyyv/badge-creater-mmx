@@ -626,7 +626,10 @@ float boxHeightAt(vec2 uv) {
  *   slot 0 = 跟随图案层（matInherit，LUT s=7）；1..6 = 六种预设；7 = 平涂（本函数不处理，由调用方分流）
  *   uTextColorOn 时用烘焙填充色覆盖基色（平涂由调用方用自己的基色，不走这里） */
 Mat textMatFor(float slot, vec4 C) {
-  Mat mt = (slot < 0.5) ? matInherit() : matRegion(slot);
+  /* GLSL ES 1.00 不允许 ?: 的操作数是结构体（真机报 '?:' : ternary operator is not
+   * allowed for structures），故用 if 分支；两个分支都调用返回 Mat 的函数。 */
+  Mat mt = matInherit();
+  if (slot >= 0.5) mt = matRegion(slot);
   if (uTextColorOn > 0.5 && C.a > 0.5) mt.baseColor = C.rgb;
   return mt;
 }
@@ -673,13 +676,18 @@ float textShadowTrace(vec2 uv, vec2 dir, float lenUv, float steps, float soft) {
   }
   if (soft > 0.25) {
     float k = soft * 0.26;
-    mat2 r1 = mat2(cos(k), -sin(k), sin(k), cos(k));
+    /* GLSL ES 1.00 没有 transpose()/inverse()（真机报 'transpose' : no matching overloaded
+     * function found）。旋转矩阵的逆 = 转置，直接把 -k 代进同一套写法即可，不建 mat2。 */
+    float ck = cos(k);
+    float sk = sin(k);
+    vec2 d1 = vec2(ck * dir.x - sk * dir.y, sk * dir.x + ck * dir.y);
+    vec2 d2 = vec2(ck * dir.x + sk * dir.y, -sk * dir.x + ck * dir.y);
     float a1 = 0.0, a2 = 0.0;
     for (float j = 1.0; j <= 8.0; j += 1.0) {
       if (j > steps) break;
       float t2 = j / steps;
-      a1 = max(a1, texture2D(uTextTex, uv + (r1 * dir) * (lenUv * t2)).a);
-      a2 = max(a2, texture2D(uTextTex, uv + (transpose(r1) * dir) * (lenUv * t2)).a);
+      a1 = max(a1, texture2D(uTextTex, uv + d1 * (lenUv * t2)).a);
+      a2 = max(a2, texture2D(uTextTex, uv + d2 * (lenUv * t2)).a);
     }
     acc = max(acc, max(a1, a2) * 0.75);
   }
