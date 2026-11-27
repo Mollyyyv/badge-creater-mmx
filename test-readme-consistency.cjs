@@ -1,0 +1,110 @@
+#!/usr/bin/env node
+'use strict';
+/*
+ * test-readme-consistency.cjs — README 与代码口径一致性
+ *
+ * 目的：README 是用户唯一会看的文档。历史上它写「按字号/框大小选 1024/2048/4096」「文本边界受 uBaseClip 裁切」，
+ * 与 G1/G2/G3 实施后的真实行为不一致。本测试把 README 承诺的每个关键数值/公式与代码对拍。
+ *
+ * 只做静态比对，不需要浏览器。
+ */
+const fs = require('fs');
+const path = require('path');
+const ROOT = __dirname;
+
+let pass = 0;
+const fails = [];
+function ok(cond, name) {
+  if (cond) { pass++; return; }
+  fails.push(name);
+  console.error('  \u2717 ' + name);
+}
+function read(rel) { return fs.readFileSync(path.join(ROOT, rel), 'utf8'); }
+
+const readme = read('README.md');
+const shadowCode = read('js/text-shadow.js');
+const atlasCode = read('js/text-atlas.js');
+const bakeCode = read('js/text-bake.js');
+const animCode = read('js/anim-export.js');
+const mainCode = read('js/main.js');
+
+/* ---------- 1. 文本边界（G1）：README 不得再承诺「受 uBaseClip 裁切」 ---------- */
+ok(!/文本边界\*\*：与图案\/底板同一套规则/.test(readme), 'README 不再用旧「与图案/底板同一套规则」描述文本边界');
+ok(/atlas 覆盖\*\*整个画布 0\.\.1\*\*/.test(readme), 'README 说明文本 atlas 覆盖整个画布 0..1');
+ok(/不做内容裁剪/.test(readme), 'README 说明 compositeAtlas 不做内容裁剪');
+/* 代码侧：compositeAtlas 里不应再把 uv 夹到 0..1 */
+ok(!/Math\.min\(1,\s*Math\.max\(0/.test(bakeCode.slice(bakeCode.indexOf('function compositeAtlas'))),
+  'compositeAtlas 内部没有 0..1 的 uv 夹取');
+
+/* ---------- 2. 文本材质（G2）：槽位语义与代码一致 ---------- */
+ok(/槽 0=跟随图案层当前材质/.test(readme), 'README 记录槽 0 = 跟随图案层');
+ok(/7=无材质（平涂）/.test(readme), 'README 记录槽 7 = 平涂');
+ok(/texelToMat\(\)/.test(readme), 'README 记录 texelToMat 解包');
+const html = read('index.html');
+ok(/Mat texelToMat\(vec4 a, vec4 b, vec4 c, vec4 d, vec4 e, float metalFill\)/.test(html),
+  'index.html 内确有 texelToMat 实现（5 texel + metalFill 签名，与 README 一致）');
+ok(/INHERIT/.test(read('js/regionize.js')), 'regionize 内有 INHERIT 槽（与 README 的 s=7 对应）');
+ok(/uTextMatOn/.test(mainCode) && /uTextMatOn/.test(readme), 'README 的「材质光照」开关对应 uTextMatOn');
+
+/* ---------- 3. 平涂阴影（G3）：README 公式 = 代码公式 ---------- */
+ok(/lenPx = clamp\(L · sinθ \/ Lz, 0, 120\) = L \/ tanθ/.test(readme), 'README 记录 lenPx = L/tanθ 口径');
+ok(/光越斜影子越长/.test(readme), 'README 说明「光越斜影子越长」');
+ok(/顶光时收拢为 0/.test(readme), 'README 说明顶光时阴影为 0');
+ok(/direction|−normalize\(L\.xy\)/.test(readme), 'README 记录阴影方向 = −normalize(L.xy)');
+ok(/maxPx: 120/.test(shadowCode), '代码 maxPx = 120（与 README 一致）');
+ok(/lenMaxPx: 48/.test(shadowCode), '代码 lenMaxPx = 48（与 README 一致）');
+ok(/lightScaleRatio: 0\.35/.test(shadowCode) && /lightAlphaRatio: 0\.5/.test(shadowCode),
+  '代码轻投影系数 0.35/0.5（与 README「长度 ×0.35、不透明度 ×0.5」一致）');
+ok(/×0\.35/.test(readme) && /×0\.5/.test(readme), 'README 记录轻投影系数 0.35/0.5');
+
+/* ---------- 4. 自适应文本纹理：README 不再写 1024 起点 ---------- */
+ok(!/按字号\/框大小选 1024\/2048\/4096/.test(readme), 'README 不再写「按字号/框大小选 1024/2048/4096」');
+ok(/下限 2048/.test(readme), 'README 记录 atlas 下限 2048');
+ok(/2048/.test(atlasCode), '代码 atlas 基准 2048');
+ok(/按\*\*字号 \+ 描边宽度\*\*/.test(readme), 'README 记录分辨率由字号+描边驱动');
+ok(/stroke/i.test(atlasCode), 'js/text-atlas.js 参与描边宽度计算');
+
+/* ---------- 5. 动画导出：README 与 anim-export 常量一致 ---------- */
+ok(/24fps \/ 1–10s/.test(readme), 'README 记录 24fps / 1–10s');
+const lim = animCode.match(/fps:\s*\[([^\]]+)\]/);
+ok(!!lim && lim[1].includes('24'), '代码 fps 候选含 24（与 README 一致）');
+const sec = animCode.match(/seconds:\s*\[([^\]]+)\]/);
+ok(!!sec && sec[1].replace(/\s/g, '') === '1,10', '代码 seconds 区间为 1..10（与 README 一致）');
+ok(/vp9→vp8→webm/.test(readme), 'README 记录编码回退链');
+ok(/'video\/webm;codecs=vp9'/.test(animCode) && /'video\/webm;codecs=vp8'/.test(animCode),
+  '代码编码候选 vp9/vp8 与 README 一致');
+
+/* ---------- 6. 预设数量 ---------- */
+const presetCount = (mainCode.match(/id:\s*'[a-z0-9-]+'[^}]*?(?=id:|\]\s*;)/g) || []);
+ok(/6 套文字预设/.test(readme), 'README 记录 6 套文字预设');
+const v2 = mainCode.slice(mainCode.indexOf('TEXT_PRESETS_V2'));
+const v2Block = v2.slice(0, v2.indexOf('\n  ];') >= 0 ? v2.indexOf('\n  ];') : 4000);
+const ids = v2Block.match(/id:\s*'[^']+'/g) || [];
+ok(ids.length === 6, 'TEXT_PRESETS_V2 恰为 6 套（README 声明 6 套），实际 ' + ids.length);
+void presetCount;
+
+/* ---------- 7. 自测清单可执行 ---------- */
+const listed = (readme.match(/node (test-[a-z0-9-]+\.cjs)/g) || []).map(s => s.replace('node ', ''));
+const missing = listed.filter(f => !fs.existsSync(path.join(ROOT, f)));
+ok(missing.length === 0, 'README 提到的测试文件都存在（缺失：' + missing.join(',') + '）');
+['test-text-extent.cjs', 'test-text-material.cjs', 'test-text-shadow.cjs', 'test-anim-export.cjs',
+  'test-glsl-semantics.cjs', 'test-docs-consistency.cjs', 'test-g1-canvas.cjs', 'test-g2-material.cjs',
+  'test-g3-shadow.cjs'].forEach(f => {
+  ok(listed.includes(f), 'README 自测清单列出 ' + f);
+});
+
+/* ---------- 8. 已知限制同步 ---------- */
+ok(/面积超过画布 4 倍/.test(readme), 'README 记录大框跳过阈值（4 倍画布）');
+ok(/4/.test(readme) && /maxAreaRatio/.test(read('js/text-extent.js')), '代码 text-extent 有 maxAreaRatio');
+ok(/平涂阴影是平面斜投影近似/.test(readme), 'README 说明阴影是斜投影近似（非真实法线阴影）');
+
+/* ---------- 9. 模块映射表 ---------- */
+['js/text-extent.js', 'js/text-shadow.js', 'js/anim-export.js'].forEach(f =>
+  ok(readme.includes(f), '模块映射表包含 ' + f));
+
+/* ---------- summary ---------- */
+console.log('\n' + pass + ' 项通过，' + fails.length + ' 项失败');
+if (fails.length) {
+  fails.forEach(f => console.error('  - ' + f));
+  process.exit(1);
+}

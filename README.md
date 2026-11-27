@@ -31,11 +31,13 @@
 模块：`js/text-layout-v4.js`（五种布局 / 内容包围盒 / 字形中心）→ `js/text-layers.js`（图层模型 / 预设 / JSON 往返 / 锚点解析 / 旧布局迁移）→ `js/text-bake.js`（Canvas2D 烘焙）→ 片元 `uPass = 2`；选中框交互在 `js/selection-overlay.js` + `js/text-gesture.js`。顶栏不再有图层工具栏，显隐在侧栏 layer-card，线稿预览在图层页底部/快捷键 L。
 
 - **五种布局**：直排 / 上弧线 / 下弧线 / 整圈环字 / 斜排；弧形与环字支持正向 / 反向（`orientation out/in`）、可视化弧度/半径/起点控制点；直排/斜排支持走势角 ±60° 与字体倾斜 ±45°；
-- **文本材质**：0=跟随全局，1..6=铜/银/金/铂/钻/全息（复用图案层 `matRegion` + `shade`），**7=无材质（平涂）**；平涂自带方向随主光的软阴影（9 点采样，全局一套，默认 48/16/0.55）。
-- **文本边界**：与图案/底板同一套规则——`badgeUv` 域外丢弃、域内再受 `uBaseClip` 裁切（文本 atlas 本身以 badge UV 构图，等同于图案的 `puv`/底板的 `buv`）。
+- **文本材质（与图案层同源）**：槽 0=跟随图案层当前材质（LUT 的 `s=7` INHERIT 槽实时写入 `state.mat`），1..6=铜/银/金/铂/钻/全息（片元用 `texelToMat()` 解包同一张 `uRegionLut`，走与图案层**同一个** `textShade()`），**7=无材质（平涂）**。切换全局材质文本会同步变化，不再出现「一选材质就全息幻彩」；侧栏还有「同层 / 全部」一键把文本材质对齐到图案层，以及 `材质光照` 开关（`uTextMatOn=0` 时全部按平涂出基色+倒角）。
+- **平涂阴影随光照伸/缩**：平面斜投影拖影，长度 `lenPx = clamp(L · sinθ / Lz, 0, 120) = L / tanθ`（θ = 光线与底板夹角）——**光越斜影子越长，顶光时收拢为 0**，方向 = `−normalize(L.xy)`（随方位角旋转）；`blur` 大时叠加 ±15° 的两条采样做软化；字号越大上限越高（`uTextShadowLenScale`）。参数：`textShadow = {on, maxLenRatio, blur, alpha, color, offsetX, offsetY}`，旧 `len/soft` 快照读取时自动换算。
+- **文本边界（画布全域）**：文本 atlas 覆盖**整个画布 0..1**，`compositeAtlas` 只按像素越界裁剪、不做内容裁剪；文本框可以跨越画布边缘（跨边部分照常渲染，只是画布外不可见）。视口丢失时画布右下角出现「定位到文字」胶囊，`fit` 取景自动并入文本包围盒。
 - **框随文字**：`fit='text'` 默认，字号/内容/布局变化后自动更新包围盒；手动缩放后仍保持 `fit='text'`（不把框当裁剪边界），固定框越界也会自动切回；
 - **旋转/缩放**：旋转按「起始角 + 增量」+ 真实 DOM 中心，抓任意点不跳角，Shift 15°；8 手柄缩放联动字号（角默认自由、Shift 等比；边手柄非等比时按 `stretchX/Y` 拉伸字形）；
-- **自适应文本纹理**：`js/text-atlas.js` 按字号/框大小选 1024/2048/4096；提交不再固定 1024 + 二次降采样；拖动中 0.55 轻量预览，松手恢复满材质；
+- **自适应文本纹理**：`js/text-atlas.js#resolveTextAtlasRes` 按**字号 + 描边宽度**选 2048/4096（下限 2048、上限受 `MAX_TEXTURE_SIZE` 约束，框宽不再抬分辨率）；拖动中 0.55 轻量预览，松手恢复满材质；导出时若预览分辨率 ≥2048 会按 4096 重烘再降采样。
+- **设计能力**：6 套文字预设（`TEXT_PRESETS_V2`）、材质同步、纯向外扩轮廓（烘焙期膨胀，轮廓独立颜色）、材质轻投影（长度 ×0.35、不透明度 ×0.5，默认关）、光照动画预览 + WebM 导出（`js/anim-export.js`，vp9→vp8→webm 回退，24fps / 1–10s）。
 - **溢出**：缩字号（受最小字号保护）/ 换行 / 允许溢出 / 截断越界字；
 - **两级缓存**：布局/框尺寸/`fit` 变化重排并重烘该框；移动/旋转只改变换，不重烘；改 A 层不影响 B / C（`handlers.onTextStats()` 可看计数）；
 - **JSON 1:1**：`NS.textLayers.serialize / deserialize` 深拷贝 + 默认值补齐，未知字段原样保留，随快照一起存取；
@@ -55,6 +57,25 @@ node test-fonts.cjs          # 字体注册表（分组 / 回退 / 唯一 id）
 node test-layer-entry.cjs    # 图层入口 / 参数抽屉 / 文本交互静态契约
 node test-shader-syntax.cjs  # 片元静态检查（配对 / uniform 预算 / WebGL1 红线）
 node test-base-sdf.cjs && node test-stroke-sdf.cjs && node test-adjust.cjs   # 内核回归
+```
+
+文本图层专项（G1 画布全域 / G2 材质同源 / G3 阴影随光）：
+
+```bash
+node test-text-extent.cjs     # 取景并入文本包围盒 / 视口与框相交
+node test-text-material.cjs   # 材质槽 → LUT 槽位映射、材质同步模型
+node test-text-shadow.cjs     # 投影公式 1/tanθ（长度/方向/钳制/字号缩放）
+node test-anim-export.cjs     # 光照动画帧参数 + WebM 导出降级
+node test-glsl-semantics.cjs  # 把片元里的 texelToMat / textShadowProj 转译执行后与 JS 对拍
+node test-docs-consistency.cjs # 文档与代码常量公式口径一致
+node test-g1-canvas.cjs && node test-g2-material.cjs && node test-g3-shadow.cjs  # 按需求目标分组的不变量护栏
+```
+
+像素回归（需真实浏览器，脚本自启 headless Edge/Chrome）：
+
+```bash
+powershell -File scripts/text-light-regression.ps1   # T1 画布全域 / T2 六材质可区分 / T3 阴影四方位五档
+node scripts/verify-shader.cjs --run                 # 真实 GPU 编译片元（沙箱内只能拿到 SHA 与探针）
 ```
 
 ## 技术约束实现
@@ -174,6 +195,7 @@ SVG 上传 ─► 解析(viewBox/变换/fill-rule，shape→path)
 | SDF 生成 | `js/sdf.js`（精确 EDT，异步分块带进度） |
 | 描边 SDF 生成 | `js/stroke-sdf.js`（中心线距离场：贝塞尔牛顿投影 / 线段圆闭式，异步分块带进度） |
 | 底座 SDF 生成 | `js/base-sdf.js`（正多边形固体场 + 边框环场闭式，16bit 双通道打包，异步分块带进度） |
+| 文本取景 / 阴影 / 动画导出 | `js/text-extent.js`、`js/text-shadow.js`、`js/anim-export.js` |
 | 片元着色器 | `index.html` 内 `<script type="x-shader/x-fragment">`（高度场/纹路/光照 GLSL 全内联） |
 | 顶点着色器 / uniform 同步 / 编译自检 | `js/shader.js` |
 | 材质参数切换 | `js/materials.js` |
@@ -198,6 +220,8 @@ SVG 上传 ─► 解析(viewBox/变换/fill-rule，shape→path)
 - 描边模式忽略 linecap/linejoin（线段端头为平头）、不支持差集/交集布尔；贝塞尔分段 ≤ 128。
 - 底座与图案共享同一 SDF 取景域，底座开启时取景自动扩框容纳底座圆盘（任意倍率完整可见，图案等比缩小）；底座/图案层独立偏移超出取景域的部分仍会被裁切。
 - 需要 WebGL1（GLSL ES 1.00）；透明导出依赖 `toBlob` + `preserveDrawingBuffer`/渲染纹理读回。
+- 文本图层：文本框可以跨出画布，但画布之外的部分不可见（atlas 域 = 画布 0..1，靠取景/定位不全靠扩域）；面积超过画布 4 倍的异常框会跳过烘焙并提示。
+- 平涂阴影是平面斜投影近似（不是真实法线阴影）：顶光时长度归零、光接近水平时由 120px 封顶，不做接触硬化。
 
 ## 库来源说明
 
