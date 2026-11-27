@@ -212,6 +212,24 @@ SVG 上传 ─► 解析(viewBox/变换/fill-rule，shape→path)
 - SDF 以 16bit 双通道打包，线性滤波下无损；边缘 alpha = `smoothstep(-aaPx, aaPx, dist)`，aaPx 按屏幕像素折算（钳制 0.2–4 SDF px），缩放时轮廓始终锐利。
 - PixiJS 强制 WebGL1（`PIXI.settings.PREFER_ENV = PIXI.ENV.WEBGL`），片元按 GLSL ES 1.00 书写（`gl_FragColor`/`texture2D`/`attribute`/`varying`）。
 
+## 启动故障自查
+
+打开页面若出现红色横幅，可直接按横幅点名处理（不再只有一句 TypeError）：
+
+| 横幅文案 | 含义 | 处理 |
+| --- | --- | --- |
+| 脚本加载失败：js/xxx.js | 该 `<script src>` 没加载成功（文件缺失 / `file://` 被拦 / 路径写错） | 确认文件存在；改用本地静态服务器（`python -m http.server` 后访问 `http://127.0.0.1:8000/`） |
+| 启动中止：模块加载失败 | 文件都在，但某个脚本执行到一半抛错，导致后续模块未注册 | 打开 F12 控制台看 `[boot]` 前缀的原始异常；控制台执行 `Badge.boot.checkModules()` 可看缺失清单 |
+| PixiJS 未加载 | `vendor/pixi-7.4.2.min.js` 没执行 | 确认 vendor 目录完整 |
+| 渲染器无法创建（WebGL 不可用） | 浏览器/驱动禁用了 WebGL | `chrome://gpu` 查看；远程桌面、精简虚拟机常见 |
+
+自检命令（Node，无需浏览器）：
+
+```bash
+node test-boot-diagnostics.cjs   # 启动链路的静态契约（模块自检 / 错误分类 / onerror）
+node test-boot-smoke.cjs         # 用 vm + DOM 桩真执行 index.html 的全部 41 个脚本，验证 boot 不抛异常
+```
+
 ## 已知限制
 
 - 不支持 `clipPath`、`mask`、渐变填充、外部图像、外部字体（文本用 Canvas 系统字体渲染）。
