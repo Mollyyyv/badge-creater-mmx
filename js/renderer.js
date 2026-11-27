@@ -427,6 +427,10 @@
         textFilter.uniforms.uAlbedoTex = PIXI.Texture.WHITE;
         textFilter.uniforms.uTextColorOn = 0;
       }
+      if (previewFilter) {
+        previewFilter.uniforms.uAlbedoTex = PIXI.Texture.WHITE;
+        previewFilter.uniforms.uTextColorOn = 0;
+      }
       applyVisibility();
       return;
     }
@@ -452,6 +456,12 @@
       textFilter.uniforms.uTextTexSize = out.res;
       textFilter.uniforms.uAlbedoTex = textColorTexture || PIXI.Texture.WHITE;
       textFilter.uniforms.uTextColorOn = textColorTexture ? 1 : 0;
+    }
+    /* 单框预览 Pass 也用 uAlbedoTex 取框位图颜色：不同步的话，拖拽中的框会「丢颜色」
+     * （平涂变灰、轮廓变白），松手才恢复。两者都是同一张颜色子图，直接共用纹理。 */
+    if (previewFilter) {
+      previewFilter.uniforms.uAlbedoTex = textColorTexture || PIXI.Texture.WHITE;
+      previewFilter.uniforms.uTextColorOn = textColorTexture ? 1 : 0;
     }
     applyVisibility();
   }
@@ -661,10 +671,17 @@
     if (filter) {
       filter.uniforms.uIdTex = regionIdTexture || PIXI.Texture.WHITE;
       filter.uniforms.uRegionColorTex = regionColorTexture || PIXI.Texture.WHITE;
-      /* LUT 永远不能退回 WHITE 占位：全白 texel 会被解包成 holoStrength=1 →
-       * 文本/区域材质变成全息（「一选材质就全息幻彩」根因）。没有新 LUT 时保留旧纹理。 */
-      if (regionLutTexture) filter.uniforms.uRegionLut = regionLutTexture;
     }
+    /* LUT 必须同时喂给文本 Pass 与单框预览 Pass：
+     * 文本/预览 filter 各自持有独立的 uniforms，只写图案 filter 会让它们停在 WHITE 占位纹理，
+     * 片元 matLutFetch 采到全白 texel（metallic=1 / holoStrength=1），表现为「文本材质完全没实现」。
+     * 同样地，没有新 LUT 时保留旧纹理，绝不回落到 WHITE。 */
+    const targets = [filter, textFilter, previewFilter].filter(Boolean);
+    targets.forEach(f => {
+      if (regionLutTexture) f.uniforms.uRegionLut = regionLutTexture;
+      if (regionIdTexture) f.uniforms.uIdTex = regionIdTexture;
+      if (regionColorTexture) f.uniforms.uRegionColorTex = regionColorTexture;
+    });
   }
 
   /* 屏幕坐标 → 徽章 UV（相机变换后的 0..1 空间；图层变换由 main 继续做逆变换） */

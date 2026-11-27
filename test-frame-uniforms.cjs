@@ -26,7 +26,21 @@ const ctx = {
   time: 1.25, aaPx: 0.8, viewScale: [2, 2], viewOffset: [0.25, 0.5],
 };
 const written = S.frameUniforms(u, ctx);
-ok(u.uLightDir === ctx.lightDir && u.uFillDir === ctx.fillDir, 'frameUniforms 写 uLightDir/uFillDir');
+/* frameUniforms 现在会把光照方向归一化（阴影长度公式假设 |L| = 1），
+ * 所以这里断言「方向相同且模长为 1」，而不是对象引用相等。 */
+const sameDir = (a, b) => {
+  const la = Math.hypot(a[0], a[1], a[2]), lb = Math.hypot(b[0], b[1], b[2]);
+  return Math.abs(la - 1) < 1e-9 && Math.abs(lb - 1) < 1e-9
+    && Math.abs(a[0] - b[0]) < 1e-9 && Math.abs(a[1] - b[1]) < 1e-9 && Math.abs(a[2] - b[2]) < 1e-9;
+};
+ok(Array.isArray(u.uLightDir) && sameDir(u.uLightDir, [0.5, -0.5, 0.7071].map(v => v / Math.hypot(0.5, -0.5, 0.7071))),
+  'frameUniforms 写 uLightDir（已归一化）');
+ok(Array.isArray(u.uFillDir) && Math.abs(Math.hypot(u.uFillDir[0], u.uFillDir[1], u.uFillDir[2]) - 1) < 1e-9,
+  'frameUniforms 写 uFillDir（已归一化）');
+/* 零向量不应产生 NaN，而是回落到正上方光 */
+const u0 = {};
+S.frameUniforms(u0, { lightDir: [0, 0, 0] });
+ok(u0.uLightDir[0] === 0 && u0.uLightDir[1] === 0 && u0.uLightDir[2] === 1, '零向量光照回落 (0,0,1)，不产生 NaN');
 ok(u.uTime === 1.25 && u.uAaPx === 0.8, 'frameUniforms 写 uTime/uAaPx');
 ok(u.uViewScale === ctx.viewScale && u.uViewOffset === ctx.viewOffset, 'frameUniforms 写相机');
 ok(written && Object.keys(written).length === 6, 'frameUniforms 返回 6 个写入键');

@@ -367,6 +367,9 @@
       const lutOut = NS.regionize.regionLutPixels(state.regionGraph, state.mat);
       exportRegionLutTexture = PIXI.Texture.fromBuffer(lutOut.pixels, lutOut.res, lutOut.height, { scaleMode: PIXI.SCALE_MODES.NEAREST, mipmap: PIXI.MIPMAP_MODES.OFF, alphaMode: PIXI.ALPHA_MODES.NPM });
       exportFilter.uniforms.uRegionLut = exportRegionLutTexture;
+      /* 文本 Pass 的材质 LUT 必须一起下发：exportTextFilter 有独立的 uniforms，
+       * 只喂 exportFilter 会让导出图里的文字材质停在 WHITE 占位纹理（= 材质全错）。 */
+      if (exportTextFilter) exportTextFilter.uniforms.uRegionLut = exportRegionLutTexture;
       const baseTex = exportBaseTexture || PIXI.Texture.WHITE;
       exportBaseFilter.uniforms.uBaseSdfTex = baseTex;
       exportFilter.uniforms.uBaseSdfTex = baseTex;

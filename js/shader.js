@@ -318,11 +318,21 @@ void main(void) {
    * @param {{lightDir:number[], fillDir:number[], time:number, aaPx:number, viewScale:number[], viewOffset:number[]}} ctx
    * @returns 写入的键清单（便于单测）
    */
+  /* 长度为 0 时回落到「正上方光」(0,0,1)，避免归一化出 NaN（NaN 会让整帧变黑） */
+  function normalize3(v) {
+    const x = Number(v[0]) || 0, y = Number(v[1]) || 0, z = Number(v[2]) || 0;
+    const len = Math.sqrt(x * x + y * y + z * z);
+    if (!isFinite(len) || len < 1e-6) return [0, 0, 1];
+    return [x / len, y / len, z / len];
+  }
+
   function frameUniforms(u, ctx) {
     if (!u) return null;
     const c = ctx || {};
-    if (Array.isArray(c.lightDir) && c.lightDir.length === 3) u.uLightDir = c.lightDir;
-    if (Array.isArray(c.fillDir) && c.fillDir.length === 3) u.uFillDir = c.fillDir;
+    /* 光照方向必须归一化后再进片元：阴影长度公式 lenPx = L·sinT/lz 假设 |L|=1，
+     * 强度另由 uniform 表达；归一化缺位会让拖影长度随「强度」漂移。 */
+    if (Array.isArray(c.lightDir) && c.lightDir.length === 3) u.uLightDir = normalize3(c.lightDir);
+    if (Array.isArray(c.fillDir) && c.fillDir.length === 3) u.uFillDir = normalize3(c.fillDir);
     if (typeof c.time === 'number' && isFinite(c.time)) u.uTime = c.time;
     if (typeof c.aaPx === 'number' && isFinite(c.aaPx)) u.uAaPx = c.aaPx;
     if (Array.isArray(c.viewScale) && c.viewScale.length === 2) u.uViewScale = c.viewScale;

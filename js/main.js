@@ -2349,6 +2349,10 @@
         else if (key in state.layers) state.layers[key] = value;
         else return;
     }
+    /* 文本 Pass 的专属 uniform（材质开关 / 平涂阴影 / 光照轻投影）只由 syncTextPass 下发，
+     * 而 sync() 只刷共用标量。少这一步，拖「平涂阴影」的任何滑杆都不会生效——表现为
+     * 「文本阴影没有实现」。纯 uniform 写，开销极小，统一在这里补一次。 */
+    syncTextPass();
     sync();
   }
 
