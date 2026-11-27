@@ -622,11 +622,20 @@
         fontSel.appendChild(og);
       }
     }
-    /* 模板按钮 */
+    /* 模板按钮：v2 版式预设（F1）在前，v1 空壳预设（5 种布局）在后，便于老用户找旧入口 */
     const presetWrap = $('text-presets');
     presetWrap.innerHTML = '';
-    for (const p of NS.textLayers.createPresets()) {
+    const presets = (handlers.getTextPresetsV2 ? handlers.getTextPresetsV2() : []);
+    for (const p of presets) {
       const b = el('button', 'btn');
+      b.textContent = p.name;
+      b.title = p.desc || ('新建：' + p.name);
+      b.dataset.presetId = p.id;
+      b.addEventListener('click', () => handlers.onAddTextLayerPreset(p.id));
+      presetWrap.appendChild(b);
+    }
+    for (const p of NS.textLayers.createPresets()) {
+      const b = el('button', 'btn btn-ghost');
       b.textContent = p.name;
       b.title = '新建：' + p.name;
       b.addEventListener('click', () => handlers.onAddTextLayer(p));

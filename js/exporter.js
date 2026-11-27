@@ -465,7 +465,9 @@
       const span = Math.max(ext[2] - ext[0], ext[3] - ext[1]) * 1.04;
       const ccx = (ext[0] + ext[2]) / 2, ccy = (ext[1] + ext[3]) / 2;
       /* 帧级 uniform 走同一单点（S2-3）：导出相机 + 光照 + 时间，与预览同一函数 */
-      const dir = NS.lighting.lightDirFromPointer(state.light.px, state.light.py);
+      const rawDir = NS.lighting.lightDirFromPointer(state.light.px, state.light.py);
+      const dlen = Math.hypot(rawDir[0], rawDir[1], rawDir[2]) || 1;
+      const dir = [rawDir[0] / dlen, rawDir[1] / dlen, rawDir[2] / dlen];
       const frameCtx = {
         lightDir: dir,
         fillDir: NS.lighting.fillDirFrom(dir),

@@ -315,9 +315,12 @@
     if (NS.ui.setTextLocateHint) NS.ui.setTextLocateHint(textNeedsLocate());
   }
 
-  /* 光照来源（注入给 renderer，与 syncUniforms 同源）：主光/补光方向 */
+  /* 光照来源（注入给 renderer，与 syncUniforms 同源）：主光/补光方向。
+   * 灯盘上的网格可被拖出盘外（|p| > 1 表示仰角已到地面），方向需要 normalize。 */
   function lightProviderCtx() {
-    const dir = NS.lighting.lightDirFromPointer(state.light.px, state.light.py);
+    const raw = NS.lighting.lightDirFromPointer(state.light.px, state.light.py);
+    const len = Math.hypot(raw[0], raw[1], raw[2]) || 1;
+    const dir = [raw[0] / len, raw[1] / len, raw[2] / len];
     return { lightDir: dir, fillDir: NS.lighting.fillDirFrom(dir) };
   }
 
@@ -495,6 +498,151 @@
   /* 诊断信息（验收 2：改 A 层时 B/C 的 bake 计数不变） */
   function textStats() {
     return { bake: { ...textStatsCount.bake }, layout: { ...textStatsCount.layout } };
+  }
+
+  /* 材质同步（F2）：把当前层「活动框」的材质复制到其它框；只改 material/materialFx。
+   * scope='layer' → 同层其余框；scope='all' → 全部文本层的全部框（含隐藏框，打开显隐即生效）。
+   * 纯模型函数（不渲染、不 toast），便于单测；渲染由调用方在事务内统一触发。
+   * @returns 修改的框数 */
+  function syncTextMaterialModel(layers, layerId, boxId, scope) {
+    const src = (layers || []).find(l => l && l.id === layerId);
+    if (!src) return 0;
+    const b0 = (src.boxes || []).find(b => b.id === boxId) || (src.boxes || [])[0];
+    if (!b0) return 0;
+    const mat = Math.round(Math.max(0, Math.min(7, Number(b0.material) || 0)));
+    const fx = b0.materialFx === 'flat' ? 'flat' : undefined;
+    let n = 0;
+    const targets = scope === 'all' ? (layers || []) : [src];
+    for (const l of targets) {
+      if (!l) continue;
+      for (const box of (l.boxes || [])) {
+        if (l === src && box === b0) continue;
+        if (box.material === mat && box.materialFx === fx) continue;
+        box.material = mat;
+        if (fx) box.materialFx = fx; else delete box.materialFx;
+        NS.textLayers.clampBox(box);
+        n++;
+      }
+    }
+    return n;
+  }
+
+  function syncTextMaterial(layerId, scope) {
+    const l = findTextLayer(layerId);
+    const b0 = l ? activeBox(l) : null;
+    const n = syncTextMaterialModel(state.textLayers, layerId, b0 ? b0.id : null, scope);
+    if (!n) return 0;
+    for (const lay of state.textLayers) syncLayerMirror(lay);
+    state.textAtlas = null;
+    syncTextPass();
+    sync();
+    NS.ui.updateTextPanel();
+    NS.ui.toast(`材质已同步到 ${n} 个文本框`);
+    return n;
+  }
+
+  /* ---------------- 文字预设 v2（F1）：6 套徽章常用版式（数据即契约） ---------------- */
+
+  const TEXT_PRESETS_V2 = [
+    {
+      id: 'preset-v2-title-arch', name: '主标题弧排', desc: '上弧线主标题 · 铜质 · 字面抬升',
+      layerName: '主标题', content: '卓越服务',
+      boxes: [{
+        content: '卓越服务', fontSize: 132, weight: 'bold',
+        fill: { type: 'solid', color: '#ffd27a' }, material: 1, heightOffset: 0.25,
+        fit: 'text', rect: { x: 0.28, y: 0.2, w: 0.44, h: 0.22 },
+        layout: { kind: 'archUp', curvature: 55, orientation: 'out' },
+      }],
+    },
+    {
+      id: 'preset-v2-sub-straight', name: '副标题直排', desc: '直排副标题 · 平涂 · 深色描边',
+      layerName: '副标题', content: '以匠心 · 铸经典',
+      boxes: [{
+        content: '以匠心 · 铸经典', fontSize: 56, weight: 'normal', letterSpacing: 4,
+        fill: { type: 'solid', color: '#f4efe2' }, material: 7,
+        stroke: { width: 6, color: '#1b1b1b' },
+        fit: 'text', rect: { x: 0.3, y: 0.62, w: 0.4, h: 0.1 },
+        layout: { kind: 'straight', flowAngle: 0 },
+      }],
+    },
+    {
+      id: 'preset-v2-ring-brand', name: '环字品牌名', desc: '整圈环字 · 跟随图案材质',
+      layerName: '品牌环字', content: 'BRAND · SINCE 1998',
+      boxes: [{
+        content: 'BRAND · SINCE 1998', fontSize: 64, weight: 'bold',
+        fill: { type: 'solid', color: '#e8e2d4' }, material: 0,
+        fit: 'text', rect: { x: 0.2, y: 0.2, w: 0.6, h: 0.6 },
+        layout: { kind: 'ring', radius: 0.4, spread: 'full', orientation: 'out', direction: 'cw' },
+      }],
+    },
+    {
+      id: 'preset-v2-year-diagonal', name: '年份斜排', desc: '斜排年份 · 全息 · 字面抬高',
+      layerName: '年份', content: '2026',
+      boxes: [{
+        content: '2026', fontSize: 160, weight: '900',
+        fill: { type: 'solid', color: '#ffffff' }, material: 6, heightOffset: 0.3,
+        fit: 'text', rect: { x: 0.32, y: 0.4, w: 0.36, h: 0.16 },
+        layout: { kind: 'diagonal', flowAngle: 30 },
+      }],
+    },
+    {
+      id: 'preset-v2-outline-emphasis', name: '描边强调', desc: '金质超粗 + 外扩轮廓，压在浅底上也清楚',
+      layerName: '描边强调', content: '金榜题名',
+      boxes: [{
+        content: '金榜题名', fontSize: 120, weight: '900',
+        fill: { type: 'solid', color: '#ffe9a8' }, material: 3,
+        stroke: { width: 10, color: '#5a3a00' },
+        outline: { on: true, width: 10, color: '#1a1208' },
+        fit: 'text', rect: { x: 0.25, y: 0.4, w: 0.5, h: 0.2 },
+        layout: { kind: 'straight', flowAngle: 0 },
+      }],
+    },
+    {
+      id: 'preset-v2-min-flat', name: '极简平涂', desc: '双行平涂：主行 + 字距副行',
+      layerName: '极简标题', content: '设计之选',
+      boxes: [
+        {
+          content: '设计之选', fontSize: 110, weight: 'bold',
+          fill: { type: 'solid', color: '#2f6fed' }, material: 7,
+          fit: 'text', rect: { x: 0.25, y: 0.36, w: 0.5, h: 0.18 },
+          layout: { kind: 'straight', flowAngle: 0 },
+        },
+        {
+          content: 'DESIGN CHOICE', fontSize: 44, weight: 'normal', letterSpacing: 8,
+          fill: { type: 'solid', color: '#ffffff' }, material: 7,
+          fit: 'text', rect: { x: 0.3, y: 0.6, w: 0.4, h: 0.08 },
+          layout: { kind: 'straight', flowAngle: 0 },
+        },
+      ],
+    },
+  ];
+
+  /* 从预设构造 v3 图层（纯函数）：分配 id / z，逐框 clamp；不写 state */
+  function presetToLayer(pre, id, z) {
+    const b = pre.boxes[0];
+    const base = {
+      type: 'text', id: id || ('t' + Date.now().toString(36)), name: pre.layerName || pre.name,
+      visible: true, locked: false, z: z == null ? 10 : z, opacity: 1,
+      content: b.content, fontSize: b.fontSize, font: b.font || 'sans-serif', weight: b.weight || 'bold',
+      letterSpacing: b.letterSpacing || 0, lineHeight: b.lineHeight || 1.2,
+      align: b.align || 'center', valign: b.valign || 'middle',
+      autoShrink: { on: true, minFontSize: 20 }, overflow: b.overflow || 'wrap',
+      fill: b.fill || { type: 'solid', color: '#ffcc66' },
+      stroke: b.stroke || { width: 0, color: '#000000' },
+      shadow: b.shadow || { blur: 0, dx: 0, dy: 0, color: '#000000', alpha: 0.35 },
+      material: b.material != null ? b.material : 0,
+      heightOffset: b.heightOffset != null ? b.heightOffset : 0.2,
+      layoutMode: (b.layout && b.layout.kind) || 'straight',
+      rotation: 0, anchor: { mode: 'center' },
+      boxes: (pre.boxes || []).map((bx, i) => Object.assign({}, bx, {
+        id: 'b' + (i + 1), z: i, visible: true, locked: false, fit: bx.fit || 'text',
+        rect: Object.assign({ x: 0.4, y: 0.44, w: 0.2, h: 0.12 }, bx.rect || {}),
+        layout: Object.assign({}, NS.textLayers.defaultBox('x').layout, bx.layout || {}),
+      })),
+    };
+    const layer = NS.textLayers.clampLayer(base);
+    for (const bx of layer.boxes) NS.textLayers.clampBox(bx);
+    return layer;
   }
 
   function addTextLayer(preset) {
@@ -1104,37 +1252,6 @@
   /* 材质同步（F2）：把当前层「活动框」的材质复制到其它框；只改 material/materialFx。
    * scope='layer' → 同层其余框；scope='all' → 全部文本层的全部框（含隐藏框，打开显隐即生效）。
    * @returns 修改的框数 */
-  function syncTextMaterial(layerId, scope) {
-    const src = findTextLayer(layerId);
-    if (!src) return 0;
-    const b0 = activeBox(src);
-    if (!b0) return 0;
-    const mat = Math.round(Math.max(0, Math.min(7, Number(b0.material) || 0)));
-    const fx = b0.materialFx === 'flat' ? 'flat' : undefined;
-    let n = 0;
-    const targets = scope === 'all' ? state.textLayers : [src];
-    for (const l of targets) {
-      if (!l) continue;
-      for (const box of (l.boxes || [])) {
-        if (l === src && box === b0) continue;
-        if (box.material === mat && box.materialFx === fx) continue;
-        box.material = mat;
-        if (fx) box.materialFx = fx; else delete box.materialFx;
-        NS.textLayers.clampBox(box);
-        n++;
-      }
-      syncLayerMirror(l);
-    }
-    if (n) {
-      state.textAtlas = null;
-      syncTextPass();
-      sync();
-      NS.ui.updateTextPanel();
-      NS.ui.toast(`材质已同步到 ${n} 个文本框`);
-    }
-    return n;
-  }
-
   /* 字体切换：写 font/fontId + 立即按回退栈重烘；内置字体就绪后再强制重烘一次 */
   function setTextFont(layerId, idOrStack) {
     const l = findTextLayer(layerId);
@@ -2575,6 +2692,31 @@
 
     /* ---- 文本图层（独立第三类图层） ---- */
     onAddTextLayer(preset) { return withHistory('新建文本层', () => addTextLayer(preset || null)); },
+    /* 文字预设 v2（F1）：按 id 取预设 → 纯函数构造层 → 一次事务写入 */
+    getTextPresetsV2() { return TEXT_PRESETS_V2.slice(); },
+    onAddTextLayerPreset(presetId) {
+      const pre = TEXT_PRESETS_V2.find(p => p.id === presetId);
+      if (!pre) return null;
+      if (state.textLayers.length >= TEXT_MAX) {
+        NS.ui.toast('文本图层最多 ' + TEXT_MAX + ' 层', 'warn');
+        return null;
+      }
+      const id = nextTextId();
+      const layer = presetToLayer(pre, id, 10 + state.textLayers.length);
+      return withHistory('应用预设：' + pre.name, () => {
+        state.textLayers.push(layer);
+        state.textSelection = layer.id;
+        state.selectedBoxIds = layer.boxes.length ? [layer.boxes[0].id] : [];
+        state.layerMode = 'text';
+        if (state.fill.tool !== 'off') { state.fill.tool = 'off'; NS.renderer.setFillMode(false); }
+        if (NS.renderer.setLayerAlpha) NS.renderer.setLayerAlpha(1, 1);
+        refreshTextLayer(layer.id, true);
+        sync();
+        NS.ui.updateLayerBar();
+        NS.ui.updateTextPanel();
+        return layer;
+      });
+    },
     onAddTextBox(layerId, patch) { return withHistory('新建文本框', () => addTextBox(layerId, patch)); },
     onRemoveTextBox(layerId, boxId) { return withHistory('删除文本框', () => removeTextBox(layerId, boxId)); },
     onRemoveTextLayer(id) { return withHistory('删除文本层', () => removeTextLayer(id)); },
