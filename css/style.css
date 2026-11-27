@@ -350,6 +350,8 @@ body {
 .lh-ring-start, .lh-flow { cursor: crosshair; }
 .lh-skew { cursor: ew-resize; }
 .box-hit.outside .box-readout { background: #E5484D; }
+/* 框部分在画布 0..1 之外：虚线圈提示（不降低可操作性，画布外依然可选中/拖回） */
+.box-hit.box-off .box-outline { border-top: 1px dotted rgba(229, 72, 77, .9); }
 .box-hit.locked { pointer-events: none; }
 /* 属性面板：两列输入自适应，窄侧栏不撑破 */
 #text-box-props .ctrl-row { gap: 6px; }
@@ -551,6 +553,18 @@ select:focus { outline: none; border-color: var(--accent); }
   border-radius: 8px; padding: 5px 11px;
   max-width: calc(100% - 200px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+/* 「定位到文字」胶囊：文字被推出视口时出现（右下角，状态线之上） */
+.text-locate {
+  position: absolute; right: 12px; bottom: 44px; z-index: 6;
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 12px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--border); background: rgba(255,255,255,.96);
+  color: var(--text-1); font-size: 12px; line-height: 1.2;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, .12);
+}
+.text-locate::before { content: '⊙'; color: #2F6FED; font-size: 13px; }
+.text-locate:hover { background: #fff; border-color: #2F6FED; }
+.text-locate[hidden] { display: none; }
 
 /* ---------- 右侧快照面板 ---------- */
 .snap-head {

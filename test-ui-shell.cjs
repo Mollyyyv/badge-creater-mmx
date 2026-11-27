@@ -18,6 +18,8 @@ const overlay = read('js/selection-overlay.js');
 const layers = read('js/text-layers.js');
 const menu = read('js/context-menu.js');
 const help = read('js/help.js');
+const rendererSrc = read('js/renderer.js');
+const exporterSrc = read('js/exporter.js');
 
 let pass = 0, fail = 0;
 function ok(cond, name) {
@@ -111,6 +113,17 @@ ok(/导出图片/.test(ui) && !/导出透明 PNG/.test(ui), 'ui.js 导出按钮�
 ok(/Ctrl\+C/.test(help), 'help.js 说明 Ctrl+C');
 ok(/右键文本图层卡|右键.*画布/.test(help), 'help.js 说明右键新建文本框');
 ok(!/悬停.*参数调试/.test(help), 'help.js 不再写「悬停卡片点参数调试」');
+
+/* 10. 画布全域方案（S1-4 / S1-6）：定位胶囊 + 框出界虚线 + 取景纳入文本 */
+ok(/id="text-locate"/.test(html), 'index.html 有「定位到文字」胶囊 #text-locate');
+ok(/text-locate/.test(css), 'CSS 有 .text-locate 样式');
+ok(/setTextLocateHint/.test(ui) && /setTextLocateHint:\s*setTextLocateHint|setTextLocateHint,/.test(ui), 'ui.js 导出 setTextLocateHint');
+ok(/textNeedsLocate/.test(main) && /NS\.ui\.setTextLocateHint/.test(main), 'main.js 在 sync 中刷新定位提示');
+ok(/textExtentRect/.test(main) && /NS\.textExtent\.contentExtent/.test(main), 'main.js 取景并入文本包围盒');
+ok(/box-off/.test(css), 'CSS 有 .box-off（框部分在画布外）');
+ok(/getViewUniforms/.test(rendererSrc), 'renderer.js 导出 getViewUniforms');
+ok(/exportExtent/.test(main) && /extentOf/.test(exporterSrc), '导出使用并入文本的取景（exportExtent）');
+ok(/js\/text-extent\.js/.test(html), 'index.html 引入 text-extent.js');
 
 console.log('\n' + pass + '/' + (pass + fail) + ' 通过');
 process.exit(fail ? 1 : 0);

@@ -35,6 +35,15 @@
     return r.x < 0 || r.y < 0 || r.x + r.w > 1 || r.y + r.h > 1;
   }
 
+  /* 部分在画布 0..1 之外（框与画布仍有交集）：与画布有交集但 AABB 越界 */
+  function partiallyOff(b) {
+    const r = b.rect;
+    if (!(r.w > 0) || !(r.h > 0)) return false;
+    const off = r.x < 0 || r.y < 0 || r.x + r.w > 1 || r.y + r.h > 1;
+    const crosses = r.x < 1 && r.x + r.w > 0 && r.y < 1 && r.y + r.h > 0;
+    return off && crosses;
+  }
+
   function applyEl(el, b, m) {
     if (!el || !b || !m) return;
     const r = b.rect;
@@ -43,7 +52,10 @@
     el.style.width = Math.max(1, r.w * m.D) + 'px';
     el.style.height = Math.max(1, r.h * m.D) + 'px';
     el.style.transform = 'rotate(' + (b.rotation || 0) + 'deg)';
+    /* outside：远离画布（拖回成本高）→ 红色读数提示；
+     * box-off：部分在画布 0..1 之外（合法排版，仍可选中/拖回）→ 虚线圈，不降透明度。 */
     el.classList.toggle('outside', outside(b));
+    el.classList.toggle('box-off', partiallyOff(b));
     const read = el.querySelector('.box-readout');
     if (read) {
       read.style.transform = 'translateX(-50%) rotate(' + (-(b.rotation || 0)) + 'deg)';

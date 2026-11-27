@@ -670,6 +670,12 @@
     return { D, left: viewPos.x - D / 2, top: viewPos.y - D / 2 };
   }
 
+  /* 相机 uniform 快照（与片元 badgeUv = (uv − offset)/scale 同式），供文本域判断使用 */
+  function getViewUniforms() {
+    const v = computeView();
+    return { scale: v.scale.slice(), offset: v.offset.slice() };
+  }
+
   /* 渲染自检：渲染一帧后读回像素，统计可见像素数（alpha > 8） */
   function readStats() {
     if (!app || !initialized) return null;
@@ -775,7 +781,7 @@
     setTextTexture, setTextVisible, setPreviewAlpha,    readStats, diagnose, captureThumbnail, screenToSdfUv, setFillMode,
     setLayerVisibility, extentOf,
     setLayerAlpha, captureLayerThumbnail,
-    setPreviewBox, updatePreviewBox, clearPreview, getViewMetrics,
+    setPreviewBox, updatePreviewBox, clearPreview, getViewMetrics, getViewUniforms,
     get previewUniforms() { return previewFilter ? previewFilter.uniforms : previewUniforms; },
     get aaPx() { return aaPx; },
     get sdfVisible() { return !!((patternSprite && patternSprite.visible) || (baseSprite && baseSprite.visible)); },

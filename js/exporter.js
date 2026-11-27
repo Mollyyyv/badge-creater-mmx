@@ -238,7 +238,7 @@
     return { blob, name: config.filename };
   }
 
-  async function exportPng(state, input) {
+  async function exportPng(state, input, opts) {
     if (state.exporting) return;
     const config = NS.exportConfig
       ? NS.exportConfig.normalizeExportConfig(input)
@@ -372,21 +372,33 @@
       exportFilter.uniforms.uBaseSdfTex = baseTex;
 
       /* 文本层：导出侧独立重烘（与预览同一套 text-layers / text-bake 代码，保证所见即所得），
-       * 再合成成**一张** RGBA（R=遮罩/G=材质槽/B=高度/A=有无），与预览的 atlas 同构 */
+       * 再合成成**一张** RGBA（R=遮罩/G=材质槽/B=高度/A=有无），与预览的 atlas 同构。
+       * S5-1：高分辨率导出时按 4096 重烘再降采样到导出密度，避免文字边缘/法线发虚（R6 兜底见下）。 */
       if (exportTextTexture) { exportTextTexture.destroy(true); exportTextTexture = null; }
       if (exportTextColorTexture) { exportTextColorTexture.destroy(true); exportTextColorTexture = null; }
-      const textRes = res;
+      const maxTex = (() => {
+        try {
+          const gl = exportRenderer.renderer ? exportRenderer.renderer.gl : exportRenderer.gl;
+          return (gl && gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 4096;
+        } catch (e) { return 4096; }
+      })();
+      const textRes = (res >= 2048 && maxTex >= 4096) ? 4096 : res;
       const boxBaked = {};
       const textLayers = (state.textLayers || []).filter(l => l && l.visible !== false);
       for (const l of textLayers) {
         NS.ui.setStatus(`导出：烘焙文本层「${l.name || l.id}」…`);
         for (const b of (l.boxes || [])) {
           if (!b || b.visible === false) continue;
-          try { boxBaked[l.id + ':' + b.id] = NS.textBake.bakeBox(b, textRes, textRes); }
-          catch (err) { console.warn('[导出] 文本框烘焙失败：', err); }
+          try {
+            const hi = NS.textBake.bakeBox(b, textRes, textRes);
+            const target = NS.textBake.boxSize(b, textRes, textRes);
+            boxBaked[l.id + ':' + b.id] = (textRes === res)
+              ? hi
+              : NS.textBake.downsampleBitmap(hi, target.w, target.h);
+          } catch (err) { console.warn('[导出] 文本框烘焙失败：', err); }
         }
       }
-      const atlas = NS.textBake.compositeAtlas(state.textLayers, boxBaked, textRes);
+      const atlas = NS.textBake.compositeAtlas(state.textLayers, boxBaked, res);
       const textSlots = NS.shader.syncTextLayers(exportTextFilter.uniforms, state.textLayers);
       if (atlas.count > 0) {
         exportTextTexture = PIXI.Texture.fromBuffer(atlas.pixels, atlas.res, atlas.res, {
@@ -433,16 +445,22 @@
       exportTextFilter.uniforms.uSelectedId = 0;
       exportTextFilter.uniforms.uHoverId = 0;
 
-      /* 导出相机：覆盖两图层的联合包围盒（图层缩放后不被裁切；normalize 再裁边留白） */
-      const e1 = NS.renderer.extentOf(state.patternTransform, 0.5);
-      let ext = e1;
-      if (baseOut) {
-        const r = Math.max(0.05, baseOut.badgeRadiusPx / baseOut.res);
-        const e2 = NS.renderer.extentOf(state.baseTransform, r);
-        ext = [
-          Math.min(ext[0], e2[0]), Math.min(ext[1], e2[1]),
-          Math.max(ext[2], e2[2]), Math.max(ext[3], e2[3]),
-        ];
+      /* 导出相机：覆盖图案 + 底板 + 文本的联合包围盒（S1-4：文字不再被 res² 画布提前切掉；
+       * 图层缩放后不被裁切；normalize 再裁边留白）。extentOf 由 main 注入，缺省回退旧口径。 */
+      const extFn = (opts && typeof opts.extentOf === 'function') ? opts.extentOf : null;
+      let ext;
+      if (extFn) {
+        ext = extFn(baseOut);
+      } else {
+        ext = NS.renderer.extentOf(state.patternTransform, 0.5);
+        if (baseOut) {
+          const r = Math.max(0.05, baseOut.badgeRadiusPx / baseOut.res);
+          const e2 = NS.renderer.extentOf(state.baseTransform, r);
+          ext = [
+            Math.min(ext[0], e2[0]), Math.min(ext[1], e2[1]),
+            Math.max(ext[2], e2[2]), Math.max(ext[3], e2[3]),
+          ];
+        }
       }
       const span = Math.max(ext[2] - ext[0], ext[3] - ext[1]) * 1.04;
       const ccx = (ext[0] + ext[2]) / 2, ccy = (ext[1] + ext[3]) / 2;

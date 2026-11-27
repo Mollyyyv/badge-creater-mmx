@@ -596,6 +596,15 @@
     updateTextPanel();
   }
 
+  /* 「定位到文字」胶囊的显隐（main 在 sync 中按文本包围盒 × 当前视口计算） */
+  function setTextLocateHint(on) {
+    const btn = $('text-locate');
+    if (!btn) return;
+    const next = !!on;
+    if (btn.hidden === !next) return;
+    btn.hidden = !next;
+  }
+
   function initTextPanel() {
     /* 字体注册表：4 组 optgroup；value 写 CSS 栈，与 box.font 直接一致 */
     const fontSel = $('sel-text-font');
@@ -2427,6 +2436,12 @@
     $('btn-zoom-out').addEventListener('click', () => handlers.onZoom.out());
     $('btn-fit').addEventListener('click', () => handlers.onZoom.fit());
     $('btn-fit-view').addEventListener('click', () => handlers.onZoom.fit());
+    /* 「定位到文字」：文字被推出视口时出现，点击等同「适配」（取景已含文本包围盒） */
+    const locateBtn = $('text-locate');
+    if (locateBtn) locateBtn.addEventListener('click', () => {
+      handlers.onZoom.fit();
+      setTextLocateHint(false);
+    });
     $('btn-reset-view').addEventListener('click', () => handlers.onZoom.fit());
     $('btn-run-selfcheck').addEventListener('click', () => handlers.onRunSelfCheck());
     $('btn-back').addEventListener('click', () => toast('砺安平台入口（独立子系统演示环境）', 'ok'));
@@ -2484,6 +2499,7 @@
     setFileInfo, setFileInfoCleared, setThumb, updateMat, updateTexVisibility,
     updateBase, updateBaseMat, updateBaseFill, updateFill, updateRegionInspector, updateLineArt,
     updateTransforms, updateLayerBar, updateLayerStack, updateTextPanel, setTextStatus, setSideTab,
+    setTextLocateHint,
     showLayerParams, closeLayerParams, focusTextEditor,
     renderSnapshots, renderSnapshotDetail, openSnapshotNameModal, appendLog,
   };

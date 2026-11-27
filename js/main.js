@@ -96,6 +96,7 @@
       atlasBuf: null,       /* 预览 atlas 复用缓冲，避免每帧分配 4MB */
       textCommitMessage: '', /* 最近一次内容提交的可读提示（面板状态行常驻显示） */
       shaderTextSlots: [],  /* 当前参与显示的层（按 z 升序） */
+      textFitExtent: true,  /* 相机适配时把文本并入取景（S1-4；false = 只按图案/底板取景） */
     };
   }
 
@@ -307,6 +308,8 @@
     else if (dbg === 1 || dbg === 2) pv = false;
     NS.renderer.setLayerVisibility(pv, bv);
     if (NS.selectionOverlay) NS.selectionOverlay.sync();
+    /* 文字出视口时给出「定位到文字」提示（S1-4） */
+    if (NS.ui.setTextLocateHint) NS.ui.setTextLocateHint(textNeedsLocate());
   }
 
   /* ================= 文本图层（uPass=2，框级烘焙 / 合成） ================= */
@@ -1584,7 +1587,9 @@
     return [px * c + py * s + 0.5, -px * s + py * c + 0.5];
   }
 
-  /* 图层联合包围盒（徽章 UV）：相机适配视图用 */
+  /* 图层联合包围盒（徽章 UV）：相机适配视图用。
+   * S1-4：把可见文本的内容包围盒并入取景（state.textFitExtent 可关），
+   * 否则放大徽章后文字被推出视口，看起来像「被裁切」。 */
   function layerExtent() {
     let e = NS.renderer.extentOf(state.patternTransform, 0.5);
     if (state.base.enabled && state.baseSdf) {
@@ -1595,7 +1600,55 @@
         Math.max(e[2], b[2]), Math.max(e[3], b[3]),
       ];
     }
+    const te = textExtentRect();
+    if (te) {
+      e = [
+        Math.min(e[0], te.x0), Math.min(e[1], te.y0),
+        Math.max(e[2], te.x1), Math.max(e[3], te.y1),
+      ];
+    }
     return e;
+  }
+
+  /* 可见文本的内容包围盒（画布 UV）；关闭取景或没有文本时返回 null */
+  function textExtentRect() {
+    if (state.textFitExtent === false) return null;
+    if (!NS.textExtent) return null;
+    if (!state.textLayers || !state.textLayers.length) return null;
+    return NS.textExtent.contentExtent(state.textLayers);
+  }
+
+  /* 文字是否落在当前视口之外（驱动「定位到文字」提示） */
+  function textNeedsLocate() {
+    const te = textExtentRect();
+    if (!te || !NS.renderer || !NS.renderer.getViewUniforms) return false;
+    const vu = NS.renderer.getViewUniforms();
+    if (!vu) return false;
+    const vr = NS.textExtent.viewRect(vu.scale, vu.offset);
+    return !NS.textExtent.overlaps(te, vr, 0.02);
+  }
+
+  /* 导出取景：图案 ∪ 底板 ∪ 文本（导出与预览同一取景口径） */
+  function exportExtent(baseOut) {
+    let ext = NS.renderer.extentOf(state.patternTransform, 0.5);
+    if (baseOut) {
+      const r = Math.max(0.05, baseOut.badgeRadiusPx / baseOut.res);
+      const e2 = NS.renderer.extentOf(state.baseTransform, r);
+      ext = [
+        Math.min(ext[0], e2[0]), Math.min(ext[1], e2[1]),
+        Math.max(ext[2], e2[2]), Math.max(ext[3], e2[3]),
+      ];
+    }
+    const te = (NS.textExtent && state.textLayers && state.textLayers.some(l => l && l.visible !== false))
+      ? NS.textExtent.contentExtent(state.textLayers)
+      : null;
+    if (te) {
+      ext = [
+        Math.min(ext[0], te.x0), Math.min(ext[1], te.y0),
+        Math.max(ext[2], te.x1), Math.max(ext[3], te.y1),
+      ];
+    }
+    return ext;
   }
 
   /* ================= 图层交互 ================= */
@@ -2244,7 +2297,7 @@
         size: res ? Number(res.value) : state.exportRes,
         background: bg ? bg.value : 'transparent',
         quality: q ? Number(q.value) : 0.92,
-      });
+      }, { extentOf: exportExtent });
     },
 
     /* 模式切换：重建几何 + 300ms 防抖全量重算（文档 3.2.2）。
