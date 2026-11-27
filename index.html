@@ -1328,14 +1328,14 @@ void main() {
               <input type="color" id="text-shadow-color" value="#000000" title="阴影颜色">
             </div>
             <div class="ctrl-row">
-              <span class="lbl">长度</span>
-              <input type="range" id="text-shadow-len" min="0" max="120" step="1" value="48" style="flex:1">
-              <input type="number" id="text-shadow-len-num" min="0" max="120" step="1" value="48" style="width:58px">
+              <span class="lbl">最大长度</span>
+              <input type="range" id="text-shadow-len" min="0" max="2" step="0.01" value="0.6" style="flex:1">
+              <input type="number" id="text-shadow-len-num" min="0" max="2" step="0.01" value="0.6" style="width:58px">
             </div>
             <div class="ctrl-row">
-              <span class="lbl">软边</span>
-              <input type="range" id="text-shadow-soft" min="0" max="40" step="1" value="16" style="flex:1">
-              <input type="number" id="text-shadow-soft-num" min="0" max="40" step="1" value="16" style="width:58px">
+              <span class="lbl">软度</span>
+              <input type="range" id="text-shadow-blur" min="0" max="1" step="0.01" value="0.5" style="flex:1">
+              <input type="number" id="text-shadow-blur-num" min="0" max="1" step="0.01" value="0.5" style="width:58px">
             </div>
             <div class="ctrl-row">
               <span class="lbl">不透明度</span>
@@ -1343,7 +1343,12 @@ void main() {
               <input type="number" id="text-shadow-alpha-num" min="0" max="0.8" step="0.01" value="0.55" style="width:58px">
             </div>
             <div class="ctrl-row">
-              <span class="lb-hint" style="font-size:11px">阴影方向跟随主光，与徽章光照一致</span>
+              <span class="lbl">偏移 X/Y</span>
+              <input type="range" id="text-shadow-off-x" min="-1" max="1" step="0.05" value="0" style="flex:1">
+              <input type="range" id="text-shadow-off-y" min="-1" max="1" step="0.05" value="0" style="flex:1">
+            </div>
+            <div class="ctrl-row">
+              <span class="lb-hint" id="text-shadow-readout" style="font-size:11px">阴影方向跟随主光；长度随仰角变化（越斜越长）</span>
             </div>
           </div>
           <div class="ctrl-row">

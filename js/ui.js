@@ -377,22 +377,28 @@
     return l.boxes.find(b => ids.includes(b.id)) || l.boxes[0];
   }
 
-  /* 平涂阴影控件：仅材质槽 7 显示；值来自全局 state.textShadow */
+  /* 平涂阴影控件：仅材质槽 7 显示；值来自全局 state.textShadow
+   *（maxLenRatio / blur / alpha / color / offset；旧快照的 len/soft 由 NS.textShadow.params 换算） */
   function updateTextShadowRow(material) {
     const row = $('text-shadow-row');
     if (!row) return;
     row.style.display = (+material === 7) ? '' : 'none';
     const ts = (state && state.textShadow) || {};
+    const p = NS.textShadow ? NS.textShadow.params(ts, 96) : null;
     const set = (id, v) => { const n = $(id); if (n && document.activeElement !== n) n.value = v; };
     const chk = $('chk-text-shadow');
     if (chk) chk.checked = ts.on !== false;
-    set('text-shadow-len', Number.isFinite(ts.len) ? ts.len : 48);
-    set('text-shadow-len-num', Number.isFinite(ts.len) ? ts.len : 48);
-    set('text-shadow-soft', Number.isFinite(ts.soft) ? ts.soft : 16);
-    set('text-shadow-soft-num', Number.isFinite(ts.soft) ? ts.soft : 16);
-    set('text-shadow-alpha', Number.isFinite(ts.alpha) ? ts.alpha : 0.55);
-    set('text-shadow-alpha-num', Number.isFinite(ts.alpha) ? ts.alpha : 0.55);
-    const c = ts.color || [0, 0, 0];
+    const ratio = (typeof ts.maxLenRatio === 'number') ? ts.maxLenRatio
+      : (typeof ts.len === 'number' ? ts.len / 80 : 0.6);
+    const blur = (typeof ts.blur === 'number') ? ts.blur
+      : (typeof ts.soft === 'number' ? ts.soft / 40 : 0.5);
+    const alpha = Number.isFinite(ts.alpha) ? ts.alpha : 0.55;
+    set('text-shadow-len', ratio); set('text-shadow-len-num', ratio);
+    set('text-shadow-blur', blur); set('text-shadow-blur-num', blur);
+    set('text-shadow-alpha', alpha); set('text-shadow-alpha-num', alpha);
+    set('text-shadow-off-x', Number.isFinite(ts.offsetX) ? ts.offsetX : 0);
+    set('text-shadow-off-y', Number.isFinite(ts.offsetY) ? ts.offsetY : 0);
+    const c = (p && p.color) || ts.color || [0, 0, 0];
     const hex = '#' + c.map(v => Math.max(0, Math.min(255, Math.round(v * 255))).toString(16).padStart(2, '0')).join('');
     set('text-shadow-color', hex);
   }
@@ -892,7 +898,7 @@
       if (handlers.onParam) handlers.onParam(key, val);
     }
     const shLen = $('text-shadow-len'), shLenN = $('text-shadow-len-num');
-    const shSoft = $('text-shadow-soft'), shSoftN = $('text-shadow-soft-num');
+    const shBlur = $('text-shadow-blur'), shBlurN = $('text-shadow-blur-num');
     const shAlpha = $('text-shadow-alpha'), shAlphaN = $('text-shadow-alpha-num');
     const bindShadowPair = (el, num, key) => {
       const apply = raw => {
@@ -905,8 +911,20 @@
       num.addEventListener('change', e => apply(e.target.value));
     };
     if (shLen) bindShadowPair(shLen, shLenN, 'textShadowLen');
-    if (shSoft) bindShadowPair(shSoft, shSoftN, 'textShadowSoft');
+    if (shBlur) bindShadowPair(shBlur, shBlurN, 'textShadowBlur');
     if (shAlpha) bindShadowPair(shAlpha, shAlphaN, 'textShadowAlpha');
+    /* 附加偏移 X/Y（±1 表示 ±半个拖影长度） */
+    const bindOffset = (id, axis) => {
+      const el2 = $(id);
+      if (!el2) return;
+      el2.addEventListener('input', e => {
+        const v = Math.max(-1, Math.min(1, Number(e.target.value) || 0));
+        const cur = state.textShadow || {};
+        onShadow('textShadowOffset', [axis === 0 ? v : (cur.offsetX || 0), axis === 1 ? v : (cur.offsetY || 0)]);
+      });
+    };
+    bindOffset('text-shadow-off-x', 0);
+    bindOffset('text-shadow-off-y', 1);
     const shChk = $('chk-text-shadow');
     if (shChk) shChk.addEventListener('change', e => onShadow('textShadowOn', e.target.checked));
     const shColor = $('text-shadow-color');
@@ -1193,13 +1211,58 @@
     ctx.beginPath(); ctx.arc(R + px, R + py, 6, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = '#b3181f';
     ctx.beginPath(); ctx.arc(R + px, R + py, 6, 0, Math.PI * 2); ctx.stroke();
+    /* 罗盘：N（上）/E（右）/S（下）/W（左）+ 阴影方向短矢线（虚线，长度随仰角） */
+    ctx.fillStyle = 'rgba(15,23,42,0.55)';
+    ctx.font = '9px system-ui, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ['N', 'E', 'S', 'W'].forEach((lab, i) => {
+      const a = i * Math.PI / 2;
+      ctx.fillText(lab, R + (R - 7) * Math.sin(a), R - (R - 7) * Math.cos(a));
+    });
+    const azEl = NS.lighting && NS.lighting.azElFromPointer
+      ? NS.lighting.azElFromPointer(state.light.px, state.light.py) : null;
+    if (azEl && NS.textShadow) {
+      const p = NS.textShadow.params(state.textShadow, 96);
+      const proj = NS.textShadow.project(
+        NS.lighting.lightDirFromPointer(state.light.px, state.light.py), p.lenMaxPx, p.lenScale);
+      const len = Math.min(R - 12, proj.lenPx / 120 * (R - 12));
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = 'rgba(230,33,42,0.85)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(R, R);
+      ctx.lineTo(R + proj.dirUv[0] * len, R + proj.dirUv[1] * len);
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
   function setLightReadout() {
     const r = Math.min(1, Math.hypot(state.light.px, state.light.py));
     let az = Math.atan2(state.light.py, state.light.px) * 180 / Math.PI;
     if (az < 0) az += 360;
-    $('light-readout').textContent = `方位 ${Math.round(az)}° · 仰角 ${Math.round((1 - r) * 90)}°`;
+    const frame = '方位 ' + Math.round(az) + '° · 仰角 ' + Math.round((1 - r) * 90) + '°';
+    let shadowLen = null;
+    if (NS.textShadow && NS.lighting) {
+      const dir = NS.lighting.lightDirFromPointer(state.light.px, state.light.py);
+      const p = NS.textShadow.params(state.textShadow, 96);
+      const proj = NS.textShadow.project(dir, p.lenMaxPx, p.lenScale);
+      shadowLen = Math.round(proj.lenPx);
+      const arrow = Math.abs(proj.dirUv[1]) >= Math.abs(proj.dirUv[0])
+        ? (proj.dirUv[1] < 0 ? '↑' : '↓')
+        : (proj.dirUv[0] < 0 ? '←' : '→');
+      $('light-readout').textContent = frame + ' · 阴影 ' + shadowLen + 'px ' + arrow;
+    } else {
+      $('light-readout').textContent = frame;
+    }
+    /* 平涂阴影读数（S3-3）：当前拖影长度（px@2048） */
+    const sr = $('text-shadow-readout');
+    if (sr && shadowLen != null && NS.textShadow) {
+      const p = NS.textShadow.params(state.textShadow, 96);
+      sr.textContent = '拖影长度 ' + shadowLen + 'px（px@2048）· 最大 ' +
+        Math.round(p.lenMaxPx * p.lenScale) + 'px · 方向与主光相反';
+    }
     syncLightAngleInputs();
   }
 

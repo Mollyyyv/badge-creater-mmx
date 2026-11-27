@@ -22,7 +22,17 @@
       },
       light: { px: -0.35, py: -0.35, intensity: 1.4, color: [1, 1, 1], ambient: 0.4, fill: 0.5 },
       /* 平涂（材质槽 7）阴影：全局一套（Q5），默认 48/16/0.55（Q6） */
-      textShadow: { on: true, len: 48, soft: 16, alpha: 0.55, color: [0, 0, 0] },
+      textShadow: {
+        on: true,
+        /* 最大投影长度比例（0..2 → 0..160px@2048）；长度实际 = 比例×80×字号缩放/tan(仰角 夹角) */
+        maxLenRatio: 0.6,
+        /* 拖影软度 0..1（步数 4..8 + ±15° 角度软化） */
+        blur: 0.5,
+        alpha: 0.55,
+        color: [0, 0, 0],
+        /* 附加偏移（×半个拖影长度，屏幕比例） */
+        offsetX: 0, offsetY: 0,
+      },
       previewRes: 1024,
       exportRes: 2048,
       debug: false,
@@ -2097,10 +2107,17 @@
         state.textShadow.on = !!value;
         break;
       case 'textShadowLen':
-        state.textShadow.len = Math.max(0, Math.min(120, Number(value) || 0));
+        /* 最大投影长度比例（0..2 → 0..160px）；旧 key len 只保留读取兼容 */
+        state.textShadow.maxLenRatio = Math.max(0, Math.min(2, Number(value) || 0));
         break;
-      case 'textShadowSoft':
-        state.textShadow.soft = Math.max(0, Math.min(40, Number(value) || 0));
+      case 'textShadowBlur':
+        state.textShadow.blur = Math.max(0, Math.min(1, Number(value) || 0));
+        break;
+      case 'textShadowOffset':
+        if (Array.isArray(value)) {
+          state.textShadow.offsetX = Math.max(-1, Math.min(1, Number(value[0]) || 0));
+          state.textShadow.offsetY = Math.max(-1, Math.min(1, Number(value[1]) || 0));
+        }
         break;
       case 'textShadowAlpha':
         state.textShadow.alpha = Math.max(0, Math.min(0.8, Number(value) || 0));
