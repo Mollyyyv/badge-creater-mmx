@@ -71,7 +71,7 @@ ok(testFiles.length >= 47, `测试套件数 ≥47（实际 ${testFiles.length}�
 ok(/46 套全绿|47 套全绿|43 套全绿/.test(docs['实施状态.md']), '实施状态记录了测试套件数');
 
 /* ---------- 6. 实施状态的自描述与实际文件一致 ---------- */
-ok(/fragment-sha256/.test(docs['实施状态.md']) && /当前 `[0-9a-f]{16}`/.test(docs['实施状态.md']), '实施状态记录片元哈希');
+ok(/片元 SHA/.test(docs['实施状态.md']) && /当前 `[0-9a-f]{16}`/.test(docs['实施状态.md']), '实施状态记录片元哈希');
 ok(/text-light-regression/.test(docs['实施状态.md']) && fs.existsSync(path.join(ROOT, 'scripts', 'text-light-regression.mjs')),
   '实施状态与回归脚本一致');
 
