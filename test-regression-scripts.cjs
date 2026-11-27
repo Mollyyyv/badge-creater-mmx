@@ -48,6 +48,12 @@ ok(/for \(const az of \[0, 90, 180, 270\]\)/.test(reg), 'T3 覆盖四方位');
 ok(/\[3\.44, 30, 45, 60, 89\.9\]/.test(reg), 'T3 覆盖五档仰角（与 03 册 §2.5 一致）');
 ok(/report\.json/.test(reg), '输出 report.json');
 
+/* ---------- ③b verify-shader 端到端入口 ---------- */
+const vs = read('scripts/verify-shader.cjs');
+ok(/fragment-sha256/.test(vs), 'verify-shader 输出片元 SHA-256');
+ok(/--run/.test(vs) && /COMPILE_OK/.test(vs), 'verify-shader --run 输出 COMPILE_OK 结论');
+ok(/badge-fragment-shader/.test(vs), 'verify-shader 读取 index.html 的真实片元');
+
 /* ---------- ④ 入口文件 ---------- */
 ok(fs.existsSync(path.join(ROOT, 'scripts', 'text-light-regression.ps1')), '.ps1 入口存在');
 const ps1 = read('scripts/text-light-regression.ps1');

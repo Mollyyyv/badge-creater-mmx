@@ -1,0 +1,62 @@
+/*!
+ * test-g1-canvas.cjs — G1「文本在整个画布内完整渲染、不被任何裁切」的回归护栏
+ *
+ * 背景：沙箱内浏览器被终止、无法做像素截图，本测试用**代码不变量**替代：
+ *   ① compositeAtlas 不得再按 badge 0..1 截断内容（只允许数组越界裁剪）
+ *   ② 文本 Pass 的 0..1 判定必须是「画布/纹理域」，且与图案/底板共用 sharedClipDist
+ *   ③ 取景（预览 fit / 导出）必须并入文本包围盒
+ *   ④ 预览与导出必须都走 textExtent.contentExtent（同一份包围盒定义）
+ *   ⑤ 无文本层时取景与改动前一致（不改变既有行为）
+ *
+ * 运行：node test-g1-canvas.cjs   （退出码 0 = 全绿）
+ */
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const ROOT = __dirname;
+const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
+
+let pass = 0, fail = 0;
+const ok = (c, m) => { if (c) pass++; else { fail++; console.error('  ✗', m); } };
+
+const bake = read('js/text-bake.js');
+const html = read('index.html');
+const main = read('js/main.js');
+const exporter = read('js/exporter.js');
+const frag = html.match(/<script type="x-shader\/x-fragment" id="badge-fragment-shader">([\s\S]*?)<\/script>/)[1];
+const body = frag.replace(/\/\*[\s\S]*?\*\//g, ' ');
+
+/* ---------- ① atlas = 画布 ---------- */
+ok(!/bx < 0 \|\| by < 0 \|\| bx >= 1 \|\| by >= 1/.test(bake), 'compositeAtlas 不再按 badge 0..1 截断内容');
+ok(/const px = \(bx \* res\) \| 0, py = \(by \* res\) \| 0;/.test(bake), 'compositeAtlas 改为像素越界裁剪');
+ok(/bigSkipped/.test(bake), 'compositeAtlas 报告被跳过的超大框（Q7）');
+ok(/r:.*res/.test(bake) || /'r:' \+ res/.test(bake), '合成签名包含分辨率');
+
+/* ---------- ② 片元边界 ---------- */
+ok(/float sharedClipDist\(vec2 badgeUv\)/.test(body), 'sharedClipDist 单一实现');
+ok((body.match(/sharedClipDist\(badgeUv\) <= -uAaPx/g) || []).length >= 3, '文本/预览/图案三处都用 sharedClipDist');
+ok(/画布（纹理域）0\.\.1/.test(frag) || /画布（纹理域）/.test(frag), '文本 Pass 的 0..1 注释明确为「画布/纹理域」');
+ok(/if \(badgeUv\.x < 0\.0 \|\| badgeUv\.x > 1\.0 \|\| badgeUv\.y < 0\.0 \|\| badgeUv\.y > 1\.0\)/.test(body),
+  '文本 Pass 仍在画布外丢弃（防 CLAMP 拉成竖条）');
+
+/* ---------- ③ 取景并入文本 ---------- */
+ok(/function textExtentRect\(\)/.test(main) && /NS\.textExtent\.contentExtent/.test(main), 'main 提供 textExtentRect');
+ok(/function layerExtent\(\)[\s\S]{0,600}textExtentRect\(\)/.test(main), '预览 fit 取景并入文本盒');
+ok(/const te = textExtentRect\(\);[\s\S]{0,200}e = \[/.test(main), 'layerExtent 真的用文本盒做并集');
+ok(/function exportExtent\(baseOut\)/.test(main) && /contentExtent/.test(main), '导出取景 exportExtent 并入文本盒');
+ok(/extentOf: exportExtent/.test(main), '导出调用时注入 exportExtent');
+ok(/opts && typeof opts\.extentOf === 'function'/.test(exporter), 'exporter 支持外部取景函数');
+
+/* ---------- ④ 同一份包围盒定义 ---------- */
+const ext = read('js/text-extent.js');
+ok(/function contentExtent\(/.test(ext) && /function viewRect\(/.test(ext), 'text-extent 提供 contentExtent/viewRect');
+ok(/rotation/.test(ext) && /Math\.abs\(Math\.cos/.test(ext), 'contentExtent 处理旋转框 AABB');
+ok(/textNeedsLocate/.test(main) && /setTextLocateHint/.test(main), '文字出视口时提示（定位到文字）');
+
+/* ---------- ⑤ 无文本层不改变行为 ---------- */
+ok(/if \(!state\.textLayers \|\| !state\.textLayers\.length\) return null;/.test(main),
+  '无文本层 → textExtentRect 返回 null（取景与改动前一致）');
+ok(/if \(state\.textFitExtent === false\) return null;/.test(main), 'textFitExtent 开关可关闭文本取景');
+
+console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
+process.exit(fail ? 1 : 0);
