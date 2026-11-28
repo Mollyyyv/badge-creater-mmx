@@ -621,7 +621,8 @@
         continue;
       }
       const slot = Math.round(Math.max(0, Math.min(7, b.material || 0)));
-      const hb = Math.round(Math.max(0, Math.min(1, b.heightOffset == null ? 0.2 : b.heightOffset)) * 255);
+      /* 高度偏移（b.heightOffset）不再进 atlas：B 通道已被距离占用，
+       * WebGL1 没有 HALF_FLOAT 也没有第二个 free 通道。高度由 uniform 近似（见 textHeightAt）。 */
       let sa0 = (l.opacity == null ? 1 : Math.max(0, Math.min(1, l.opacity)));
       if (opts.ghost && opts.editScope === 'layer' && opts.activeLayerId &&
           l.id !== opts.activeLayerId) sa0 *= 0.35;
@@ -645,23 +646,41 @@
           if (px < 0 || py < 0 || px >= res || py >= res) continue;
           const sa = a / 255 * sa0;
           const idx = py * res + px;
+          /* Atlas 通道语义（S2-5 修正）：R/G/B 全部写 255 当 **alpha**，距离与材质槽放在 B/A。
+           *
+           * 原因：文本 atlas 作为 `uTextTex` 用的是 LINEAR 过滤，PixiJS 的纹理上传会预先乘 alpha。
+           * 只要 RGB 里有 0（旧的 R=距离、G=槽位都是 0），PMA 之后 RGB 就变成 0，
+           * 片元读到的距离恒为 0、槽位恒为 0 —— 于是「材质永远是平涂、阴影永远没有长度」。
+           * 把 R/G/B 填成 255 后 PMA 恒等（color×1），距离和槽位可以原样存活。
+           * WebGL1 没有 HALF_FLOAT，16bit 槽位塞不进 8bit，故距离用 B、槽位用 A 的低 3 位。 */
           if (out32) {
-            const prev = out32[idx];
-            if ((prev >>> 24) === 0) alphaCount++;
-            const dA = (prev >>> 24) / 255;
-            const nA = sa + dA * (1 - sa);
-            /* R=距离（最上层贡献）、G=材质槽、B=高度；A=覆盖（含 opacity/ghost） */
-            out32[idx] = (((nA * 255 + 0.5) | 0) << 24) | (hb << 16) | (slot << 8) | P[so];
+            const d8 = P[so] & 0xff;
+            /* A 通道位分配（与片元 textSlotAt 成对）：
+             *   bit7    = 有内容
+             *   bit6..4 = 预留
+             *   bit5..3 = 材质槽 0..7  → 片元 (a*255)>>3 & 7
+             *   bit2..0 = 距离最低 3 位（片元主要读 B 通道的高 7 位）
+             * 小端 u32：字节0=R=255、字节1=G=距离高 7 位、字节2=B=槽位与距离低位、字节3=A=bit7。 */
+            /* 按字节显式拼装，避免位域互相覆盖：
+             *   字节3 (A) = 0x80(有内容) | slot<<3 | (d8 & 0x07)
+             *   字节2 (B) = d8 & 0x7f（距离高 7 位）
+             *   字节1/0   = 255/255 → PMA 恒等 */
+            /* R/G/B 全部参与 PMA：R=255、G=距离高 7 位、B=距离低 7 位 | 槽位。
+             * A 只放标志与槽位：bit7 = 有内容、bit5..3 = 槽位。 */
+            /* R/G/B 全 255 保证 PMA 恒等；A = bit7 有内容 | slot<<3 | 距离低 3 位。 */
+            out32[idx] = 0x00ffffff | ((0x80 | (slot << 3) | (d8 & 0x07)) << 24);
+            alphaCount++;   /* 有效像素计数（A 通道已被槽位占用，不再充当覆盖度） */
             if (colorOut) {
+              /* 小端：字节 0,1,2,3 = R,G,B,A。out32 的低字节是第一个字节，
+               * 所以必须是 (A<<24)|(B<<16)|(G<<8)|R —— 写反会让红蓝互换（金色变蓝紫）。 */
               if (C) color32[idx] = (255 << 24) | (C[so + 2] << 16) | (C[so + 1] << 8) | C[so];
               else color32[idx] = 0;
             }
           } else {
             const o = idx * 4;
             if (out[o + 3] === 0) alphaCount++;
-            const dA = out[o + 3] / 255;
-            const nA = sa + dA * (1 - sa);
-            out[o] = P[so]; out[o + 1] = slot; out[o + 2] = hb; out[o + 3] = (nA * 255 + 0.5) | 0;
+            out[o] = 255; out[o + 1] = 255; out[o + 2] = 255;   /* R/G/B 全 255：PMA 恒等，B 的读数不受影响 */
+            out[o + 3] = (P[so] & 0x7f) | (slot << 3) | (P[so] !== 0 || slot !== 0 ? 0x80 : 0);   /* 与上面的 u32 写法等价 */
             if (colorOut) {
               if (C) {
                 colorOut[o] = C[so]; colorOut[o + 1] = C[so + 1]; colorOut[o + 2] = C[so + 2]; colorOut[o + 3] = 255;

@@ -919,14 +919,19 @@
     const shBlur = $('text-shadow-blur'), shBlurN = $('text-shadow-blur-num');
     const shAlpha = $('text-shadow-alpha'), shAlphaN = $('text-shadow-alpha-num');
     const bindShadowPair = (el, num, key) => {
+      /* 数字框可能缺失（不同版本面板结构）；缺失时退回滑杆自身 min/max，
+       * 绝不能让 addEventListener 抛错——那会中断整段 init，后面的
+       * sel-text-material / 字体 / 材质同步 等监听器全部挂不上（「点了没反应」）。 */
+      if (!el) return;
+      const min = Number(el.min), max = Number(el.max);
       const apply = raw => {
-        const v = Math.max(+el.min, Math.min(+el.max, Number(raw) || 0));
+        const v = Math.max(isFinite(min) ? min : 0, Math.min(isFinite(max) ? max : 1, Number(raw) || 0));
         if (document.activeElement !== el) el.value = v;
-        if (document.activeElement !== num) num.value = v;
+        if (num && document.activeElement !== num) num.value = v;
         onShadow(key, v);
       };
       el.addEventListener('input', e => apply(e.target.value));
-      num.addEventListener('change', e => apply(e.target.value));
+      if (num) num.addEventListener('change', e => apply(e.target.value));
     };
     if (shLen) bindShadowPair(shLen, shLenN, 'textShadowLen');
     if (shBlur) bindShadowPair(shBlur, shBlurN, 'textShadowBlur');

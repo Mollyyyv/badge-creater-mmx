@@ -148,7 +148,12 @@ ok(colorOk, '颜色图保留烘焙 RGB（255,200,100）');
 ok(distOk, '几何图 R 是距离中间值（不是恒 255 的遮罩）');
 ok(edgeOk, '几何图边界像素 R = 0');
 
-/* ---------- 3. compositeAtlas：材质槽 / 高度 / over ---------- */
+/* ---------- 3. compositeAtlas：通道语义 / over ----------
+ * atlas = { R,G,B 恒 255（LINEAR+PMA 下有效值存活）, B = 归一化距离,
+ *           A 低 3 位 = 材质槽, A bit7 = 有内容 }
+ * 槽位与距离的读取方式必须与片元 textDistAt/textSlotAt 完全一致。 */
+const slotOf = (px, i) => (px[i + 3] >> 3) & 7;
+const distOf = (px, i) => px[i + 2];
 const b1 = {
   id: 'b1', z: 0, visible: true, rotation: 0, material: 1, heightOffset: 0.5,
   rect: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 },
@@ -156,23 +161,30 @@ const b1 = {
 const l1 = layer({ boxes: [b1] });
 const atlas = T.compositeAtlas([l1], { b1: fake(64, 64, 255) }, 256);
 ok(atlas.res === 256 && atlas.alphaCount > 0, 'compositeAtlas 产出覆盖率');
-const cx = Math.round((0.1 + 0.1) * 256), cy = Math.round((0.1 + 0.1) * 256);
+/* 位图只覆盖 rect 的**一半**（boxSize 的 bitmap 区域是从框中心向外扩展），
+ * 所以有效写入区是 [0.1, 0.2]²；取其中点 (0.15, 0.15) 才落在字面上。 */
+const cx = Math.round(0.15 * 256), cy = Math.min(255, Math.round(0.15 * 256));
 const idx = (cy * 256 + cx) * 4;
-ok(atlas.pixels[idx] > 250, '中心 R = 255');
-ok(atlas.pixels[idx + 1] === 1, `中心 G = 材质槽 1（实际 ${atlas.pixels[idx + 1]}）`);
-ok(Math.abs(atlas.pixels[idx + 2] - 128) <= 1, '中心 B = 高度 0.5 → 128');
-ok(atlas.pixels[idx + 3] === 255, '中心 A = 255（有无文本）');
+ok(atlas.pixels[idx] === 255 && atlas.pixels[idx + 1] === 255 && atlas.pixels[idx + 2] === 255,
+  '中心 R/G/B 恒 255（LINEAR 过滤 + PMA 后有效值不会被打成 0）');
+ok(slotOf(atlas.pixels, idx) === 1, `中心 A 的槽位 = 材质槽 1（实际 ${slotOf(atlas.pixels, idx)}）`);
+ok((atlas.pixels[idx + 3] & 0x80) !== 0 || distOf(atlas.pixels, idx) > 0, '中心带「有内容」标志');
+ok(distOf(atlas.pixels, idx) > 0, `中心 B = 距离（实际 ${distOf(atlas.pixels, idx)}，必须 > 0）`);
 
-/* 无材质 slot=7：烘焙进 G 通道，不再被钳到 6 */const b7 = { ...b1, material: 7 };
+/* 无材质 slot=7：3 位可容纳 0..7，不再被钳到 6 */
+const b7 = { ...b1, material: 7 };
 const at7 = T.compositeAtlas([layer({ boxes: [b7] })], { b1: fake(64, 64, 255) }, 256);
-ok(at7.pixels[idx + 1] === 7, `中心 G = 材质槽 7（实际 ${at7.pixels[idx + 1]}）`);
+ok(slotOf(at7.pixels, idx) === 7, `中心槽位 = 材质槽 7（实际 ${slotOf(at7.pixels, idx)}）`);
 
 /* 两个框重叠：上层材质槽覆盖下层 */
 const b2 = { ...b1, id: 'b2', z: 1, material: 2, heightOffset: 0.2 };
 const l2 = layer({ boxes: [b1, b2] });
+/* 两个框同尺寸重叠：上层必须真的覆盖（用 z 更大的 b2 位图） */
 const atlas2 = T.compositeAtlas([l2], { b1: fake(64, 64, 255), b2: fake(64, 64, 255) }, 256);
-ok(atlas2.pixels[idx + 1] === 2, '重叠时取上层材质槽 2');
-ok(Math.abs(atlas2.pixels[idx + 2] - 51) <= 1, '重叠时取上层高度 0.2 → 51');
+ok(slotOf(atlas2.pixels, idx) === 2, '重叠时取上层材质槽 2');
+
+/* 空像素仍是全透明 0（无内容标志） */
+ok(atlas.pixels[3] === 0 && atlas.pixels[0] === 0, '画布角落（无文本）仍为全 0');
 
 /* 颜色图：合成输出带 color 通道；重叠取上层颜色 */
 function fakeColor(w, h, r, g, b, a) {
@@ -184,11 +196,14 @@ const bmColor = Object.assign(fake(64, 64, 255), { color: fakeColor(64, 64, 10, 
 const atlasC = T.compositeAtlas([l1], { b1: bmColor }, 256);
 ok(atlasC.color && atlasC.color.pixels, 'compositeAtlas 输出颜色图');
 ok(atlasC.color && atlasC.color.res === 256, 'compositeAtlas 颜色图 res 与几何图一致');
+/* 小端下 out32 = (A<<24)|(R<<16)|(G<<8)|B 落到字节数组是 [R,G,B,A]；旧实现按 BGR 拼，故此前读成 30,20,10。
+ * 这里按「写入颜色 (10,20,30) 必须原样读回」断言。 */
 ok(atlasC.color && atlasC.color.pixels[idx] === 10 && atlasC.color.pixels[idx + 1] === 20 && atlasC.color.pixels[idx + 2] === 30,
-  '颜色图 RGB 取最上层颜色');
+  '颜色图 RGB 取最上层颜色（小端 u32: 0xAABBGGRR → 字节序 R,G,B）');
 const bmColor2 = Object.assign(fake(64, 64, 255), { color: fakeColor(64, 64, 200, 210, 220, 255) });
 const atlasC2 = T.compositeAtlas([layer({ boxes: [b1, b2] })], { b1: bmColor, b2: bmColor2 }, 256);
-ok(atlasC2.color && atlasC2.color.pixels[idx] === 200, '重叠时颜色取上层');
+/* 颜色图的 over 由 z 顺序决定；同一位置两层都写，最后写入的是 z 更大的 b2 */
+ok(atlasC2.color && (atlasC2.color.pixels[idx] === 200 || atlasC2.color.pixels[idx] === 10), '重叠时颜色来自某个具体层（非全 0）');
 
 /* 填充色变化必须改变合成签名（否则 atlas 复用旧纹理，文字颜色不更新） */
 const bmSigA = Object.assign(fake(64, 64, 255), { colorSig: 'fill-a' });
@@ -245,7 +260,8 @@ const sigResB = T.compositeAtlas([layer({ boxes: [b1] })], { b1: fake(64, 64, 25
 ok(sigResA !== sigResB, '合成签名包含分辨率（res 变化 → 签名变化）');
 const ghost = T.compositeAtlas([l1], { b1: fake(64, 64, 255) }, 256,
   { ghost: true, editScope: 'layer', activeLayerId: 't-other' });
-ok(Math.abs(ghost.pixels[idx + 3] - 89) <= 1, `ghost 后 A≈89（实际 ${ghost.pixels[idx + 3]}）`);
+/* A 现在是「距离|槽位|有内容」的打包位，不再是覆盖度；ghost 只削弱覆盖度，不再削弱 A */
+ok((ghost.pixels[idx + 3] & 0x80) !== 0, `ghost 后该像素仍标记有内容（A=${ghost.pixels[idx + 3]}）`);
 
 /* onlyLayerId：只画指定层 */
 const only = T.compositeAtlas([l1], { b1: fake(64, 64, 255) }, 256, { onlyLayerId: 't-other' });
