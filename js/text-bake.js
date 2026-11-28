@@ -654,22 +654,16 @@
            * 把 R/G/B 填成 255 后 PMA 恒等（color×1），距离和槽位可以原样存活。
            * WebGL1 没有 HALF_FLOAT，16bit 槽位塞不进 8bit，故距离用 B、槽位用 A 的低 3 位。 */
           if (out32) {
-            const d8 = P[so] & 0xff;
-            /* A 通道位分配（与片元 textSlotAt 成对）：
-             *   bit7    = 有内容
-             *   bit6..4 = 预留
-             *   bit5..3 = 材质槽 0..7  → 片元 (a*255)>>3 & 7
-             *   bit2..0 = 距离最低 3 位（片元主要读 B 通道的高 7 位）
-             * 小端 u32：字节0=R=255、字节1=G=距离高 7 位、字节2=B=槽位与距离低位、字节3=A=bit7。 */
-            /* 按字节显式拼装，避免位域互相覆盖：
-             *   字节3 (A) = 0x80(有内容) | slot<<3 | (d8 & 0x07)
-             *   字节2 (B) = d8 & 0x7f（距离高 7 位）
-             *   字节1/0   = 255/255 → PMA 恒等 */
-            /* R/G/B 全部参与 PMA：R=255、G=距离高 7 位、B=距离低 7 位 | 槽位。
-             * A 只放标志与槽位：bit7 = 有内容、bit5..3 = 槽位。 */
-            /* R/G/B 全 255 保证 PMA 恒等；A = bit7 有内容 | slot<<3 | 距离低 3 位。 */
-            out32[idx] = 0x00ffffff | ((0x80 | (slot << 3) | (d8 & 0x07)) << 24);
-            alphaCount++;   /* 有效像素计数（A 通道已被槽位占用，不再充当覆盖度） */
+            const d8 = P[so] & 0xff;          /* R = 距离（0..255，本轮阴影不消费距离） */
+            const cov = P[so + 3] & 0xff;     /* A = 覆盖度（Canvas2D alpha，含抗锯齿） */
+            /* atlas 通道契约（写入侧，与片元 textDistAt/textCoverAt/textSlotAt 成对）：
+             *   字节0 R = 255                        （PMA 安全占位，不承载语义）
+             *   字节1 G = cov（覆盖度）               ← 阴影拖影采样与 textCoverAt 读它
+             *   字节2 B = 255                        （距离暂未写入，属问题①材质修复范围）
+             *   字节3 A = 0x80(有内容) | slot<<3 | (d8 & 0x07)（材质槽 + 距离低 3 位）
+             * 小端 u32：低字节 = 第一个字节。 */
+            out32[idx] = 0x00ff00ff | ((cov & 0xff) << 8) | ((0x80 | (slot << 3) | (d8 & 0x07)) << 24);
+            alphaCount++;   /* 有效像素计数（覆盖度在 G，A 已被槽位/标志占用） */
             if (colorOut) {
               /* 小端：字节 0,1,2,3 = R,G,B,A。out32 的低字节是第一个字节，
                * 所以必须是 (A<<24)|(B<<16)|(G<<8)|R —— 写反会让红蓝互换（金色变蓝紫）。 */
@@ -679,8 +673,8 @@
           } else {
             const o = idx * 4;
             if (out[o + 3] === 0) alphaCount++;
-            out[o] = 255; out[o + 1] = 255; out[o + 2] = 255;   /* R/G/B 全 255：PMA 恒等，B 的读数不受影响 */
-            out[o + 3] = (P[so] & 0x7f) | (slot << 3) | (P[so] !== 0 || slot !== 0 ? 0x80 : 0);   /* 与上面的 u32 写法等价 */
+            out[o] = 255; out[o + 1] = P[so + 3] & 0xff; out[o + 2] = 255;   /* R=255 · G=覆盖度 · B=255 */
+            out[o + 3] = 0x80 | (slot << 3) | (P[so] & 0x07);                /* 与 u32 分支逐位同义 */
             if (colorOut) {
               if (C) {
                 colorOut[o] = C[so]; colorOut[o + 1] = C[so + 1]; colorOut[o + 2] = C[so + 2]; colorOut[o + 3] = 255;

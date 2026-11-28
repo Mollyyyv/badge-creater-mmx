@@ -445,6 +445,31 @@
       NS.shader.syncUniforms(exportBaseFilter.uniforms, state, out, { aaPx: 1.3, time: 1.0, base: baseOut });
       NS.shader.syncUniforms(exportTextFilter.uniforms, state, out, { aaPx: 1.3, time: 1.0, base: baseOut });
       NS.shader.syncTextLayers(exportTextFilter.uniforms, state.textLayers);
+      /* 文本 Pass 的材质标量 + 平涂阴影（G2 修复）：镜像 js/main.js#syncTextPass，
+       * 否则导出文本 Pass 只吃 createUniforms 默认值，阴影/材质与预览不一致。 */
+      NS.shader.textMatUniforms(exportTextFilter.uniforms, {
+        res: textRes,
+        matOn: state.textMatOn !== false,
+      });
+      {
+        let mfs = 0;
+        for (const l of (state.textLayers || [])) {
+          if (!l || l.visible === false) continue;
+          for (const b of (l.boxes || [])) {
+            if (!b || b.visible === false) continue;
+            mfs = Math.max(mfs, Number(b.fontSize) || 0);
+          }
+        }
+        const sp = NS.textShadow.params(state.textShadow, mfs || 96);
+        exportTextFilter.uniforms.uTextShadowOn = sp.on ? 1 : 0;
+        exportTextFilter.uniforms.uTextShadowLenMax = sp.lenMaxPx;
+        exportTextFilter.uniforms.uTextShadowLenScale = sp.lenScale;
+        exportTextFilter.uniforms.uTextShadowBlur = sp.blur;
+        exportTextFilter.uniforms.uTextShadowAlpha = sp.alpha;
+        exportTextFilter.uniforms.uTextShadowColor = sp.color;
+        exportTextFilter.uniforms.uTextShadowOffset = sp.offsetUv;
+        exportTextFilter.uniforms.uTextShadowLightOn = sp.lightOn ? 1 : 0;
+      }
       exportTextFilter.uniforms.uSelectedId = 0;
       exportTextFilter.uniforms.uHoverId = 0;
 

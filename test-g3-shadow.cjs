@@ -45,8 +45,11 @@ ok(/for \(float i = 1\.0; i <= 8\.0; i \+= 1\.0\)/.test(body), '步进循环上�
 ok(/vec2 d1 = vec2\(ck \* dir\.x - sk \* dir\.y, sk \* dir\.x \+ ck \* dir\.y\)/.test(body)
   && /vec2 d2 = vec2\(ck \* dir\.x \+ sk \* dir\.y, -sk \* dir\.x \+ ck \* dir\.y\)/.test(body),
   'soft>0.25 时的 ±15° 角度软化（d1/d2 互为反向旋转）');
-ok(/a1 = max\(a1, texture2D\(uTextTex, uv \+ d1 \*/.test(body) && /a2 = max\(a2, texture2D\(uTextTex, uv \+ d2 \*/.test(body),
-  '两条旁支各自采样并取最大');
+ok(/vec4 s1 = texture2D\(uTextTex, uv - d1 \* \(stepUv \* j\)\)/.test(body)
+  && /vec4 s2 = texture2D\(uTextTex, uv - d2 \* \(stepUv \* j\)\)/.test(body)
+  && /a1 = max\(a1, \(s1sl >= 6\.5\) \? s1\.g : 0\.0\)/.test(body)
+  && /a2 = max\(a2, \(s2sl >= 6\.5\) \? s2\.g : 0\.0\)/.test(body),
+  '两条旁支各自采样并取最大（−dir 方向 + 槽位门控覆盖度）');
 ok((body.match(/textShadowMask\(/g) || []).length >= 3, 'textShadowMask 两 Pass 共用（≥3 处）');
 ok(/vec3 textShadowProj\(\)/.test(body), 'textShadowProj 由 uLightDir 派生');
 

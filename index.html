@@ -625,10 +625,10 @@ float boxHeightAt(vec2 uv) {
        + uBoxHeight * uTextHeightScale;
 }
 
-/* 文本覆盖度（0..1）：bit7 = 有内容、bit6..4 = 饱和度、bit3..0 之外 = 材质槽
- *   A = 距离[7bit] | 槽位[3bit] | 有内容[1bit] ⇒ 覆盖度用「距离非 0 或槽位非 0」判定 */
+/* 文本覆盖度（0..1）：atlas G 通道 = bakeBox 的 Canvas2D alpha（含抗锯齿）。
+ * 旧实现读 A（打包位域 ≈0.5..1），导致文字半透明、拖影采样硬边 —— 现改读 G。 */
 float textCoverAt(vec2 uv) {
-  return texture2D(uTextTex, uv).a;
+  return texture2D(uTextTex, uv).g;
 }
 
 /* 文本材质槽（0..7）：A 通道的 3..5 位（= (a*255)>>3 & 7） */
@@ -678,22 +678,21 @@ vec3 textShadowProj() {
   return vec3(-h / hl, lenPx / 2048.0);
 }
 
-/* 拖影采样：沿 dir 步进 N 次取 alpha 最大值（近似「沿投影方向的 eikonal 距离」）。
+/* 拖影采样：沿「光方向」（−dir）步进 N 次取覆盖度最大值，得到字形向光反方向的斜投影拖影。
  * steps 由 uTextShadowBlur 决定（4=硬边，8=软边）；采样次数 ≤ 8，WebGL1 安全。
- * soft > 0.25 时再叠加 ±15° 两条旁支，做小角度锥形软化。 */
+ * soft > 0.25 时再叠加 ±15° 两条旁支，做小角度锥形软化。
+ * 只累计「平涂(槽≥6.5)」字形覆盖，避免材质字被平涂阴影拖走。 */
 float textShadowTrace(vec2 uv, vec2 dir, float lenUv, float steps, float soft) {
   float acc = 0.0;
-  /* 步长下限（UV）：atlas 距离在 R 通道里是**和**（over 合成），会随框数累积，
-   * 所以「离字面多远」不能由 alpha 的绝对值精确表达——只靠 max(alpha) 时，
-   * 拖影长度会被落在字上还是落在空地上支配。这里改成**沿方向累积覆盖率**
-   * （每步 alpha × 前向衰减），并对步长设 1px@2048 下限：短拖影（竖排/近顶光）
-   * 也能留下连续痕迹，而不会被亚像素步长「原地打转」。 */
   float stepUv = max(lenUv * (1.0 / max(steps, 1.0)), 1.0 / 2048.0);
   for (float i = 1.0; i <= 8.0; i += 1.0) {
     if (i > steps) break;
     float t = i / steps;
-    float cov = texture2D(uTextTex, uv + dir * (stepUv * i)).a;
-    acc = max(acc, cov * (1.0 - t * 0.6));
+    vec4 sp = texture2D(uTextTex, uv - dir * (stepUv * i));   /* 朝向字形（光方向）采样 */
+    float cov = sp.g;                                          /* 覆盖度（G） */
+    float sl = floor(sp.a * 255.0 / 8.0) - floor(sp.a * 255.0 / 64.0) * 8.0;  /* 槽位 bits5..3 */
+    float flatCov = (sl >= 6.5) ? cov : 0.0;                   /* 只累计平涂字形 */
+    acc = max(acc, flatCov * (1.0 - t * 0.6));
   }
   if (soft > 0.25) {
     float k = soft * 0.26;
@@ -706,9 +705,12 @@ float textShadowTrace(vec2 uv, vec2 dir, float lenUv, float steps, float soft) {
     float a1 = 0.0, a2 = 0.0;
     for (float j = 1.0; j <= 8.0; j += 1.0) {
       if (j > steps) break;
-      float t2 = j / steps;
-      a1 = max(a1, texture2D(uTextTex, uv + d1 * (stepUv * j)).a);
-      a2 = max(a2, texture2D(uTextTex, uv + d2 * (stepUv * j)).a);
+      vec4 s1 = texture2D(uTextTex, uv - d1 * (stepUv * j));
+      vec4 s2 = texture2D(uTextTex, uv - d2 * (stepUv * j));
+      float s1sl = floor(s1.a * 255.0 / 8.0) - floor(s1.a * 255.0 / 64.0) * 8.0;
+      float s2sl = floor(s2.a * 255.0 / 8.0) - floor(s2.a * 255.0 / 64.0) * 8.0;
+      a1 = max(a1, (s1sl >= 6.5) ? s1.g : 0.0);
+      a2 = max(a2, (s2sl >= 6.5) ? s2.g : 0.0);
     }
     acc = max(acc, max(a1, a2) * 0.75);
   }
@@ -775,18 +777,19 @@ void main() {
     vec2 luv = (uBoxInv * vec3(badgeUv, 1.0)).xy;
     if (luv.x < 0.0 || luv.x > 1.0 || luv.y < 0.0 || luv.y > 1.0) { gl_FragColor = vec4(0.0); return; }
     float a = textCoverAt(luv);
-    if (a <= 0.004) { gl_FragColor = vec4(0.0); return; }
     /* 底板裁切（与文本 Pass 共用 sharedClipDist） */
     if (sharedClipDist(badgeUv) <= -uAaPx) { gl_FragColor = vec4(0.0); return; }
-    float e = 1.5 / max(uBoxPx, 1.0);
-    float hL = boxHeightAt(luv - vec2(e, 0.0));
-    float hR = boxHeightAt(luv + vec2(e, 0.0));
-    float hD = boxHeightAt(luv - vec2(0.0, e));
-    float hU = boxHeightAt(luv + vec2(0.0, e));
-    vec3 N = normalize(vec3(-(hR - hL), -(hU - hD), uEps * 2.0 / uDepthScale));
     vec4 C = texture2D(uAlbedoTex, luv);
     float slot = clamp(uBoxMat, 0.0, 7.0);
     if (uTextMatOn < 0.5) slot = 7.0;      /* 平涂逃生阀：与主 Pass 同一规则，松手不跳变 */
+    /* 字形外空像素：只输出拖影（与主 Pass 同式，G2 修复） */
+    if (a <= 0.004) {
+      float shadow = (uTextShadowOn > 0.5) ? textShadowMask(luv, textShadowProj()) : 0.0;
+      if (shadow <= 0.004) { gl_FragColor = vec4(0.0); return; }
+      vec3 shCol = mix(vec3(0.0), uTextShadowColor, 0.5);
+      gl_FragColor = vec4(shCol * shadow, shadow);
+      return;
+    }
     /* 轮廓像素（F3）与主 Pass 同判：A=128 → 纯色轮廓 */
     if (C.a > 0.3 && C.a < 0.7) {
       float oPx = textDistAt(luv) * 2048.0;
@@ -795,17 +798,19 @@ void main() {
       return;
     }
     if (slot >= 6.5) {
-      /* 平涂无材质 + 斜投影拖影（与主 Pass 同式：textShadowProj + textShadowMask） */
+      /* 平涂字形：拖影已落在身后空像素，字形本身只画平涂色 */
       vec3 flatBase = (uTextColorOn > 0.5 && C.a > 0.5) ? C.rgb : vec3(0.6);
       vec3 flatCol = flatBase * (0.78 + 0.22 * smoothstep(0.0, 0.08, textDistAt(luv)));
-      float shadow = textShadowMask(luv, textShadowProj());
-      float shFinal = shadow * (1.0 - a);
-      vec3 shCol = mix(vec3(0.0), uTextShadowColor, 0.5);
-      vec3 col = mix(flatCol, shCol, clamp(shFinal * 1.6, 0.0, 1.0));
-      float outA = max(a, shadow);
-      gl_FragColor = vec4(col * outA, outA);
+      gl_FragColor = vec4(flatCol * a, a);
       return;
     }
+    /* 材质路径：法线 + 材质着色 */
+    float e = 1.5 / max(uBoxPx, 1.0);
+    float hL = boxHeightAt(luv - vec2(e, 0.0));
+    float hR = boxHeightAt(luv + vec2(e, 0.0));
+    float hD = boxHeightAt(luv - vec2(0.0, e));
+    float hU = boxHeightAt(luv + vec2(0.0, e));
+    vec3 N = normalize(vec3(-(hR - hL), -(hU - hD), uEps * 2.0 / uDepthScale));
     Mat mt = textMatFor(slot, C);
     /* 钻石增强：拖动单个文本框时的 GPU 预览必须与主 Pass 同观感（否则松手会「跳变」）。
      * dPx 与主 Pass 同量纲（px@2048），不再用 a*40.0 粗估 */
@@ -831,15 +836,32 @@ void main() {
     }
     vec2 tc = badgeUv;
     float a = textCoverAt(tc);
-    if (a <= 0.004) { gl_FragColor = vec4(0.0); return; }
     /* 底板裁切（与图案一致，遵循 uClipMode） */
     if (sharedClipDist(badgeUv) <= -uAaPx) { gl_FragColor = vec4(0.0); return; }
     vec4 C = texture2D(uAlbedoTex, tc);
+    /* 字形外空像素：只输出平涂拖影（G2 修复——阴影要画在字形外，不能在此早退；
+     * 拖影只拖「平涂槽≥6.5」字形，字形本身在后续分支绘制、不重复压暗）。 */
+    if (a <= 0.004) {
+      float shadow = (uTextShadowOn > 0.5) ? textShadowMask(tc, textShadowProj()) : 0.0;
+      if (shadow <= 0.004) { gl_FragColor = vec4(0.0); return; }
+      vec3 shCol = mix(vec3(0.0), uTextShadowColor, 0.5);
+      gl_FragColor = vec4(shCol * shadow, shadow);
+      return;
+    }
+    float slot = clamp(textSlotAt(tc), 0.0, 7.0);
+    if (uTextMatOn < 0.5) slot = 7.0;      /* 平涂逃生阀 */
     /* 轮廓像素（F3）：颜色图 A=128 表示纯向外扩的底色圈，走纯色 + 轻微明暗，不参与材质 */
     if (C.a > 0.3 && C.a < 0.7) {
       float oPx = textDistAt(tc) * 2048.0;
       vec3 ocol = C.rgb * (0.9 + 0.1 * smoothstep(0.0, 4.0, oPx));
       gl_FragColor = vec4(ocol * a, a);
+      return;
+    }
+    if (slot >= 6.5) {
+      /* 平涂字形：拖影已落在身后的空像素，字形本身只画平涂色 */
+      vec3 flatBase = (uTextColorOn > 0.5 && C.a > 0.5) ? C.rgb : vec3(0.6);
+      vec3 flatCol = flatBase * (0.78 + 0.22 * smoothstep(0.0, 0.08, textDistAt(tc)));
+      gl_FragColor = vec4(flatCol * a, a);
       return;
     }
     /* 字面内部法线：由距离场高度差求（4 邻域 + 主采样），与图案 heightAt 同式。
@@ -850,20 +872,6 @@ void main() {
     float hD = textHeightAt(tc - vec2(0.0, e));
     float hU = textHeightAt(tc + vec2(0.0, e));
     vec3 N = normalize(vec3(-(hR - hL), -(hU - hD), uEps * 2.0 / uDepthScale));
-    float slot = clamp(textSlotAt(tc), 0.0, 7.0);
-    if (uTextMatOn < 0.5) slot = 7.0;      /* 平涂逃生阀 */
-    if (slot >= 6.5) {
-      /* 平涂无材质 + 斜投影拖影（长度 = L·tan(仰角)，方向 = 光源反方向） */
-      vec3 flatBase = (uTextColorOn > 0.5 && C.a > 0.5) ? C.rgb : vec3(0.6);
-      vec3 flatCol = flatBase * (0.78 + 0.22 * smoothstep(0.0, 0.08, textDistAt(tc)));
-      float shadow = textShadowMask(tc, textShadowProj());
-      float shFinal = shadow * (1.0 - a);          /* 字下方不重复压暗 */
-      vec3 shCol = mix(vec3(0.0), uTextShadowColor, 0.5);
-      vec3 col = mix(flatCol, shCol, clamp(shFinal * 1.6, 0.0, 1.0));
-      float outA = max(a, shadow);
-      gl_FragColor = vec4(col * outA, outA);
-      return;
-    }
     Mat mt = textMatFor(slot, C);
     vec3 col = textShade(badgeUv, tc, textDistAt(tc) * 2048.0, N, mt);
     /* F4 材质轻投影：与平涂阴影同方向，长度 ×0.35、不透明度 ×0.5（默认关闭） */

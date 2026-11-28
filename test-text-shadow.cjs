@@ -125,6 +125,14 @@ ok(/uniform\s+float\s+uTextShadowLightOn/.test(frag), 'uTextShadowLightOn 已声
 ok(/uTextShadowLightOn > 0\.5/.test(body), '片元存在 lightOn 分支');
 ok(/pr\.z \* 0\.35/.test(body) && /textShadowMask\(tc, vec3\(pr\.xy, pr\.z \* 0\.35\)\)/.test(body) && /\) \* 0\.5;/.test(body), '轻投影长度 ×0.35、不透明度 ×0.5');
 
+/* G2 修复（2026-11-28）：平涂阴影控制流 + 采样方向 + 覆盖度通道 */
+ok(/if \(a <= 0\.004\)\s*\{[\s\S]{0,200}?textShadowMask\(/.test(body),
+  '平涂阴影：空像素分支内先算 textShadowMask（阴影画到字形外，不被早退拦截）');
+ok(/uv - dir \* \(stepUv \* i\)/.test(body), '拖影沿光方向（−dir）采样，朝向字形');
+ok(/uv - d1 \* \(stepUv \* j\)/.test(body) && /uv - d2 \* \(stepUv \* j\)/.test(body), '软边旁支同样沿 −dir 采样');
+ok(/float cov = sp\.g/.test(body), '拖影覆盖度改读 G 通道（不再读打包 A）');
+ok(/sl >= 6\.5/.test(body), '拖影只累计平涂(槽≥6.5)字形覆盖');
+
 /* ---------- 6. shader.js：uniform 默认值 ---------- */
 const shaderSrc = fs.readFileSync(path.join(ROOT, 'js', 'shader.js'), 'utf8');
 ok(/uTextShadowLenMax: 48/.test(shaderSrc) && /uTextShadowLenScale: 1/.test(shaderSrc) && /uTextShadowBlur: 0\.5/.test(shaderSrc),
