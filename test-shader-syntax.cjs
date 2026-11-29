@@ -93,24 +93,21 @@ ok(/uniform\s+float\s+uTextTexSize/.test(src), '文本分辨率 uniform uTextTex
 ok(/uniform\s+float\s+uTextNormalKernel/.test(src) && /uTextNormalKernel\s*\/\s*max\(uTextTexSize/.test(body), '文本法线核可配（uTextNormalKernel）');
 ok(/uTextTexSize/.test(body) && /slot\s*>=\s*6\.5/.test(body), '文本步长 + 平涂分支存在');
 ok(/uniform\s+float\s+uTextShadowOn/.test(src), 'uTextShadowOn 已声明');
-/* G3：阴影参数换成「最大长度×字号缩放 + 软度 + 附加偏移」（旧 Len/Soft 已删除） */
-ok(/uniform\s+float\s+uTextShadowLenMax/.test(src), 'uTextShadowLenMax 已声明');
-ok(/uniform\s+float\s+uTextShadowLenScale/.test(src), 'uTextShadowLenScale 已声明');
-ok(/uniform\s+float\s+uTextShadowBlur/.test(src), 'uTextShadowBlur 已声明');
+/* 单层阴影：最大偏移距离 + alpha + 颜色 + 偏移（旧 LenMax/LenScale/Blur/LightOn 已删除） */
+ok(/uniform\s+float\s+uTextShadowMaxDist/.test(src), 'uTextShadowMaxDist 已声明');
 ok(/uniform\s+vec2\s+uTextShadowOffset/.test(src), 'uTextShadowOffset 已声明');
-ok(/uniform\s+float\s+uTextShadowLightOn/.test(src), 'uTextShadowLightOn 已声明（F4）');
 ok(/uniform\s+float\s+uTextMatOn/.test(src), 'uTextMatOn 已声明（S2-5）');
 ok(!/uniform\s+float\s+uTextShadowLen\s*;/.test(src) && !/uniform\s+float\s+uTextShadowSoft\s*;/.test(src), '旧 uTextShadowLen/Soft 已删除');
+ok(!/uTextShadowLenMax/.test(src) && !/uTextShadowBlur/.test(src) && !/uTextShadowLightOn/.test(src), '旧纵深 uniform 已删除');
 ok(/uniform\s+float\s+uTextShadowAlpha/.test(src), 'uTextShadowAlpha 已声明');
 ok(/uniform\s+vec3\s+uTextShadowColor/.test(src), 'uTextShadowColor 已声明');
 ok(/slot\s*>=\s*6\.5/.test(body), '文本 Pass 存在平涂无材质分支');
 ok(/textShade\(/.test(body) && /textMatFor\(/.test(body), '文本 Pass 走 textShade/textMatFor（六材质 + inherit）');
-ok(/vec3 textShadowProj\(\)/.test(body) && /-h \/ hl/.test(body), '阴影方向由主光派生（textShadowProj）');
-ok(/float textShadowTrace\(/.test(body) && /for \(float i = 1\.0; i <= 8\.0/.test(body), '拖影为方向步进采样（textShadowTrace）');
+ok(/float textShadowMask\(vec2 uv\)/.test(body) && /-h \/ hl/.test(body), '单层阴影 textShadowMask（方向由主光派生）');
+ok(/uTextShadowMaxDist \* hl/.test(body), '距离 = maxDist × cos(仰角)');
 ok(!/textShadowAt\(/.test(body), '旧 9 点环形 textShadowAt 已移除');
-ok(/uTextShadowLenMax:\s*48/.test(fs.readFileSync(path.join(__dirname,'js','shader.js'),'utf8')) &&
-   /uTextShadowBlur:\s*0\.5/.test(fs.readFileSync(path.join(__dirname,'js','shader.js'),'utf8')) &&
-   /uTextShadowAlpha:\s*0\.55/.test(fs.readFileSync(path.join(__dirname,'js','shader.js'),'utf8')), '阴影默认 48/0.5/0.55');
+ok(/uTextShadowMaxDist:\s*48/.test(fs.readFileSync(path.join(__dirname,'js','shader.js'),'utf8')) &&
+   /uTextShadowAlpha:\s*0\.55/.test(fs.readFileSync(path.join(__dirname,'js','shader.js'),'utf8')), '阴影默认 maxDist 48 / alpha 0.55');
 ok(uniformDecls.has('uClipMode') && uniformDecls.has('uBaseInnerRange') && uniformDecls.has('uBaseInnerTex'), '裁切基准 uniform 已声明');
 /* 画布全域方案（S1-3）：三处底板裁切合并为 sharedClipDist 单点 */
 ok((body.match(/float sharedClipDist\(vec2 badgeUv\)/g) || []).length === 1, 'sharedClipDist 只定义一次');

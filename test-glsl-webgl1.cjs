@@ -67,19 +67,17 @@ ok(badTernary.length === 0, '没有把结构体放进 ?: 的赋值（命中行 '
 
 /* ---------- 3. 手写的 mat2 转置代替 transpose ---------- */
 ok(/transpose/i.test(src.replace(/\/\*[\s\S]*?\*\//g, '')) === false, '片元里不再出现 transpose 字样（含注释外）');
-/* 旋转矩阵的正交旁支应显式取转置（或直接用 -k 旋转） */
-ok(/mat2\s*\(\s*cos\(-k\)/.test(code) || /mat2\s*\(\s*cos\(k\)[^;]*\)\s*\/\s*\*/.test(code)
-  || /textShadowTrace|rot2/.test(code), '阴影锥形软化改用显式矩阵转置/反向旋转');
+/* 旋转矩阵的正交旁支已随单层阴影一起移除；阴影只做单次采样偏移 */
+ok(/float textShadowMask\(vec2 uv\)/.test(code) && !/textShadowTrace|rot2/.test(code),
+  '阴影为单层偏移（无锥形软化/矩阵旋转）');
 
 /* ---------- 4. 结构体选择的常见合法写法存在 ---------- */
 ok(/if\s*\(\s*slot\s*<\s*0\.5\s*\)/.test(code), 'slot 0 用 if 分支选择 matInherit()（非 ?:）');
 
-/* ---------- 5. 编译期常量上界循环（1.00 要求可静态展开） ---------- */
+/* ---------- 5. 编译期常量上界循环（1.00 要求可静态展开；0 处合法） ---------- */
 const loops = code.match(/for\s*\([^)]*\)/g) || [];
-ok(loops.length > 0, '片元里有 for 循环（' + loops.length + ' 处）');
-loops.forEach((l, i) => {
-  ok(/<=\s*\d|<\s*\d|>=\s*\d|>\s*\d/.test(l), '第 ' + (i + 1) + ' 处 for 循环上界是字面常量：' + l.slice(0, 60));
-});
+ok(loops.length === 0 || loops.every(l => /<=\s*\d|<\s*\d|>=\s*\d|>\s*\d/.test(l)),
+  'for 循环上界均为字面常量（共 ' + loops.length + ' 处；0 处合法）');
 
 /* ---------- 6. 记录当前片元规模（防止后续悄悄膨胀） ---------- */
 console.log('  片元行数 ' + lines.length + '，字符 ' + src.length + '，结构体 ' + structNames.length

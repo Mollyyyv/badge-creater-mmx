@@ -21,19 +21,15 @@
         reliefHeight: 14, reliefSoft: 55, baseHeight: 8, depthScale: 1.2,
       },
       light: { px: -0.35, py: -0.35, intensity: 1.4, color: [1, 1, 1], ambient: 0.4, fill: 0.5 },
-      /* 平涂（材质槽 7）阴影：全局一套（Q5），默认 48/16/0.55（Q6） */
+      /* 文本阴影：单层灰色复制偏移（默认 48px 最大偏移 / 0.55 / 灰） */
       textShadow: {
         on: true,
-        /* 最大投影长度比例（0..2 → 0..160px@2048）；长度实际 = 比例×80×字号缩放/tan(仰角 夹角) */
-        maxLenRatio: 0.6,
-        /* 拖影软度 0..1（步数 4..8 + ±15° 角度软化） */
-        blur: 0.5,
+        /* 最大偏移距离 px@2048（仰角=0° 时的偏移）；实际偏移 = maxDist × cos(仰角) */
+        maxDist: 48,
         alpha: 0.55,
-        color: [0, 0, 0],
-        /* 附加偏移（×半个拖影长度，屏幕比例） */
+        color: [0.45, 0.45, 0.45],
+        /* 附加偏移（×偏移距离，屏幕比例） */
         offsetX: 0, offsetY: 0,
-        /* F4：材质字轻投影（默认关闭） */
-        lightOn: false,
       },
       previewRes: 1024,
       exportRes: 2048,
@@ -583,36 +579,19 @@
   }
 
   /* 把文本层栈同步到文本 Pass：可见层列表 → uTextOn；像素走 rebuildAtlas */
-  /* 可见文本的最大字号（px@2048）：驱动阴影长度缩放 lenScale */
-  function visibleMaxFontSize() {
-    let m = 0;
-    for (const l of (state.textLayers || [])) {
-      if (!l || l.visible === false) continue;
-      for (const b of (l.boxes || [])) {
-        if (!b || b.visible === false) continue;
-        m = Math.max(m, Number(b.fontSize) || 0);
-      }
-    }
-    return m || 96;
-  }
-
   function syncTextPass() {
     if (!NS.renderer || !NS.renderer.textUniforms) return;
     const u = NS.renderer.textUniforms;
     const slots = NS.shader.syncTextLayers(u, state.textLayers);
     state.shaderTextSlots = slots;
-    /* 平涂阴影：全局一套（Q5），在唯一的文本 uniform 汇点下发。
-     * 参数换算（旧 len/soft → 新 lenMax/blur）与字号缩放都在 NS.textShadow.params（纯函数）。 */
-    const maxFontSize = visibleMaxFontSize();
-    const sp = NS.textShadow.params(state.textShadow, maxFontSize);
+    /* 文本阴影：单层灰色复制偏移，在唯一的文本 uniform 汇点下发。
+     * 参数换算（旧 maxLenRatio/len → maxDist）在 NS.textShadow.params（纯函数）。 */
+    const sp = NS.textShadow.params(state.textShadow);
     u.uTextShadowOn = sp.on ? 1 : 0;
-    u.uTextShadowLenMax = sp.lenMaxPx;
-    u.uTextShadowLenScale = sp.lenScale;
-    u.uTextShadowBlur = sp.blur;
+    u.uTextShadowMaxDist = sp.maxDistPx;
     u.uTextShadowAlpha = sp.alpha;
     u.uTextShadowColor = sp.color;
     u.uTextShadowOffset = sp.offsetUv;
-    u.uTextShadowLightOn = sp.lightOn ? 1 : 0;
     /* 文本材质标量（S2-5）：材质总开关 + 法线核 + atlas 边长（纯函数，可单测） */
     NS.shader.textMatUniforms(u, {
       res: state.textAtlasRes || TEXT_ATLAS_FALLBACK,
@@ -1495,6 +1474,7 @@
     b.rect.x += dx / d;
     b.rect.y += dy / d;
     NS.textLayers.clampBox(b);
+    if (NS.textExtent) NS.textExtent.clampToCanvas(b.rect, b.rotation);
     b.legacy = b.legacy || {};
     b.legacy.anchor = { mode: 'percent', x: b.rect.x + b.rect.w / 2, y: b.rect.y + b.rect.h / 2 };
     syncLayerMirror(l);
@@ -1712,6 +1692,7 @@
         b.rect.x += dxPx / d;
         b.rect.y += dyPx / d;
         NS.textLayers.clampBox(b);
+        if (NS.textExtent) NS.textExtent.clampToCanvas(b.rect, b.rotation);
         b.legacy = b.legacy || {};
         b.legacy.anchor = { mode: 'percent', x: b.rect.x + b.rect.w / 2, y: b.rect.y + b.rect.h / 2 };
       }
@@ -1785,6 +1766,7 @@
         cur.rect = TG.rotateRectAround(base.rect, center, delta);
         cur.rotation = TG.normalizeDeg((base.rotation || 0) + delta);
         NS.textLayers.clampBox(cur);
+        if (NS.textExtent) NS.textExtent.clampToCanvas(cur.rect, cur.rotation);
       }
       syncLayerMirror(l);
       state.textAtlas = null;
@@ -1821,6 +1803,7 @@
         cur.rect.x = base.rect.x + dx;
         cur.rect.y = base.rect.y + dy;
         NS.textLayers.clampBox(cur);
+        if (NS.textExtent) NS.textExtent.clampToCanvas(cur.rect, cur.rotation);
         cur.legacy = cur.legacy || {};
         cur.legacy.anchor = { mode: 'percent', x: cur.rect.x + cur.rect.w / 2, y: cur.rect.y + cur.rect.h / 2 };
       }
@@ -1833,6 +1816,7 @@
       if (patch.stretchY != null) b.stretchY = patch.stretchY;
       if (patch.layout) b.layout = Object.assign({}, b.layout || {}, patch.layout);
       NS.textLayers.clampBox(b);
+      if (NS.textExtent) NS.textExtent.clampToCanvas(b.rect, b.rotation);
     }
     syncLayerMirror(l);
     if (previewKey === boxKey(l.id, b.id)) {
@@ -2217,19 +2201,13 @@
       case 'lightColor':
         state.light.color = value;
         break;
-      /* 平涂阴影（全局一套）：纯 uniform，不重烘文本 */
+      /* 文本阴影（全局一套）：纯 uniform，不重烘文本 */
       case 'textShadowOn':
         state.textShadow.on = !!value;
         break;
       case 'textShadowLen':
-        /* 最大投影长度比例（0..2 → 0..160px）；旧 key len 只保留读取兼容 */
-        state.textShadow.maxLenRatio = Math.max(0, Math.min(2, Number(value) || 0));
-        break;
-      case 'textShadowBlur':
-        state.textShadow.blur = Math.max(0, Math.min(1, Number(value) || 0));
-        break;
-      case 'textShadowLightOn':
-        state.textShadow.lightOn = !!value;
+        /* 最大偏移距离 px@2048（0..120）；旧 key len 只保留读取兼容 */
+        state.textShadow.maxDist = Math.max(0, Math.min(120, Number(value) || 0));
         break;
       case 'textShadowOffset':
         if (Array.isArray(value)) {
@@ -2241,7 +2219,7 @@
         state.textShadow.alpha = Math.max(0, Math.min(0.8, Number(value) || 0));
         break;
       case 'textShadowColor':
-        state.textShadow.color = Array.isArray(value) ? [...value] : [0, 0, 0];
+        state.textShadow.color = Array.isArray(value) ? [...value] : [0.45, 0.45, 0.45];
         break;
       /* ---- 底座图层：形状/边框宽度是几何参数（重建底座 SDF），其余是图层变换 ---- */
       case 'baseEnabled':

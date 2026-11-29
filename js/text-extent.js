@@ -97,5 +97,30 @@
     return { x0: -ox / sx, y0: -oy / sy, x1: (1 - ox) / sx, y1: (1 - oy) / sy };
   }
 
-  NS.textExtent = { contentExtent, unionAll, overlaps, viewRect, boxRect, DEFAULTS };
+  /**
+   * 把框的旋转 AABB 钳到画布 0..1（±pad）。越界量回写到未旋转 rect 的 x/y（原地改并返回）。
+   * 框 AABB 大于画布时对齐左/上边（不强制收缩，避免破坏大框语义）。
+   * @param {object} rect {x,y,w,h}
+   * @param {number} rotation 度
+   * @param {number} pad 容差（默认 0）
+   */
+  function clampToCanvas(rect, rotation, pad) {
+    if (!rect) return rect;
+    const r = boxRect({ rect, rotation });
+    if (!r) return rect;
+    const p = isNum(pad) ? pad : 0;
+    let dx = 0, dy = 0;
+    if (r.x1 - r.x0 <= 1 + 2 * p) {
+      if (r.x0 < -p) dx = -p - r.x0;
+      else if (r.x1 > 1 + p) dx = 1 + p - r.x1;
+    } else dx = -p - r.x0;
+    if (r.y1 - r.y0 <= 1 + 2 * p) {
+      if (r.y0 < -p) dy = -p - r.y0;
+      else if (r.y1 > 1 + p) dy = 1 + p - r.y1;
+    } else dy = -p - r.y0;
+    rect.x += dx; rect.y += dy;
+    return rect;
+  }
+
+  NS.textExtent = { contentExtent, unionAll, overlaps, viewRect, boxRect, clampToCanvas, DEFAULTS };
 })();

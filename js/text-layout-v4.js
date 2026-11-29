@@ -20,7 +20,8 @@
     const extra = (Number(st.width) || 0) / 2 + outlineW +
       (Number(sh.blur) || 0) / 2 +
       Math.max(Math.abs(Number(sh.dx) || 0), Math.abs(Number(sh.dy) || 0));
-    return PAD + Math.ceil(Math.max(0, extra));
+    /* 余量随字号比例增大：固定 4px 在大字号下趋近 0，重音/大升部字形会被框位图切掉 */
+    return Math.ceil(Math.max(PAD, 0.12 * fontPxOf(box)) + Math.max(0, extra));
   }
   const KINDS = ['straight', 'archUp', 'archDown', 'ring', 'diagonal'];
 
@@ -42,7 +43,8 @@
   function glyphCorners(g, measure) {
     const sx = g.scaleX || 1, sy = g.scaleY || 1;
     const w = Math.max(1, measureAt(measure, g.ch, g.fontPx)) * sx;
-    const h = g.fontPx * 1.05 * sy;
+    /* 高度：1.2 em 保守估算（覆盖重音/大升部/大降部），配合 padOf 的比例余量避免被框切 */
+    const h = g.fontPx * 1.2 * sy;
     const skew = Math.tan((g.skew || 0) * Math.PI / 180);
     const ca = Math.cos(g.angle || 0), sa = Math.sin(g.angle || 0);
     const out = [];

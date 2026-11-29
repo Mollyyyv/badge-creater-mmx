@@ -134,18 +134,17 @@ ok(/setP\('outline'/.test(ui), 'ui.js 轮廓控件写回 outline 字段');
 ok(/getTextPresetsV2/.test(ui) && /onAddTextLayerPreset/.test(ui), 'ui.js 模板区使用 v2 预设');
 ok(/data-presetId|dataset\.presetId/.test(ui), '预设按钮带 data-presetId');
 
-/* 12. G3 阴影参数（S3-3）：新控件 id 与 applyParam 分支 */
-ok(/id="text-shadow-len"/.test(html) && /id="text-shadow-blur"/.test(html) && /id="text-shadow-off-x"/.test(html),
-  '阴影新控件（长度比例/软度/偏移）存在');
-ok(/case 'textShadowLen'/.test(main) && /case 'textShadowBlur'/.test(main) && /case 'textShadowOffset'/.test(main),
-  'applyParam 支持 textShadowLen/Blur/Offset');
-ok(/maxLenRatio/.test(main) && /maxLenRatio/.test(ui), '状态字段 maxLenRatio 在 main/ui 双侧使用');
+/* 12. 文本阴影参数：新控件 id 与 applyParam 分支（单层偏移） */
+ok(/id="text-shadow-len"/.test(html) && /id="text-shadow-off-x"/.test(html),
+  '阴影新控件（最大偏移/偏移）存在');
+ok(/case 'textShadowLen'/.test(main) && /case 'textShadowOffset'/.test(main),
+  'applyParam 支持 textShadowLen/Offset');
+ok(/maxDist/.test(main) && /maxDist/.test(ui), '状态字段 maxDist 在 main/ui 双侧使用');
 ok(/id="text-shadow-readout"/.test(html) && /id="light-readout"/.test(html), '阴影/光照读数元素存在');
 ok(/azElFromPointer/.test(read('js/lighting.js')), 'lighting.js 提供 azElFromPointer 读数');
 
-/* 13. F4 材质轻投影开关 */
-ok(/id="chk-text-shadow-light"/.test(html), '材质轻投影开关存在');
-ok(/textShadowLightOn/.test(ui) && /textShadowLightOn/.test(main), '轻投影开关接线（chk-text-shadow-light → textShadowLightOn）');
+/* 13. F4 材质轻投影已随单层阴影一起移除（D5） */
+ok(!/textShadowLightOn/.test(ui) && !/textShadowLightOn/.test(main), '轻投影开关已移除');
 
 /* 14. F5 光照动画接线（预览开关 / 时长 / 导出） */
 ok(/id="chk-light-anim"/.test(html) && /id="light-anim-seconds"/.test(html) && /id="btn-light-anim-export"/.test(html),

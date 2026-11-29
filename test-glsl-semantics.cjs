@@ -127,39 +127,13 @@ for (const slot of [1, 3, 6, 7]) {
   ok(ga.metalFill === 0, `texelToMat 槽 ${slot}：metalFill 由调用方给（0，不做线稿补光）`);
 }
 
-/* ---------- ② textShadowProj → JS 对拍 ---------- */
+/* ---------- ② textShadowMask 方向/距离 → JS 对拍 ---------- */
 (0, eval)(fs.readFileSync(path.join(ROOT, 'js', 'text-shadow.js'), 'utf8'));
 const TS = global.window.Badge.textShadow;
-const projBody = extractBody('textShadowProj');
-const tsSrc = fs.readFileSync(path.join(ROOT, 'js', 'text-shadow.js'), 'utf8');
-function jsFromGlslVec(src) {
-  /* 把 textShadowProj 的 GLSL 语义等价转成 JS（数组表示 vec）。转译按真实写法逐句匹配，
-   * 片元里改了写法而语义没变时，下面的断言会指出需要同步转译。 */
-  return src
-    /* GLSL 的 uLightDir.z 先统一换成 uLightDir[2]，再处理 .xy（顺序不能反） */
-    .replace(/uLightDir\.z/g, 'uLightDir[2]')
-    .replace(/uLightDir\.xy/g, 'uLightDir[0], uLightDir[1]')
-    .replace(/vec2\s+h\s*=\s*uLightDir\[0\], uLightDir\[1\]\s*;/g, 'let h = [uLightDir[0], uLightDir[1]];')
-    .replace(/float\s+hl\s*=\s*length\(\s*h\s*\)\s*;/g, 'let hl = Math.hypot(h[0], h[1]);')
-    .replace(/float\s+sinT\s*=\s*max\(\s*hl\s*,\s*0\.06\s*\)\s*;/g, 'let sinT = MAX(hl, 0.06);')
-    .replace(/float\s+lz\s*=\s*max\(\s*uLightDir\[2\]\s*,\s*1e-4\s*\)\s*;/g, 'let lz = MAX(uLightDir[2], 1e-4);')
-    .replace(/float\s+lenPx\s*=\s*clamp\(([^;]*);/g, 'let lenPx = CLAMP($1;')
-    .replace(/return\s+vec3\(\s*0\.0\s*,\s*-1\.0\s*,\s*0\.0\s*\)\s*;/g, 'return [0, -1, 0];')
-    .replace(/return\s+vec3\(\s*-h\s*\/\s*hl\s*,\s*lenPx\s*\/\s*2048\.0\s*\)\s*;/g,
-      'return [-h[0] / hl, -h[1] / hl, lenPx / 2048.0];');
-}
-/* 执行转译后的 textShadowProj（lightDir/lenMax/lenScale 作为自由变量注入） */
-function makeProj(lightDir, lenMax, lenScale) {
-  const src = jsFromGlslVec(projBody);
-  const uLightDir = lightDir;
-  const uTextShadowLenMax = lenMax;
-  const uTextShadowLenScale = lenScale;
-  const MAX = Math.max;
-  const CLAMP = (v, a, b) => Math.min(b, Math.max(a, v));
-  const fn = new Function('uLightDir', 'uTextShadowLenMax', 'uTextShadowLenScale', 'MAX', 'CLAMP',
-    'return (function(){' + src + '})();');
-  return fn(uLightDir, uTextShadowLenMax, uTextShadowLenScale, MAX, CLAMP);
-}
+ok(/float textShadowMask\(vec2 uv\)/.test(body), 'textShadowMask 单函数');
+ok(/uTextShadowMaxDist \* hl/.test(body) && /-h \/ hl/.test(body), '距离 = maxDist×hl、方向 = −h/hl');
+ok(/uv - dir \* distUv/.test(body), '单次采样 uv − dir·distUv');
+/* 数值对拍：JS project 与 GLSL 公式（−h/hl，distUv = maxDist×hl/2048） */
 const cases = [
   [0, 0, 1],
   [0, Math.sin(Math.PI / 4), Math.cos(Math.PI / 4)],
@@ -168,19 +142,19 @@ const cases = [
   [0, Math.sin(Math.PI / 2 - 0.0017), Math.cos(Math.PI / 2 - 0.0017)],
 ];
 let projOk = true, projErr = null;
-for (const L of cases) {
-  try {
-    const g = makeProj(L, 48, 1);
-    const j = TS.project(L, 48, 1);
-    const okLen = near(g[2] * 2048, j.lenPx, 1e-3);
-    const okDir = near(g[0], j.dirUv[0], 1e-6) && near(g[1], j.dirUv[1], 1e-6);
-    if (!okLen || !okDir) {
+try {
+  for (const L of cases) {
+    const j = TS.project(L, 48);
+    const hl = Math.hypot(L[0], L[1]);
+    const dir = (hl < 1e-4) ? [0, -1] : [-L[0] / hl, -L[1] / hl];
+    const distUv = 48 * hl / 2048;
+    if (!near(dir[0], j.dirUv[0], 1e-6) || !near(dir[1], j.dirUv[1], 1e-6) || !near(distUv, j.distUv, 1e-9)) {
       projOk = false;
-      console.error(`  ✗ textShadowProj 与 project 不一致：gl=${JSON.stringify(g)} js=${JSON.stringify(j)}`);
+      console.error(`  ✗ textShadowMask 与 project 不一致：gl=(${dir}),(${distUv}) js=(${j.dirUv}),(${j.distUv})`);
     }
-  } catch (e) { projErr = e.stack; projOk = false; }
-}
-ok(projOk, 'textShadowProj 与 js/text-shadow.js#project 多组光向对拍一致' + (projErr ? '（错误：' + projErr + '）' : ''));
+  }
+} catch (e) { projErr = e.stack; projOk = false; }
+ok(projOk, 'textShadowMask 方向/距离与 js/text-shadow.js#project 对拍一致' + (projErr ? '（错误：' + projErr + '）' : ''));
 
 
 /* ---------- ③ 结构体匹配：Mat(...) 实参个数/顺序 vs struct Mat ---------- */

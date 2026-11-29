@@ -28,13 +28,11 @@ for (const f of files) {
 ok(/lenPx = clamp\(L \/ tanθ|lenPx = L \/ tanθ|L \/ tanθ/.test(docs['03-flat-shadow.md']), '阴影分册记录「L / tanθ」口径');
 ok(/实施校正/.test(docs['03-flat-shadow.md']), '阴影分册记录了实施校正章节');
 ok(!/lenPx = clamp\(SHADOW_MAX_PX \* Lz \/ sinT/.test(docs['03-flat-shadow.md']), '阴影分册不再保留旧 tanθ 公式为主口径');
-/* 代码侧常量与文档数值一致 */
+/* 代码侧常量与文档数值一致（单层阴影模型） */
 const tsCode = read('js/text-shadow.js');
-ok(/lenMaxPx: 48/.test(tsCode), '代码 lenMaxPx=48（与文档一致）');
-ok(/maxPx: 120/.test(tsCode), '代码 maxPx=120（与文档一致）');
-ok(/sinTMin: 0\.06/.test(tsCode), '代码 sinTMin=0.06（与文档一致）');
-ok(/lightScaleRatio: 0\.35/.test(tsCode) && /lightAlphaRatio: 0\.5/.test(tsCode), '代码轻投影系数 0.35/0.5（与 04 册一致）');
-ok(/0\.35/.test(docs['04-design-features.md']), '04 册记录轻投影长度系数 0.35');
+ok(/maxDistPx: 48/.test(tsCode), '代码 maxDistPx=48');
+ok(/maxDistCap: 120/.test(tsCode), '代码 maxDistCap=120');
+ok(/grayDefault: \[0\.45, 0\.45, 0\.45\]/.test(tsCode), '代码 grayDefault 灰色');
 
 /* ---------- 2. 材质槽语义 ---------- */
 const sl = docs['02-text-material.md'];

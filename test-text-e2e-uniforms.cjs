@@ -133,21 +133,17 @@ const tu = B.renderer.textUniforms;
 ok(!!tu, '文本 Pass uniforms 可取');
 
 /* ---------- 1. 默认阴影参数已下发（不是构造期占位） ---------- */
-/* 默认 maxLenRatio=0.6 → 48px，恰好等于 shader.js 里的构造期占位值；用 modded 值验证链路 */
-ok(typeof tu.uTextShadowLenMax === 'number', 'uTextShadowLenMax 存在（值 ' + tu.uTextShadowLenMax + '）');
+ok(typeof tu.uTextShadowMaxDist === 'number', 'uTextShadowMaxDist 存在（值 ' + tu.uTextShadowMaxDist + '）');
 ok(tu.uTextShadowAlpha !== 0.55 || tu.uTextShadowOn === 1, 'uTextShadowAlpha/On 已写入');
 ok(tu.uTextShadowColor && tu.uTextShadowColor.length === 3, 'uTextShadowColor 已写入');
-ok(typeof tu.uTextShadowBlur === 'number', 'uTextShadowBlur 已写入');
 ok(tu.uTextMatOn === 1, 'uTextMatOn 默认 1（材质光照开启）');
 
 /* ---------- 2. 改阴影参数 → uniform 变化 ---------- */
-const before = tu.uTextShadowLenMax;
-B.applyParam('textShadowLen', 1.5);
-ok(tu.uTextShadowLenMax !== before, 'textShadowLen 改动后 uTextShadowLenMax 变化（' + before + ' → ' + tu.uTextShadowLenMax + '）');
+const before = tu.uTextShadowMaxDist;
+B.applyParam('textShadowLen', 100);
+ok(tu.uTextShadowMaxDist !== before, 'textShadowLen 改动后 uTextShadowMaxDist 变化（' + before + ' → ' + tu.uTextShadowMaxDist + '）');
 B.applyParam('textShadowAlpha', 0.2);
 ok(Math.abs(tu.uTextShadowAlpha - 0.2) < 1e-6, 'textShadowAlpha 落到 uniform');
-B.applyParam('textShadowBlur', 0.9);
-ok(Math.abs(tu.uTextShadowBlur - 0.9) < 1e-6, 'textShadowBlur 落到 uniform');
 B.applyParam('textShadowOn', false);
 ok(tu.uTextShadowOn === 0, 'textShadowOn=false → uTextShadowOn = 0');
 B.applyParam('textShadowOn', true);

@@ -51,11 +51,9 @@ ok(/lenPx = clamp\(L · sinθ \/ Lz, 0, 120\) = L \/ tanθ/.test(readme), 'READM
 ok(/光越斜影子越长/.test(readme), 'README 说明「光越斜影子越长」');
 ok(/顶光时收拢为 0/.test(readme), 'README 说明顶光时阴影为 0');
 ok(/direction|−normalize\(L\.xy\)/.test(readme), 'README 记录阴影方向 = −normalize(L.xy)');
-ok(/maxPx: 120/.test(shadowCode), '代码 maxPx = 120（与 README 一致）');
-ok(/lenMaxPx: 48/.test(shadowCode), '代码 lenMaxPx = 48（与 README 一致）');
-ok(/lightScaleRatio: 0\.35/.test(shadowCode) && /lightAlphaRatio: 0\.5/.test(shadowCode),
-  '代码轻投影系数 0.35/0.5（与 README「长度 ×0.35、不透明度 ×0.5」一致）');
-ok(/×0\.35/.test(readme) && /×0\.5/.test(readme), 'README 记录轻投影系数 0.35/0.5');
+ok(/maxDistCap: 120/.test(shadowCode), '代码 maxDistCap = 120');
+ok(/maxDistPx: 48/.test(shadowCode), '代码 maxDistPx = 48');
+ok(/grayDefault: \[0\.45, 0\.45, 0\.45\]/.test(shadowCode), '代码灰色默认 [0.45,0.45,0.45]');
 
 /* ---------- 4. 自适应文本纹理：README 不再写 1024 起点 ---------- */
 ok(!/按字号\/框大小选 1024\/2048\/4096/.test(readme), 'README 不再写「按字号/框大小选 1024/2048/4096」');
