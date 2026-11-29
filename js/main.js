@@ -47,6 +47,8 @@
       svgSource: 'local-upload',
       /* AI 生成元数据（仅 source=ai-generate 时非空）：提示词/模型/尺寸/矢量化参数 */
       aiMeta: null,
+      /* 内置素材元数据（仅 source=builtin-material 时非空）：类别/素材 id/名称 */
+      materialMeta: null,
       exporting: false,
       /* 底座图层（默认关闭，右侧面板操作）：形状/尺寸/边框材质/底色/独立位置；
        * fillColor 为 0..1（与 light.color 同约定，ui 的 rgbToHex/hexToRgb01 直接复用） */
@@ -167,6 +169,7 @@
       renderMode: state.renderMode,
       source: state.svgSource || 'local-upload',
       aiMeta: state.svgSource === 'ai-generate' ? (state.aiMeta || null) : null,
+      materialMeta: state.svgSource === 'builtin-material' ? (state.materialMeta || null) : null,
       /* 文本图层：JSON 1:1 保存（未知字段原样保留），恢复后按层重烘 */
       textLayers: NS.textLayers.serialize(state.textLayers),
       textVisible: state.textVisible !== false,
@@ -2424,7 +2427,9 @@
     state.svgName = name;
     state.svgText = text;
     state.svgSource = source || 'local-upload';
-    state.aiMeta = aiMeta || null;
+    /* 第 4 参 aiMeta 为通用元数据：source=ai-generate 存 aiMeta，source=builtin-material 存 materialMeta */
+    state.aiMeta = source === 'ai-generate' ? (aiMeta || null) : null;
+    state.materialMeta = source === 'builtin-material' ? (aiMeta || null) : null;
     NS.ui.setFileInfo(name, parsed, geom);
     NS.ui.setThumb(text);
 
@@ -3140,6 +3145,9 @@
     try {
       NS.ui.init(state, handlers);
       NS.ai.init(state, handlers);
+      if (NS.materialLibrary && typeof NS.materialLibrary.init === 'function') {
+        NS.materialLibrary.init(handlers);
+      }
     } catch (err) {
       fatal('界面初始化失败', err);
       return;

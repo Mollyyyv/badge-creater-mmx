@@ -1,0 +1,1385 @@
+{
+  "version": 1,
+  "generatedAt": "2026-11-26T14:24:56.414Z",
+  "presets": {
+    "preset": "clean",
+    "autoThreshold": true,
+    "invert": false,
+    "note": "彩色伪3D源图，灰度+Otsu+clean 预设去碎屑强简化"
+  },
+  "stats": {
+    "total": 117,
+    "skipped": 0,
+    "totalBytes": 819528,
+    "outliers": 0
+  },
+  "categories": [
+    {
+      "id": "books",
+      "label": "书籍类",
+      "order": 1,
+      "count": 11,
+      "materials": [
+        {
+          "id": "books-242626bd",
+          "name": "书-三本叠放",
+          "category": "books",
+          "svg": "materials/books/books-242626bd.svg",
+          "w": 2048,
+          "h": 2048,
+          "paths": 1,
+          "bytes": 10857,
+          "source": "图片/素材/一书籍类/书-三本叠放.png"
+        },
+        {
+          "id": "books-2a708414",
+          "name": "书-五本叠放",
+          "category": "books",
+          "svg": "materials/books/books-2a708414.svg",
+          "w": 2048,
+          "h": 2048,
+          "paths": 1,
+          "bytes": 16367,
+          "source": "图片/素材/一书籍类/书-五本叠放.png"
+        },
+        {
+          "id": "books-33301f97",
+          "name": "笔记本-平摊2",
+          "category": "books",
+          "svg": "materials/books/books-33301f97.svg",
+          "w": 2048,
+          "h": 2048,
+          "paths": 1,
+          "bytes": 4945,
+          "source": "图片/素材/一书籍类/笔记本-平摊2.png"
+        },
+        {
+          "id": "books-3c40429f",
+          "name": "卷轴-竖向展开",
+          "category": "books",
+          "svg": "materials/books/books-3c40429f.svg",
+          "w": 2048,
+          "h": 2048,
+          "paths": 5,
+          "bytes": 4143,
+          "source": "图片/素材/一书籍类/卷轴-竖向展开.png"
+        },
+        {
+          "id": "books-506dda1b",
+          "name": "卷轴",
+          "category": "books",
+          "svg": "materials/books/books-506dda1b.svg",
+          "w": 2048,
+          "h": 2048,
+          "paths": 13,
+          "bytes": 4958,
+          "source": "图片/素材/一书籍类/卷轴.png"
+        },
+        {
+          "id": "books-54b0af72",
+          "name": "书-书页翻动",
+          "category": "books",
+          "svg": "materials/books/books-54b0af72.svg",
+          "w": 2048,
+          "h": 2048,
+          "paths": 7,
+          "bytes": 8198,
+          "source": "图片/素材/一书籍类/书-书页翻动.png"
+        },
+        {
+          "id": "books-6e54115e",
+          "name": "书-书页翻动（2）",
+          "category": "books",
+          "svg": "materials/books/books-6e54115e.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 25,
+          "bytes": 10461,
+          "source": "图片/素材/一书籍类/书-书页翻动（2）.png"
+        },
+        {
+          "id": "books-6f3e8fc2",
+          "name": "卷轴-横向展开",
+          "category": "books",
+          "svg": "materials/books/books-6f3e8fc2.svg",
+          "w": 2048,
+          "h": 2048,
+          "paths": 9,
+          "bytes": 8876,
+          "source": "图片/素材/一书籍类/卷轴-横向展开.png"
+        },
+        {
+          "id": "books-71227316",
+          "name": "笔记本-平摊",
+          "category": "books",
+          "svg": "materials/books/books-71227316.svg",
+          "w": 2048,
+          "h": 2048,
+          "paths": 7,
+          "bytes": 5273,
+          "source": "图片/素材/一书籍类/笔记本-平摊.png"
+        },
+        {
+          "id": "books-9a63b7d5",
+          "name": "书-单本",
+          "category": "books",
+          "svg": "materials/books/books-9a63b7d5.svg",
+          "w": 2048,
+          "h": 2048,
+          "paths": 7,
+          "bytes": 3553,
+          "source": "图片/素材/一书籍类/书-单本.png"
+        },
+        {
+          "id": "books-e7699aac",
+          "name": "书-平摊",
+          "category": "books",
+          "svg": "materials/books/books-e7699aac.svg",
+          "w": 2048,
+          "h": 2048,
+          "paths": 8,
+          "bytes": 7711,
+          "source": "图片/素材/一书籍类/书-平摊.png"
+        }
+      ]
+    },
+    {
+      "id": "writing",
+      "label": "书写类工具",
+      "order": 2,
+      "count": 6,
+      "materials": [
+        {
+          "id": "writing-15e22092",
+          "name": "钢笔",
+          "category": "writing",
+          "svg": "materials/writing/writing-15e22092.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 2643,
+          "source": "图片/素材/二书写类工具/钢笔.png"
+        },
+        {
+          "id": "writing-31e11714",
+          "name": "羽毛笔",
+          "category": "writing",
+          "svg": "materials/writing/writing-31e11714.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 14,
+          "bytes": 6075,
+          "source": "图片/素材/二书写类工具/羽毛笔.png"
+        },
+        {
+          "id": "writing-3958bc4e",
+          "name": "毛笔",
+          "category": "writing",
+          "svg": "materials/writing/writing-3958bc4e.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 4,
+          "bytes": 2062,
+          "source": "图片/素材/二书写类工具/毛笔.png"
+        },
+        {
+          "id": "writing-563cf3aa",
+          "name": "钢笔-书写中",
+          "category": "writing",
+          "svg": "materials/writing/writing-563cf3aa.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 2,
+          "bytes": 3387,
+          "source": "图片/素材/二书写类工具/钢笔-书写中.png"
+        },
+        {
+          "id": "writing-797a2e82",
+          "name": "尺规套装",
+          "category": "writing",
+          "svg": "materials/writing/writing-797a2e82.svg",
+          "w": 2048,
+          "h": 2048,
+          "paths": 5,
+          "bytes": 16454,
+          "source": "图片/素材/二书写类工具/尺规套装.png"
+        },
+        {
+          "id": "writing-86337248",
+          "name": "铅笔",
+          "category": "writing",
+          "svg": "materials/writing/writing-86337248.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 3158,
+          "source": "图片/素材/二书写类工具/铅笔.png"
+        }
+      ]
+    },
+    {
+      "id": "light",
+      "label": "灯、光、思考意象类",
+      "order": 3,
+      "count": 13,
+      "materials": [
+        {
+          "id": "light-12803d9c",
+          "name": "烛台蜡烛-火焰静止",
+          "category": "light",
+          "svg": "materials/light/light-12803d9c.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 4281,
+          "source": "图片/素材/三灯、光、思考意象类/烛台蜡烛-火焰静止.png"
+        },
+        {
+          "id": "light-12ba194d",
+          "name": "火炬-火焰舒展高扬",
+          "category": "light",
+          "svg": "materials/light/light-12ba194d.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 3,
+          "bytes": 3827,
+          "source": "图片/素材/三灯、光、思考意象类/火炬-火焰舒展高扬.png"
+        },
+        {
+          "id": "light-236786dc",
+          "name": "台灯-打开发光款",
+          "category": "light",
+          "svg": "materials/light/light-236786dc.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 6,
+          "bytes": 5062,
+          "source": "图片/素材/三灯、光、思考意象类/台灯-打开发光款.png"
+        },
+        {
+          "id": "light-33551e52",
+          "name": "星芒-12角",
+          "category": "light",
+          "svg": "materials/light/light-33551e52.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 8212,
+          "source": "图片/素材/三灯、光、思考意象类/星芒-12角.png"
+        },
+        {
+          "id": "light-4f278fff",
+          "name": "灯泡-内部发光星点款",
+          "category": "light",
+          "svg": "materials/light/light-4f278fff.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 15,
+          "bytes": 10105,
+          "source": "图片/素材/三灯、光、思考意象类/灯泡-内部发光星点款.png"
+        },
+        {
+          "id": "light-5f431d37",
+          "name": "台灯-闭合灯罩",
+          "category": "light",
+          "svg": "materials/light/light-5f431d37.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 3,
+          "bytes": 4387,
+          "source": "图片/素材/三灯、光、思考意象类/台灯-闭合灯罩.png"
+        },
+        {
+          "id": "light-7436bb41",
+          "name": "老式马灯",
+          "category": "light",
+          "svg": "materials/light/light-7436bb41.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 3801,
+          "source": "图片/素材/三灯、光、思考意象类/老式马灯.png"
+        },
+        {
+          "id": "light-c50414d8",
+          "name": "火炬-火焰小",
+          "category": "light",
+          "svg": "materials/light/light-c50414d8.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 3,
+          "bytes": 5092,
+          "source": "图片/素材/三灯、光、思考意象类/火炬-火焰小.png"
+        },
+        {
+          "id": "light-e0da2e12",
+          "name": "光环",
+          "category": "light",
+          "svg": "materials/light/light-e0da2e12.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 10,
+          "bytes": 2306,
+          "source": "图片/素材/三灯、光、思考意象类/光环.png"
+        },
+        {
+          "id": "light-e24bcacb",
+          "name": "烛台蜡烛-火苗摇曳",
+          "category": "light",
+          "svg": "materials/light/light-e24bcacb.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 3,
+          "bytes": 5793,
+          "source": "图片/素材/三灯、光、思考意象类/烛台蜡烛-火苗摇曳.png"
+        },
+        {
+          "id": "light-e2541d87",
+          "name": "星芒-8角",
+          "category": "light",
+          "svg": "materials/light/light-e2541d87.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 5966,
+          "source": "图片/素材/三灯、光、思考意象类/星芒-8角.png"
+        },
+        {
+          "id": "light-f22b661c",
+          "name": "星芒-4角",
+          "category": "light",
+          "svg": "materials/light/light-f22b661c.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 3047,
+          "source": "图片/素材/三灯、光、思考意象类/星芒-4角.png"
+        },
+        {
+          "id": "light-f3ba248e",
+          "name": "灯泡-空灯泡",
+          "category": "light",
+          "svg": "materials/light/light-f3ba248e.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 2,
+          "bytes": 3375,
+          "source": "图片/素材/三灯、光、思考意象类/灯泡-空灯泡.png"
+        }
+      ]
+    },
+    {
+      "id": "knowledge",
+      "label": "知识、科技、数据类",
+      "order": 4,
+      "count": 17,
+      "materials": [
+        {
+          "id": "knowledge-078936c2",
+          "name": "节点网络图",
+          "category": "knowledge",
+          "svg": "materials/knowledge/knowledge-078936c2.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 4438,
+          "source": "图片/素材/四知识、科技、数据类/节点网络图.png"
+        },
+        {
+          "id": "knowledge-09c58249",
+          "name": "齿轮-单齿轮",
+          "category": "knowledge",
+          "svg": "materials/knowledge/knowledge-09c58249.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 4,
+          "bytes": 5906,
+          "source": "图片/素材/四知识、科技、数据类/齿轮-单齿轮.png"
+        },
+        {
+          "id": "knowledge-208ffd54",
+          "name": "芯片轮廓",
+          "category": "knowledge",
+          "svg": "materials/knowledge/knowledge-208ffd54.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 2,
+          "bytes": 6121,
+          "source": "图片/素材/四知识、科技、数据类/芯片轮廓.png"
+        },
+        {
+          "id": "knowledge-384d9dbb",
+          "name": "原子模型",
+          "category": "knowledge",
+          "svg": "materials/knowledge/knowledge-384d9dbb.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 7,
+          "bytes": 5678,
+          "source": "图片/素材/四知识、科技、数据类/原子模型.png"
+        },
+        {
+          "id": "knowledge-3b2eee80",
+          "name": "罗盘",
+          "category": "knowledge",
+          "svg": "materials/knowledge/knowledge-3b2eee80.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 67,
+          "bytes": 8683,
+          "source": "图片/素材/四知识、科技、数据类/罗盘.png"
+        },
+        {
+          "id": "knowledge-46d45171",
+          "name": "放大镜-放大镜下带小点",
+          "category": "knowledge",
+          "svg": "materials/knowledge/knowledge-46d45171.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 5,
+          "bytes": 2292,
+          "source": "图片/素材/四知识、科技、数据类/放大镜-放大镜下带小点.png"
+        },
+        {
+          "id": "knowledge-48da53e6",
+          "name": "数据流箭头",
+          "category": "knowledge",
+          "svg": "materials/knowledge/knowledge-48da53e6.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 3,
+          "bytes": 2116,
+          "source": "图片/素材/四知识、科技、数据类/数据流箭头.png"
+        },
+        {
+          "id": "knowledge-592529fd",
+          "name": "电路板走线纹样",
+          "category": "knowledge",
+          "svg": "materials/knowledge/knowledge-592529fd.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 3,
+          "bytes": 34010,
+          "source": "图片/素材/四知识、科技、数据类/电路板走线纹样.png"
+        },
+        {
+          "id": "knowledge-74949643",
+          "name": "齿轮扳手-工业风",
+          "category": "knowledge",
+          "svg": "materials/knowledge/knowledge-74949643.svg",
+          "w": 1024,
+          "h": 1024,
+          "paths": 1,
+          "bytes": 5588,
+          "source": "图片/素材/四知识、科技、数据类/齿轮扳手-工业风.jpg"
+        },
+        {
+          "id": "knowledge-8b95c3db",
+          "name": "齿轮-大小啮合双齿轮",
+          "category": "knowledge",
+          "svg": "materials/knowledge/knowledge-8b95c3db.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 9,
+          "bytes": 10562,
+          "source": "图片/素材/四知识、科技、数据类/齿轮-大小啮合双齿轮.png"
+        },
+        {
+          "id": "knowledge-b8684873",
+          "name": "函数曲线",
+          "category": "knowledge",
+          "svg": "materials/knowledge/knowledge-b8684873.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 1521,
+          "source": "图片/素材/四知识、科技、数据类/函数曲线.png"
+        },
+        {
+          "id": "knowledge-c5f6efc1",
+          "name": "坐标轴",
+          "category": "knowledge",
+          "svg": "materials/knowledge/knowledge-c5f6efc1.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 820,
+          "source": "图片/素材/四知识、科技、数据类/坐标轴.png"
+        },
+        {
+          "id": "knowledge-dbe1ec3f",
+          "name": "地球仪",
+          "category": "knowledge",
+          "svg": "materials/knowledge/knowledge-dbe1ec3f.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 4160,
+          "source": "图片/素材/四知识、科技、数据类/地球仪.png"
+        },
+        {
+          "id": "knowledge-ddf2e273",
+          "name": "望远镜",
+          "category": "knowledge",
+          "svg": "materials/knowledge/knowledge-ddf2e273.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 3,
+          "bytes": 3824,
+          "source": "图片/素材/四知识、科技、数据类/望远镜.png"
+        },
+        {
+          "id": "knowledge-e8a98589",
+          "name": "放大镜-空放大镜",
+          "category": "knowledge",
+          "svg": "materials/knowledge/knowledge-e8a98589.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 2,
+          "bytes": 1956,
+          "source": "图片/素材/四知识、科技、数据类/放大镜-空放大镜.png"
+        },
+        {
+          "id": "knowledge-ec77bf51",
+          "name": "分子结构",
+          "category": "knowledge",
+          "svg": "materials/knowledge/knowledge-ec77bf51.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 9,
+          "bytes": 4077,
+          "source": "图片/素材/四知识、科技、数据类/分子结构.png"
+        },
+        {
+          "id": "knowledge-f4eff37a",
+          "name": "二进制码条",
+          "category": "knowledge",
+          "svg": "materials/knowledge/knowledge-f4eff37a.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 115,
+          "bytes": 21303,
+          "source": "图片/素材/四知识、科技、数据类/二进制码条.png"
+        }
+      ]
+    },
+    {
+      "id": "plant",
+      "label": "植物成长意象",
+      "order": 5,
+      "count": 15,
+      "materials": [
+        {
+          "id": "plant-07575fa2",
+          "name": "橡树叶",
+          "category": "plant",
+          "svg": "materials/plant/plant-07575fa2.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 3770,
+          "source": "图片/素材/五植物成长意象/橡树叶.png"
+        },
+        {
+          "id": "plant-20135fe6",
+          "name": "莲花-花苞",
+          "category": "plant",
+          "svg": "materials/plant/plant-20135fe6.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 5,
+          "bytes": 10123,
+          "source": "图片/素材/五植物成长意象/莲花-花苞.png"
+        },
+        {
+          "id": "plant-32d6e9b8",
+          "name": "莲花-半开",
+          "category": "plant",
+          "svg": "materials/plant/plant-32d6e9b8.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 7,
+          "bytes": 10390,
+          "source": "图片/素材/五植物成长意象/莲花-半开.png"
+        },
+        {
+          "id": "plant-38777dcb",
+          "name": "松枝",
+          "category": "plant",
+          "svg": "materials/plant/plant-38777dcb.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 17327,
+          "source": "图片/素材/五植物成长意象/松枝.png"
+        },
+        {
+          "id": "plant-38872b77",
+          "name": "橄榄枝-交叉双枝",
+          "category": "plant",
+          "svg": "materials/plant/plant-38872b77.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 5,
+          "bytes": 14763,
+          "source": "图片/素材/五植物成长意象/橄榄枝-交叉双枝.png"
+        },
+        {
+          "id": "plant-49f968cc",
+          "name": "幼苗-破土小苗",
+          "category": "plant",
+          "svg": "materials/plant/plant-49f968cc.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 4389,
+          "source": "图片/素材/五植物成长意象/幼苗-破土小苗.png"
+        },
+        {
+          "id": "plant-5aa8cb48",
+          "name": "银杏叶",
+          "category": "plant",
+          "svg": "materials/plant/plant-5aa8cb48.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 11951,
+          "source": "图片/素材/五植物成长意象/银杏叶.png"
+        },
+        {
+          "id": "plant-789a1110",
+          "name": "麦穗-单支麦穗",
+          "category": "plant",
+          "svg": "materials/plant/plant-789a1110.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 7279,
+          "source": "图片/素材/五植物成长意象/麦穗-单支麦穗.png"
+        },
+        {
+          "id": "plant-8bb8f434",
+          "name": "莲花-盛放",
+          "category": "plant",
+          "svg": "materials/plant/plant-8bb8f434.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 18,
+          "bytes": 21662,
+          "source": "图片/素材/五植物成长意象/莲花-盛放.png"
+        },
+        {
+          "id": "plant-9c4148b7",
+          "name": "棕榈叶",
+          "category": "plant",
+          "svg": "materials/plant/plant-9c4148b7.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 13151,
+          "source": "图片/素材/五植物成长意象/棕榈叶.png"
+        },
+        {
+          "id": "plant-bc668e5d",
+          "name": "橄榄枝-单枝",
+          "category": "plant",
+          "svg": "materials/plant/plant-bc668e5d.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 3,
+          "bytes": 9707,
+          "source": "图片/素材/五植物成长意象/橄榄枝-单枝.png"
+        },
+        {
+          "id": "plant-d263de32",
+          "name": "月桂枝-环形桂冠",
+          "category": "plant",
+          "svg": "materials/plant/plant-d263de32.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 5,
+          "bytes": 31482,
+          "source": "图片/素材/五植物成长意象/月桂枝-环形桂冠.png"
+        },
+        {
+          "id": "plant-db76f19e",
+          "name": "月桂枝-桂冠单枝",
+          "category": "plant",
+          "svg": "materials/plant/plant-db76f19e.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 4641,
+          "source": "图片/素材/五植物成长意象/月桂枝-桂冠单枝.png"
+        },
+        {
+          "id": "plant-e77ace8e",
+          "name": "麦穗-一束麦穗",
+          "category": "plant",
+          "svg": "materials/plant/plant-e77ace8e.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 22141,
+          "source": "图片/素材/五植物成长意象/麦穗-一束麦穗.png"
+        },
+        {
+          "id": "plant-f8e60ebe",
+          "name": "竹叶",
+          "category": "plant",
+          "svg": "materials/plant/plant-f8e60ebe.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 5,
+          "bytes": 6013,
+          "source": "图片/素材/五植物成长意象/竹叶.png"
+        }
+      ]
+    },
+    {
+      "id": "animal",
+      "label": "飞鸟与奋进动物意象",
+      "order": 6,
+      "count": 8,
+      "materials": [
+        {
+          "id": "animal-06fd647a",
+          "name": "白鸽-静立",
+          "category": "animal",
+          "svg": "materials/animal/animal-06fd647a.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 3,
+          "bytes": 5246,
+          "source": "图片/素材/六飞鸟与奋进动物意象/白鸽-静立.png"
+        },
+        {
+          "id": "animal-21652761",
+          "name": "骏马-静立",
+          "category": "animal",
+          "svg": "materials/animal/animal-21652761.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 15,
+          "bytes": 10334,
+          "source": "图片/素材/六飞鸟与奋进动物意象/骏马-静立.png"
+        },
+        {
+          "id": "animal-27c2e5c7",
+          "name": "骏马-奔腾",
+          "category": "animal",
+          "svg": "materials/animal/animal-27c2e5c7.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 11,
+          "bytes": 11102,
+          "source": "图片/素材/六飞鸟与奋进动物意象/骏马-奔腾.png"
+        },
+        {
+          "id": "animal-5f1b6b14",
+          "name": "白鸽-飞翔",
+          "category": "animal",
+          "svg": "materials/animal/animal-5f1b6b14.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 2,
+          "bytes": 14164,
+          "source": "图片/素材/六飞鸟与奋进动物意象/白鸽-飞翔.png"
+        },
+        {
+          "id": "animal-60134d88",
+          "name": "鹏鸟",
+          "category": "animal",
+          "svg": "materials/animal/animal-60134d88.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 4,
+          "bytes": 6216,
+          "source": "图片/素材/六飞鸟与奋进动物意象/鹏鸟.png"
+        },
+        {
+          "id": "animal-675770d0",
+          "name": "雏鹰-展翅滑翔",
+          "category": "animal",
+          "svg": "materials/animal/animal-675770d0.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 11,
+          "bytes": 24897,
+          "source": "图片/素材/六飞鸟与奋进动物意象/雏鹰-展翅滑翔.png"
+        },
+        {
+          "id": "animal-ccd38c54",
+          "name": "雏鹰-收拢翅膀",
+          "category": "animal",
+          "svg": "materials/animal/animal-ccd38c54.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 3,
+          "bytes": 7658,
+          "source": "图片/素材/六飞鸟与奋进动物意象/雏鹰-收拢翅膀.png"
+        },
+        {
+          "id": "animal-f57481cf",
+          "name": "雄狮",
+          "category": "animal",
+          "svg": "materials/animal/animal-f57481cf.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 5,
+          "bytes": 13991,
+          "source": "图片/素材/六飞鸟与奋进动物意象/雄狮.png"
+        }
+      ]
+    },
+    {
+      "id": "honor",
+      "label": "荣誉、奖章、仪式类",
+      "order": 7,
+      "count": 17,
+      "materials": [
+        {
+          "id": "honor-085dc9c1",
+          "name": "八角边框",
+          "category": "honor",
+          "svg": "materials/honor/honor-085dc9c1.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 2,
+          "bytes": 3205,
+          "source": "图片/素材/七荣誉、奖章、仪式类/八角边框.png"
+        },
+        {
+          "id": "honor-089f91d7",
+          "name": "盾形边框",
+          "category": "honor",
+          "svg": "materials/honor/honor-089f91d7.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 2,
+          "bytes": 1887,
+          "source": "图片/素材/七荣誉、奖章、仪式类/盾形边框.png"
+        },
+        {
+          "id": "honor-15ddaee3",
+          "name": "绶带-打结飘带",
+          "category": "honor",
+          "svg": "materials/honor/honor-15ddaee3.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 5257,
+          "source": "图片/素材/七荣誉、奖章、仪式类/绶带-打结飘带.png"
+        },
+        {
+          "id": "honor-3a9e38e0",
+          "name": "菱形边框",
+          "category": "honor",
+          "svg": "materials/honor/honor-3a9e38e0.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 2,
+          "bytes": 2334,
+          "source": "图片/素材/七荣誉、奖章、仪式类/菱形边框.png"
+        },
+        {
+          "id": "honor-41e76b57",
+          "name": "桂冠环",
+          "category": "honor",
+          "svg": "materials/honor/honor-41e76b57.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 18135,
+          "source": "图片/素材/七荣誉、奖章、仪式类/桂冠环.png"
+        },
+        {
+          "id": "honor-5296a9a3",
+          "name": "飘旗-小三角旗",
+          "category": "honor",
+          "svg": "materials/honor/honor-5296a9a3.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 1420,
+          "source": "图片/素材/七荣誉、奖章、仪式类/飘旗-小三角旗.png"
+        },
+        {
+          "id": "honor-5d9f9dd0",
+          "name": "奖杯-高款",
+          "category": "honor",
+          "svg": "materials/honor/honor-5d9f9dd0.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 5,
+          "bytes": 6261,
+          "source": "图片/素材/七荣誉、奖章、仪式类/奖杯-高款.png"
+        },
+        {
+          "id": "honor-5e44921f",
+          "name": "五角星-实心",
+          "category": "honor",
+          "svg": "materials/honor/honor-5e44921f.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 1111,
+          "source": "图片/素材/七荣誉、奖章、仪式类/五角星-实心.png"
+        },
+        {
+          "id": "honor-69324e73",
+          "name": "圆形边框",
+          "category": "honor",
+          "svg": "materials/honor/honor-69324e73.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 2,
+          "bytes": 930,
+          "source": "图片/素材/七荣誉、奖章、仪式类/圆形边框.png"
+        },
+        {
+          "id": "honor-69c06f2f",
+          "name": "五边形徽章底框",
+          "category": "honor",
+          "svg": "materials/honor/honor-69c06f2f.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 2,
+          "bytes": 2221,
+          "source": "图片/素材/七荣誉、奖章、仪式类/五边形徽章底框.png"
+        },
+        {
+          "id": "honor-6c1e3539",
+          "name": "绶带-弧形飘带",
+          "category": "honor",
+          "svg": "materials/honor/honor-6c1e3539.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 3701,
+          "source": "图片/素材/七荣誉、奖章、仪式类/绶带-弧形飘带.png"
+        },
+        {
+          "id": "honor-6e2f0719",
+          "name": "奖杯-矮款",
+          "category": "honor",
+          "svg": "materials/honor/honor-6e2f0719.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 4141,
+          "source": "图片/素材/七荣誉、奖章、仪式类/奖杯-矮款.png"
+        },
+        {
+          "id": "honor-7ce13243",
+          "name": "飘旗-燕尾旗",
+          "category": "honor",
+          "svg": "materials/honor/honor-7ce13243.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 2149,
+          "source": "图片/素材/七荣誉、奖章、仪式类/飘旗-燕尾旗.png"
+        },
+        {
+          "id": "honor-acd9e228",
+          "name": "五角星-描边",
+          "category": "honor",
+          "svg": "materials/honor/honor-acd9e228.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 1880,
+          "source": "图片/素材/七荣誉、奖章、仪式类/五角星-描边.png"
+        },
+        {
+          "id": "honor-b6a245c6",
+          "name": "花环圆形边框",
+          "category": "honor",
+          "svg": "materials/honor/honor-b6a245c6.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 2,
+          "bytes": 23006,
+          "source": "图片/素材/七荣誉、奖章、仪式类/花环圆形边框.png"
+        },
+        {
+          "id": "honor-ce8206fb",
+          "name": "绶带-平直绶带",
+          "category": "honor",
+          "svg": "materials/honor/honor-ce8206fb.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 3490,
+          "source": "图片/素材/七荣誉、奖章、仪式类/绶带-平直绶带.png"
+        },
+        {
+          "id": "honor-d17fd26d",
+          "name": "五角星-空心",
+          "category": "honor",
+          "svg": "materials/honor/honor-d17fd26d.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 2,
+          "bytes": 3475,
+          "source": "图片/素材/七荣誉、奖章、仪式类/五角星-空心.png"
+        }
+      ]
+    },
+    {
+      "id": "police",
+      "label": "人文 & 警务特色元素",
+      "order": 8,
+      "count": 14,
+      "materials": [
+        {
+          "id": "police-434c5fe2",
+          "name": "利剑-入鞘",
+          "category": "police",
+          "svg": "materials/police/police-434c5fe2.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 4,
+          "bytes": 4432,
+          "source": "图片/素材/八人文&警务特色元素/利剑-入鞘.png"
+        },
+        {
+          "id": "police-4cda075b",
+          "name": "天平-微微倾斜",
+          "category": "police",
+          "svg": "materials/police/police-4cda075b.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 9061,
+          "source": "图片/素材/八人文&警务特色元素/天平-微微倾斜.png"
+        },
+        {
+          "id": "police-5e67f515",
+          "name": "利剑-出鞘",
+          "category": "police",
+          "svg": "materials/police/police-5e67f515.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 5,
+          "bytes": 5846,
+          "source": "图片/素材/八人文&警务特色元素/利剑-出鞘.png"
+        },
+        {
+          "id": "police-7c7a23a5",
+          "name": "城楼简廓",
+          "category": "police",
+          "svg": "materials/police/police-7c7a23a5.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 6,
+          "bytes": 12458,
+          "source": "图片/素材/八人文&警务特色元素/城楼简廓.png"
+        },
+        {
+          "id": "police-82645ab4",
+          "name": "警徽简化元素-盾牌",
+          "category": "police",
+          "svg": "materials/police/police-82645ab4.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 2,
+          "bytes": 1583,
+          "source": "图片/素材/八人文&警务特色元素/警徽简化元素-盾牌.png"
+        },
+        {
+          "id": "police-93af6f12",
+          "name": "法槌-抬起",
+          "category": "police",
+          "svg": "materials/police/police-93af6f12.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 6,
+          "bytes": 6030,
+          "source": "图片/素材/八人文&警务特色元素/法槌-抬起.png"
+        },
+        {
+          "id": "police-94d0b31f",
+          "name": "警徽简化元素-麦穗",
+          "category": "police",
+          "svg": "materials/police/police-94d0b31f.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 4236,
+          "source": "图片/素材/八人文&警务特色元素/警徽简化元素-麦穗.png"
+        },
+        {
+          "id": "police-a7ff30e3",
+          "name": "警徽简化元素-星",
+          "category": "police",
+          "svg": "materials/police/police-a7ff30e3.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 1676,
+          "source": "图片/素材/八人文&警务特色元素/警徽简化元素-星.png"
+        },
+        {
+          "id": "police-b2719702",
+          "name": "盾牌-简约小盾",
+          "category": "police",
+          "svg": "materials/police/police-b2719702.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 2,
+          "bytes": 1617,
+          "source": "图片/素材/八人文&警务特色元素/盾牌-简约小盾.png"
+        },
+        {
+          "id": "police-b48bcded",
+          "name": "号角",
+          "category": "police",
+          "svg": "materials/police/police-b48bcded.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 3,
+          "bytes": 2656,
+          "source": "图片/素材/八人文&警务特色元素/号角.png"
+        },
+        {
+          "id": "police-b9fdc2ff",
+          "name": "法槌-平放",
+          "category": "police",
+          "svg": "materials/police/police-b9fdc2ff.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 6216,
+          "source": "图片/素材/八人文&警务特色元素/法槌-平放.png"
+        },
+        {
+          "id": "police-c9c34aa7",
+          "name": "天平-平衡状态",
+          "category": "police",
+          "svg": "materials/police/police-c9c34aa7.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 5763,
+          "source": "图片/素材/八人文&警务特色元素/天平-平衡状态.png"
+        },
+        {
+          "id": "police-cdd9d15b",
+          "name": "盾牌-重盾",
+          "category": "police",
+          "svg": "materials/police/police-cdd9d15b.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 3,
+          "bytes": 4056,
+          "source": "图片/素材/八人文&警务特色元素/盾牌-重盾.png"
+        },
+        {
+          "id": "police-d311b5ee",
+          "name": "长城简线条",
+          "category": "police",
+          "svg": "materials/police/police-d311b5ee.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 10,
+          "bytes": 8554,
+          "source": "图片/素材/八人文&警务特色元素/长城简线条.png"
+        }
+      ]
+    },
+    {
+      "id": "time",
+      "label": "时间、勤勉意象",
+      "order": 9,
+      "count": 6,
+      "materials": [
+        {
+          "id": "time-2830e0ae",
+          "name": "沙漏-沙子漏到底",
+          "category": "time",
+          "svg": "materials/time/time-2830e0ae.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 3,
+          "bytes": 1873,
+          "source": "图片/素材/九时间、勤勉意象/沙漏-沙子漏到底.png"
+        },
+        {
+          "id": "time-2ae615e9",
+          "name": "怀表-打开表盘",
+          "category": "time",
+          "svg": "materials/time/time-2ae615e9.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 15,
+          "bytes": 7473,
+          "source": "图片/素材/九时间、勤勉意象/怀表-打开表盘.png"
+        },
+        {
+          "id": "time-4176bfbb",
+          "name": "沙漏-沙子在上",
+          "category": "time",
+          "svg": "materials/time/time-4176bfbb.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 2,
+          "bytes": 2502,
+          "source": "图片/素材/九时间、勤勉意象/沙漏-沙子在上.png"
+        },
+        {
+          "id": "time-762afea3",
+          "name": "沙漏-流沙中",
+          "category": "time",
+          "svg": "materials/time/time-762afea3.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 3029,
+          "source": "图片/素材/九时间、勤勉意象/沙漏-流沙中.png"
+        },
+        {
+          "id": "time-82bbd62d",
+          "name": "怀表-闭合表盖",
+          "category": "time",
+          "svg": "materials/time/time-82bbd62d.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 4,
+          "bytes": 2032,
+          "source": "图片/素材/九时间、勤勉意象/怀表-闭合表盖.png"
+        },
+        {
+          "id": "time-b29d5e20",
+          "name": "时钟",
+          "category": "time",
+          "svg": "materials/time/time-b29d5e20.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 16,
+          "bytes": 3860,
+          "source": "图片/素材/九时间、勤勉意象/时钟.png"
+        }
+      ]
+    },
+    {
+      "id": "decor",
+      "label": "装饰辅助纹样",
+      "order": 10,
+      "count": 10,
+      "materials": [
+        {
+          "id": "decor-2e6ef934",
+          "name": "圆点阵列",
+          "category": "decor",
+          "svg": "materials/decor/decor-2e6ef934.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 36,
+          "bytes": 3703,
+          "source": "图片/素材/十装饰辅助纹样/圆点阵列.png"
+        },
+        {
+          "id": "decor-4f8f1db2",
+          "name": "链条纹",
+          "category": "decor",
+          "svg": "materials/decor/decor-4f8f1db2.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 19,
+          "bytes": 5631,
+          "source": "图片/素材/十装饰辅助纹样/链条纹.png"
+        },
+        {
+          "id": "decor-5315d607",
+          "name": "网格底纹",
+          "category": "decor",
+          "svg": "materials/decor/decor-5315d607.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 3234,
+          "source": "图片/素材/十装饰辅助纹样/网格底纹.png"
+        },
+        {
+          "id": "decor-57b50dc5",
+          "name": "藤蔓卷须",
+          "category": "decor",
+          "svg": "materials/decor/decor-57b50dc5.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 2916,
+          "source": "图片/素材/十装饰辅助纹样/藤蔓卷须.png"
+        },
+        {
+          "id": "decor-5d47c237",
+          "name": "点状镶边",
+          "category": "decor",
+          "svg": "materials/decor/decor-5d47c237.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 53,
+          "bytes": 5589,
+          "source": "图片/素材/十装饰辅助纹样/点状镶边.png"
+        },
+        {
+          "id": "decor-65eae740",
+          "name": "放射线条",
+          "category": "decor",
+          "svg": "materials/decor/decor-65eae740.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 3555,
+          "source": "图片/素材/十装饰辅助纹样/放射线条.png"
+        },
+        {
+          "id": "decor-77e01211",
+          "name": "同心圆环",
+          "category": "decor",
+          "svg": "materials/decor/decor-77e01211.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 5,
+          "bytes": 1811,
+          "source": "图片/素材/十装饰辅助纹样/同心圆环.png"
+        },
+        {
+          "id": "decor-bacdfabe",
+          "name": "回纹边框",
+          "category": "decor",
+          "svg": "materials/decor/decor-bacdfabe.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 17,
+          "bytes": 14944,
+          "source": "图片/素材/十装饰辅助纹样/回纹边框.png"
+        },
+        {
+          "id": "decor-d009ecd8",
+          "name": "卷草纹",
+          "category": "decor",
+          "svg": "materials/decor/decor-d009ecd8.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 4,
+          "bytes": 7096,
+          "source": "图片/素材/十装饰辅助纹样/卷草纹.png"
+        },
+        {
+          "id": "decor-fdc42097",
+          "name": "波浪线",
+          "category": "decor",
+          "svg": "materials/decor/decor-fdc42097.svg",
+          "w": 1536,
+          "h": 1536,
+          "paths": 1,
+          "bytes": 1666,
+          "source": "图片/素材/十装饰辅助纹样/波浪线.png"
+        }
+      ]
+    }
+  ]
+}
