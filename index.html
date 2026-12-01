@@ -1088,8 +1088,8 @@ void main() {
         <div class="sec-body">
           <div id="fill">
             <!-- 一键自动配色 -->
-            <div class="sec-subtitle" style="margin-top:0">一键自动配色</div>
-            <div id="auto-color-schemes" class="auto-color-schemes" title="一键把该图案所有可填区域按方案上色"></div>
+            <div class="sec-subtitle" style="margin-top:0">一键自动配色<span class="unit-hint">20 套</span></div>
+            <div id="auto-color-schemes" class="auto-color-schemes" title="一键把该图案所有可填区域上色，相邻区域尽量不同色"></div>
             <div class="ctrl-row" id="auto-color-variant-row">
               <span class="lbl" style="width:60px">亮度走向</span>
               <div class="seg auto-color-variants" id="auto-color-variants">
@@ -1102,7 +1102,7 @@ void main() {
               <label class="chk-inline"><input type="checkbox" id="chk-auto-color-sync-mat" checked> 同步全局材质</label>
               <button type="button" class="btn" id="btn-auto-color-cancel" style="margin-left:auto">取消自动配色</button>
             </div>
-            <div class="fill-hint" id="auto-color-status">选择方案即一键填满该图案的全部可填区域（可撤销）。</div>
+            <div class="fill-hint" id="auto-color-status">选择方案即一键填满该图案的全部可填区域，相邻区域尽量不同色（可撤销）。</div>
 
             <div class="sec-subtitle">手工填色</div>
             <div class="btn-row">
@@ -1113,6 +1113,11 @@ void main() {
               <span class="lbl">填色颜色</span>
               <input type="color" id="fill-color">
               <input type="text" class="hex-input" id="fill-color-val" maxlength="7" spellcheck="false">
+            </div>
+            <!-- 配色方案下拉（20 套）+ 8 色色块 -->
+            <div class="ctrl-row">
+              <span class="lbl">配色方案</span>
+              <select id="sel-fill-scheme" style="flex:1"></select>
             </div>
             <div id="fill-schemes" title="配色方案"></div>
             <div class="swatches" id="fill-swatches" title="取色（Shift+点击 = 用该色铺满全部可填区域）"></div>

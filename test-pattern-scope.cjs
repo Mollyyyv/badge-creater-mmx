@@ -228,7 +228,7 @@ ok(P.counts().closed >= before.closed, 'closeLayerParams 走到 UI 关闭');
 console.log('— G4 面板状态 —');
 P.reset();
 ok(P.state.patternPanel && P.state.patternPanel.tab === 'compose', 'defaultState 含 patternPanel.tab=compose');
-ok(P.state.patternPanel.schemeId === 'china', 'patternPanel.schemeId 默认 china');
+ok(P.state.patternPanel.schemeId === 'dunhuang', 'patternPanel.schemeId 默认 dunhuang（20 套第 1 套）');
 ok(P.state.editPatternId === null, 'defaultState 含 editPatternId=null');
 ok(P.state.patternPanel.slot === 'stash', 'patternPanel.slot 默认 stash（卡在暂存区）');
 /* regionPickMode 派生：源码层断言（onPatternPanelTab 是唯一写入口） */

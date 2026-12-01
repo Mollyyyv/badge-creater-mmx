@@ -483,7 +483,11 @@ body {
 #fill-schemes .scheme-tab.active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
 
 /* ---------- 一键自动配色（方案 03 册） ---------- */
-.auto-color-schemes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
+/* 20 套方案卡：3 列网格 + 面板内滚动（避免 20 张把浮窗撑爆） */
+.auto-color-schemes {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
+  max-height: 240px; overflow-y: auto; padding-right: 2px; margin-bottom: 8px;
+}
 .auto-color-schemes .auto-color-card {
   display: flex; flex-direction: column; gap: 4px; align-items: stretch;
   border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
@@ -495,6 +499,10 @@ body {
 }
 .auto-color-schemes .auto-color-dots { display: flex; height: 8px; border-radius: 4px; overflow: hidden; }
 .auto-color-schemes .auto-color-dots i { flex: 1; }
+.auto-color-schemes .auto-color-name {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left;
+}
+
 .auto-color-variants { flex: 1; }
 .auto-color-variants button { flex: 1; }
 .fill-none-row { margin-top: 6px; }

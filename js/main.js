@@ -58,7 +58,7 @@
        *   itemColor 每个图案各自的当前填色（id → '#rrggbb'|'none'）
        *   schemeId 手工取色用的 swatch 页签
        *   autoSig  自动配色显示态镜像（真值在 item.fill.auto.sig） */
-      patternPanel: { tab: 'compose', slot: 'stash', itemColor: {}, schemeId: 'china', autoSig: '' },
+      patternPanel: { tab: 'compose', slot: 'stash', itemColor: {}, schemeId: 'dunhuang', autoSig: '' },
       exporting: false,
       /* 底座图层（默认关闭，右侧面板操作）：形状/尺寸/边框材质/底色/独立位置；
        * fillColor 为 0..1（与 light.color 同约定，ui 的 rgbToHex/hexToRgb01 直接复用） */
@@ -3327,14 +3327,16 @@
 
     /* ---- 自动配色（每图案一套，见方案 03 册） ---- */
 
-    /* 一键自动配色：纯函数生成 → 1 条历史写入 fills + auto → 重绘 */
+    /* 一键自动配色：纯函数生成 → 1 条历史写入 fills + auto → 重绘。
+     * v3：取消对称填色、不再按图案形状选色，改为「相邻区域尽量不同色」（图着色） */
     onAutoColor(itemId, schemeId) {
       const t = itemId ? patternById(itemId) : editFillTarget();
       if (!t) { NS.ui.toast('请先选中一个图案', 'warn'); return; }
       if (!NS.colorize) { NS.ui.toast('自动配色模块未加载', 'warn'); return; }
       const reg = t.region;
       if (!reg || !reg.count) { NS.ui.toast('该图案没有可填的封闭区域', 'warn'); return; }
-      const scheme = NS.palettes && NS.palettes.byId(schemeId);
+      const sid = (NS.palettes && NS.palettes.normalizeId) ? NS.palettes.normalizeId(schemeId) : schemeId;
+      const scheme = NS.palettes && NS.palettes.byId(sid);
       if (!scheme) { NS.ui.toast('未知配色方案', 'warn'); return; }
       const seed = (t.fill.auto && Number.isFinite(t.fill.auto.seed)) ? t.fill.auto.seed : hashSeed(t.svgSig || t.id || '');
       let res;
@@ -3342,20 +3344,27 @@
         res = NS.colorize.colorize({
           regions: (t.regionGraph && t.regionGraph.regions) || [],
           count: reg.count,
-          schemeId: schemeId,
+          schemeId: sid,
           seed: seed,
           res: reg.res,
+          svgSig: t.svgSig || '',
         });
       } catch (e) { res = null; }
       if (!res || !res.fills) { NS.ui.toast('自动配色失败，请重试', 'warn'); return; }
       const syncMat = !!(t.fill.auto && t.fill.auto.syncMat);
       withHistory('自动配色 · ' + scheme.name, () => {
         t.fill.fills = res.fills;
-        t.fill.auto = { schemeId, seed: res.seed, variant: res.variant, syncMat, sig: res.sig };
+        t.fill.auto = {
+          schemeId: sid, seed: res.seed, variant: res.variant, syncMat, sig: res.sig,
+        };
         state.patternPanel.autoSig = res.sig;
         applyPaint(t);
       });
-      NS.ui.toast('已自动配色：' + scheme.name + (res.variant === 1 ? '（更浅）' : res.variant === 2 ? '（更深）' : '（均衡）'), 'ok');
+      const vLabel = res.variant === 1 ? '（更浅）' : res.variant === 2 ? '（更深）' : '（均衡）';
+      const colorCount = Object.keys(res.fills).reduce((s, k) => { s[res.fills[k]] = 1; return s; }, {});
+      const nColors = Object.keys(colorCount).length;
+      const adjMsg = res.conflicts > 0 ? '（' + res.conflicts + ' 处相邻同色）' : '（相邻区域均不同色）';
+      NS.ui.toast('已自动配色：' + scheme.name + vLabel + ' · ' + nColors + ' 色' + adjMsg, 'ok');
     },
 
     /* 亮度走向（均衡/更浅/更深）：用同一 seed 重跑，只换 fills 与 variant */
@@ -3377,13 +3386,16 @@
           seed: t.fill.auto.seed,
           res: reg.res,
           variant: v,
+          svgSig: t.svgSig || '',
         });
       } catch (e) { res = null; }
       if (!res) return;
       const label = v === 1 ? '更浅' : v === 2 ? '更深' : '均衡';
       withHistory('自动配色 · ' + label, () => {
         t.fill.fills = res.fills;
-        t.fill.auto = Object.assign({}, t.fill.auto, { variant: res.variant, sig: res.sig });
+        t.fill.auto = Object.assign({}, t.fill.auto, {
+          variant: res.variant, sig: res.sig,
+        });
         state.patternPanel.autoSig = res.sig;
         applyPaint(t);
       });

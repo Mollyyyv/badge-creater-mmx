@@ -1257,35 +1257,40 @@
       else if (auto && ok) {
         const sch = NS.palettes && NS.palettes.byId(auto.schemeId);
         const vLabel = auto.variant === 1 ? '更浅' : auto.variant === 2 ? '更深' : '均衡';
-        status.textContent = '已应用：' + ((sch && sch.name) || auto.schemeId) + '（' + vLabel + '）；点其他方案可换色。';
+        status.textContent = '已应用：' + ((sch && sch.name) || auto.schemeId) + '（' + vLabel + '）；'
+          + '相邻区域已尽量不同色。点其他方案可换色。';
       } else if (auto && !ok) {
-        status.textContent = '自动配色需重新套用：图案区域或方案已变化，点任一方案重算。';
+        status.textContent = '自动配色需重新套用：图案或方案已变化，点任一方案重算。';
       } else {
-        status.textContent = '选择方案即一键填满该图案的全部可填区域（可撤销）。';
+        status.textContent = '选择方案即一键填满该图案的全部可填区域，相邻区域尽量不同色（可撤销）。';
       }
     }
   }
 
   /* 手工取色的方案页签（真源 = state.patternPanel.schemeId，UI 不自持状态） */
   function currentSchemeId() {
-    return (state && state.patternPanel && state.patternPanel.schemeId) || 'china';
+    return (state && state.patternPanel && state.patternPanel.schemeId) || 'dunhuang';
   }
 
-  /* 7 色色块：普通点击 = 换当前填色；Shift+点击 = 用该色铺满全部可填区域 */
+  /* 8 色色块：普通点击 = 换当前填色；Shift+点击 = 用该色铺满全部可填区域。
+   * 色块 title 带中文色名 + 配色角色（20 套每色都有 name/role）。 */
   function renderSchemeSwatches(schemeId) {
     const wrap = $('fill-swatches');
     const s = NS.palettes && NS.palettes.byId(schemeId);
     if (!s || !wrap) return;
     wrap.innerHTML = '';
+    const roleLabels = (NS.palettes && NS.palettes.ROLE_LABELS) || {};
     for (const c of s.colors) {
       const b = el('button', 'swatch');
-      b.style.background = c;
-      b.title = c.toUpperCase() + '（Shift+点击 = 用该色铺满全部可填区域）';
+      b.style.background = c.hex;
+      b.title = c.name + ' ' + c.hex.toUpperCase()
+        + (c.role ? '（' + (roleLabels[c.role] || c.role) + '）' : '')
+        + ' · Shift+点击 = 用该色铺满全部可填区域';
       b.addEventListener('click', e => {
-        if (e.shiftKey) { handlers.onFillAllWithColor(c); return; }
-        if (fillColorInput) fillColorInput.value = c;
-        if (fillColorHexInput) fillColorHexInput.value = c.toUpperCase();
-        handlers.onFillColor(c);
+        if (e.shiftKey) { handlers.onFillAllWithColor(c.hex); return; }
+        if (fillColorInput) fillColorInput.value = c.hex;
+        if (fillColorHexInput) fillColorHexInput.value = c.hex.toUpperCase();
+        handlers.onFillColor(c.hex);
       });
       wrap.appendChild(b);
     }
@@ -2565,22 +2570,25 @@
       handlers.onFillColor(v);
     });
 
-    // —— 手工取色：5 套方案 × 7 色（方案页签真源 = state.patternPanel.schemeId）——
-    const schemeTabs = $('fill-schemes');
-    if (schemeTabs) {
-      schemeTabs.innerHTML = '';
+    // —— 手工取色：20 套方案下拉 + 8 色色块（真源 = state.patternPanel.schemeId）——
+    const schemeSel = $('sel-fill-scheme');
+    if (schemeSel && NS.palettes) {
+      schemeSel.innerHTML = '';
       for (const s of NS.palettes.SCHEMES) {
-        const b = el('button', 'scheme-tab');
-        b.textContent = s.name;
-        b.dataset.scheme = s.id;
-        b.classList.toggle('active', s.id === currentSchemeId());
-        b.addEventListener('click', () => handlers.onPatternSchemeTab(s.id));
-        schemeTabs.appendChild(b);
+        const o = el('option');
+        o.value = s.id;
+        o.textContent = s.name + (s.tag ? ' · ' + s.tag : '');
+        schemeSel.appendChild(o);
       }
-      renderSchemeSwatches(currentSchemeId());
+      schemeSel.value = currentSchemeId();
+      schemeSel.addEventListener('change', () => handlers.onPatternSchemeTab(schemeSel.value));
     }
+    /* 兼容容器：#fill-schemes 保留 id（旧脚本/测试引用），内容改为空 */
+    const schemeTabs = $('fill-schemes');
+    if (schemeTabs) schemeTabs.innerHTML = '';
+    renderSchemeSwatches(currentSchemeId());
 
-    // —— 一键自动配色：5 个方案卡 + 3 档亮度 + 同步材质开关 ——
+    // —— 一键自动配色：20 个方案卡 + 3 档亮度 + 对称/材质开关 ——
     const autoWrap = $('auto-color-schemes');
     if (autoWrap && NS.palettes) {
       autoWrap.innerHTML = '';
@@ -2588,14 +2596,14 @@
         const card = el('button', 'auto-color-card');
         card.type = 'button';
         card.dataset.scheme = s.id;
-        card.title = '一键把该图案所有可填区域按「' + s.name + '」上色';
+        card.title = s.name + (s.tag ? ' · ' + s.tag : '') + '：一键把该图案所有可填区域按此方案上色';
         const dots = el('span', 'auto-color-dots');
         for (const c of s.colors) {
           const i = el('i');
-          i.style.background = c;
+          i.style.background = c.hex;
           dots.appendChild(i);
         }
-        const label = el('span');
+        const label = el('span', 'auto-color-name');
         label.textContent = s.name;
         card.append(dots, label);
         card.addEventListener('click', () => handlers.onAutoColor(null, s.id));
