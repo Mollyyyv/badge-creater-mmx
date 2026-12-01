@@ -39,7 +39,8 @@ ok(/step\(0\.05,\s*chroma\)\s*\*\s*albedo\.a\s*\*\s*\(1\.0\s*-\s*uMatPriority\)/
 
 console.log('— 3. shader.js —');
 ok(/uMatPriority\s*:\s*0/.test(shaderJs), 'createUniforms 预声明 uMatPriority: 0（默认关闭）');
-ok(/u\.uMatPriority\s*=\s*st\.matPriority\s*\?\s*1\s*:\s*0/.test(shaderJs), 'syncUniforms 写入 uMatPriority');
+ok(/u\.uMatPriority\s*=\s*opts\.matPriority != null \? \(opts\.matPriority \? 1 : 0\) : \(st\.matPriority \? 1 : 0\)/.test(shaderJs),
+  'syncUniforms 写入 uMatPriority（逐图案覆盖优先，缺省回落全局）');
 
 console.log('— 4. main.js —');
 ok(/matPriority\s*:\s*false/.test(mainJs), '初始 state.matPriority = false（默认关闭）');

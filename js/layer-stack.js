@@ -401,6 +401,18 @@
 
     const actions = document.createElement('div');
     actions.className = 'layer-actions';
+    /* 参数：图案项自己的参数浮窗（构图与填色），与文本层同款胶囊
+     * —— 需求 ②「从图案小图层的参数入口进入调参，则只对该层图案生效」 */
+    const params = document.createElement('button');
+    params.type = 'button';
+    params.className = 'layer-params-btn';
+    params.textContent = '参数';
+    params.title = '展开该图案的参数（构图与填色）';
+    params.addEventListener('click', e => {
+      e.preventDefault(); e.stopPropagation();
+      handlers.onOpenLayerParams(p.id);
+    });
+    actions.appendChild(params);
     const top = makeIconButton('layer-icon', '⏫', false); top.title = '置顶';
     top.addEventListener('click', e => { e.stopPropagation(); handlers.onSetPatternTop(p.id); });
     const bottom = makeIconButton('layer-icon', '⏬', false); bottom.title = '置底';

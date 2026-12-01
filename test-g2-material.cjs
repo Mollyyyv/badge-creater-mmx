@@ -35,7 +35,12 @@ ok(/LUT_INHERIT_SLOT = 7/.test(regionize), 'LUT 定义 INHERIT 槽 = 7');
 ok(/writeLutSlot\(px, LUT_INHERIT_SLOT, liveMat\)/.test(regionize), 'LUT s=7 写入 liveMat（图案层当前材质）');
 ok(/if \(!liveMat \|\| !Array\.isArray\(liveMat\.baseColor\)\)/.test(regionize), 'regionLutPixels 强制 liveMat');
 ok(/applyRegionTextures[\s\S]{0,400}regionLutPixels\(ap \? ap\.regionGraph : null, state\.mat\)/.test(main), '预览上传 LUT 时传 state.mat');
-ok(/regionLutPixels\(item\.regionGraph, state\.mat\)/.test(main), '图案槽按项上传 LUT 时传 state.mat');
+/* 逐图案作用域（2026-12-01 方案 01 册 §3.4）：图案槽的 INHERIT 槽 7 = 该图案 effective 材质，
+ * 槽 8 = 自动配色跟随材质。文本 LUT 仍传 state.mat（见上一行）。 */
+ok(/regionLutPixels\(item\.regionGraph, effectiveMaterial\(item\), colorizeMatOf\(item\)\)/.test(main),
+  '图案槽按项上传 LUT 时传 effectiveMaterial(item) + colorizeMat');
+ok(/regionLutPixels\(it\.regionGraph, rr\.mat \|\| state\.mat, colorizeOf\(it\)\)/.test(exporter),
+  '导出图案槽同样传 effective 材质 + colorizeMat（与预览同口径）');
 ok(/regionLutPixels\(items\[0\] && items\[0\]\.regionGraph, state\.mat\)/.test(exporter), '导出上传 LUT 时传 state.mat');
 ok(/if \(state\.textLayers && state\.textLayers\.length\) applyRegionTextures\(\);/.test(main), '切换全局材质后重传 LUT');
 

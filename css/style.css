@@ -202,6 +202,11 @@ body {
 .layer-card.params-open .layer-params-btn {
   background: var(--accent); color: #fff; border-color: var(--accent);
 }
+/* 图案子卡：默认隐藏「参数」胶囊（与文本层一致），悬停/打开时显示 */
+.layer-card.pattern-item .layer-params-btn { display: none; }
+.layer-card.pattern-item:hover .layer-params-btn,
+.layer-card.pattern-item:focus-within .layer-params-btn,
+.layer-card.pattern-item.params-open .layer-params-btn { display: inline-flex; }
 .layer-card.group { background: linear-gradient(180deg, var(--panel), var(--panel-2)); }
 .group-thumb {
   display: flex; align-items: center; justify-content: center;
@@ -476,6 +481,49 @@ body {
 }
 #fill-schemes .scheme-tab:hover { border-color: var(--accent); color: var(--accent); }
 #fill-schemes .scheme-tab.active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+
+/* ---------- 一键自动配色（方案 03 册） ---------- */
+.auto-color-schemes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
+.auto-color-schemes .auto-color-card {
+  display: flex; flex-direction: column; gap: 4px; align-items: stretch;
+  border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+  border-radius: 8px; padding: 5px 6px; cursor: pointer; font-family: inherit; font-size: 11.5px;
+}
+.auto-color-schemes .auto-color-card:hover { border-color: var(--accent); }
+.auto-color-schemes .auto-color-card.active {
+  border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; font-weight: 600;
+}
+.auto-color-schemes .auto-color-dots { display: flex; height: 8px; border-radius: 4px; overflow: hidden; }
+.auto-color-schemes .auto-color-dots i { flex: 1; }
+.auto-color-variants { flex: 1; }
+.auto-color-variants button { flex: 1; }
+.fill-none-row { margin-top: 6px; }
+.fill-none-opt {
+  width: 100%; text-align: center; border: 1px dashed var(--border-strong);
+  background: transparent; color: var(--text-2); border-radius: 7px; padding: 5px 8px;
+  font-size: 12px; cursor: pointer; font-family: inherit;
+}
+.fill-none-opt.primary, .fill-none-opt[aria-checked="true"] {
+  border-style: solid; border-color: var(--accent); color: var(--accent); font-weight: 600;
+}
+
+/* ---------- 作用域徽标（材质 / 纹路：跟随整体 ↔ 独立） ---------- */
+.scope-badge-row { display: flex; align-items: center; gap: 6px; margin: 2px 0 8px; }
+.scope-badge {
+  flex: 1; min-width: 0; font-size: 11.5px; color: var(--muted);
+  border-radius: 6px; padding: 2px 8px; background: var(--panel-2);
+  border: 1px solid var(--border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.scope-badge.independent { color: var(--accent); border-color: var(--accent); font-weight: 600; }
+.scope-reset {
+  flex: none; padding: 2px 8px; font-size: 11.5px; border-radius: 6px;
+}
+.scope-reset[disabled] { opacity: .45; cursor: default; }
+
+/* 填色卡在图案项浮窗里只显示内容（标题由「构图与填色」的页签承担） */
+#fill-panel[data-tab-owner] > summary { display: none; }
+#fill-panel[data-tab-owner] > .sec-body { border-top: none; padding-top: 2px; }
+#fill[hidden] { display: none; }
 
 .sec-subtitle {
   font-size: 11.5px; color: var(--muted); font-weight: 600;

@@ -45,9 +45,20 @@
       patternGroupTransform: { x: 0, y: 0, scale: 1, rotation: 0 },
       /* 图案层变换目标：'group' = 整体（默认，点图案层卡）；'item' = 单项（点图案·N 卡） */
       patternEditTarget: 'group',
-      /* 区域拾取模式：仅『区域填色』子页签激活时为 true。
+      /* 区域拾取模式：仅『填色』子页签激活时为 true。
+       * 由 state.patternPanel.tab 单向派生（唯一写入口 onPatternPanelTab），不再各处直写。
        * false（默认）时左键只选图案，不碰区域选择也不弹提示。 */
       regionPickMode: false,
+      /* 图案层参数面板目标：图案态 = 该图案 id（与 activePatternId 分开，填色以它为准）；
+       * 整体态/base/文本 = null。见方案 02 册 §2.1。 */
+      editPatternId: null,
+      /* 图案层参数面板状态（唯一真源，可序列化）：
+       *   tab      当前子页签（整体态恒为 'compose'）
+       *   slot     四张图案卡当前挂载处（'stash' 暂存 / 'drawer' 浮窗）
+       *   itemColor 每个图案各自的当前填色（id → '#rrggbb'|'none'）
+       *   schemeId 手工取色用的 swatch 页签
+       *   autoSig  自动配色显示态镜像（真值在 item.fill.auto.sig） */
+      patternPanel: { tab: 'compose', slot: 'stash', itemColor: {}, schemeId: 'china', autoSig: '' },
       exporting: false,
       /* 底座图层（默认关闭，右侧面板操作）：形状/尺寸/边框材质/底色/独立位置；
        * fillColor 为 0..1（与 light.color 同约定，ui 的 rgbToHex/hexToRgb01 直接复用） */
@@ -135,6 +146,96 @@
     return state.patternGroupTransform;
   }
 
+  /* ================= 作用域解析（材质 / 纹路 / 材质优先 / 填色目标） =================
+   * 与 editTargetTransform() 同一思路：作用域判断只允许在这里出现一次。
+   *   item.material === null  → 跟随整体 state.mat
+   *   item.material === 'xxx' → 独立（PRESETS 的 key）
+   * 禁止在渲染、导出、面板回显、缩略图各处再写 `item.material ?? state.mat` 之类内联判断。 */
+
+  /** 图案项实际使用的材质（引用；调用方只读，不得修改返回对象） */
+  function effectiveMaterial(item) {
+    const M = NS.materials;
+    const base = (item && item.material && M.PRESETS[item.material]) || state.mat;
+    if (!item || !item.materialOverride) return base;
+    const o = item.materialOverride;
+    let out;
+    /* 细调覆盖：用 sanitize 收敛到合法范围（sanitize 会复制对象，不会改 state.mat） */
+    if (o.specular != null || o.metallic != null || o.roughness != null || o.shininess != null) {
+      out = M.sanitize({
+        ...base,
+        specular: o.specular != null ? o.specular : base.specular,
+        metallic: o.metallic != null ? o.metallic : base.metallic,
+        roughness: o.roughness != null ? o.roughness : base.roughness,
+        shininess: o.shininess != null ? o.shininess : base.shininess,
+      });
+    }
+    return out || base;
+  }
+
+  /** 图案项实际使用的纹路（引用；调用方只读） */
+  function effectiveTex(item) {
+    return (item && item.tex) || state.tex;
+  }
+
+  /** 「材质优先」的生效值：逐图案显式覆盖优先，否则跟随整体 */
+  function effectiveMatPriority(item) {
+    if (item && typeof item.matPriorityOverride === 'boolean') return item.matPriorityOverride;
+    return !!state.matPriority;
+  }
+
+  /** 自动配色跟随材质时的区域材质（null = 不启用槽 8）。见方案 03 册 §2.4 */
+  function colorizeMatOf(item) {
+    if (!item || !item.fill || !item.fill.auto || !item.fill.auto.syncMat) return null;
+    return NS.materials.PRESETS.gold;
+  }
+
+  /** 面板「编辑目标」指向的图案项（图案态命中才返回，否则 null）。悬空自动回落整体 */
+  function editTargetItem() {
+    if (state.patternEditTarget !== 'item') return null;
+    const id = state.editPatternId || state.activePatternId;
+    return id ? patternById(id) : null;
+  }
+
+  /** 面板「编辑目标」的材质来源（唯一读入口：面板回填 + 写侧分流都用它） */
+  function editTargetMaterial() {
+    const it = editTargetItem();
+    if (it) {
+      return {
+        scope: 'item', item: it, material: effectiveMaterial(it),
+        isFollowing: !it.material, isIndependent: !!it.material,
+        label: '图案 · ' + (state.patternItems.indexOf(it) + 1),
+      };
+    }
+    return { scope: 'group', item: null, material: state.mat, isFollowing: true, isIndependent: false, label: '图案层整体' };
+  }
+
+  /** 面板「编辑目标」的纹路来源 */
+  function editTargetTex() {
+    const it = editTargetItem();
+    if (it) {
+      return {
+        scope: 'item', item: it, tex: effectiveTex(it),
+        isFollowing: !it.tex, isIndependent: !!it.tex,
+        label: '图案 · ' + (state.patternItems.indexOf(it) + 1),
+      };
+    }
+    return { scope: 'group', item: null, tex: state.tex, isFollowing: true, isIndependent: false, label: '图案层整体' };
+  }
+
+  /** 填色唯一目标：图案态 = 面板目标项；整体态 = null（整体态没有填色功能） */
+  function editFillTarget() {
+    return editTargetItem();
+  }
+
+  /** 自动配色的种子（FNV-1a 32 位；与 svgSig 的哈希不同名、不同用途） */
+  function hashSeed(str) {
+    if (NS.colorize && typeof NS.colorize.hashSeed === 'function') return NS.colorize.hashSeed(str);
+    const s = String(str == null ? '' : str);
+    let h = 0x811c9dc5;
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+    return h >>> 0;
+  }
+
   /* 父（图案层整体）× 子（单项）变换合成：与「整体层」同语义。
    * 正变换 b = R(rot)·((l−0.5)·scale) + 0.5 + off/2048，
    * 父级再作用于子级结果 ⇒ 子级的偏移随父级 scale 放大，旋转相加、缩放相乘。 */
@@ -168,7 +269,13 @@
     return null;
   }
   function defaultFill(color) {
-    return { tool: 'off', color: color || '#C0392B', fills: {}, on: false, history: [] };
+    return {
+      tool: 'off', color: color || '#C0392B', fills: {}, on: false, history: [],
+      /* 自动配色（每图案只保留一套）：null = 未使用；真值在 sig 与派生参数比对 */
+      auto: null,
+      /* 填色贴图缓冲复用（计算缓存，不入快照、不进历史） */
+      _paintBuf: null,
+    };
   }
   /* 重排 / 置顶 / 置底 / 删除：零 SDF 重算（sync 内 alignPatterns 按数组顺序重排 sprite） */
   function patternRefresh() {
@@ -205,6 +312,14 @@
     state.patternItems.splice(i, 1);
     if (state.activePatternId === id) {
       state.activePatternId = state.patternItems.length ? state.patternItems[state.patternItems.length - 1].id : null;
+    }
+    /* 面板目标被删：回整体并关闭浮窗，避免悬空目标继续接收填色 */
+    if (state.editPatternId === id) {
+      state.editPatternId = null;
+      state.patternEditTarget = 'group';
+      state.patternPanel.tab = 'compose';
+      state.regionPickMode = false;
+      if (state.paramsLayerId === id) closeLayerParams();
     }
     rebuildSdf();
     NS.ui.updateLayerStack && NS.ui.updateLayerStack();
@@ -257,7 +372,9 @@
         borderMaterial: state.base.borderMaterial,
         fillColor: [...state.base.fillColor],
       },
-      /* 图案栈：序列化 svgText + 可变字段；parsed/geom/sdf/region/regionGraph 由 svgText 重算 */
+      /* 图案栈：序列化 svgText + 可变字段；parsed/geom/sdf/region/regionGraph 由 svgText 重算。
+       * 逐图案作用域字段（material/materialOverride/tex/matPriorityOverride）与 fill.auto 一并落盘；
+       * fill._paintBuf 是 4MB 计算缓存，**刻意不序列化**。 */
       patternItems: state.patternItems.map(p => ({
         id: p.id,
         name: p.name,
@@ -269,7 +386,15 @@
         renderMode: p.renderMode,
         transform: { ...p.transform },
         visible: p.visible,
-        fill: { color: p.fill.color, fills: { ...p.fill.fills } },
+        material: p.material || null,
+        materialOverride: p.materialOverride ? { ...p.materialOverride } : null,
+        tex: p.tex ? { ...p.tex } : null,
+        matPriorityOverride: typeof p.matPriorityOverride === 'boolean' ? p.matPriorityOverride : undefined,
+        fill: {
+          color: p.fill.color,
+          fills: { ...p.fill.fills },
+          auto: p.fill.auto ? { ...p.fill.auto } : null,
+        },
         regions: p.regionGraph ? p.regionGraph.regions.map(r => ({ ...r })) : null,
       })),
       activePatternId: state.activePatternId,
@@ -289,6 +414,15 @@
   }
 
   /* 把快照参数覆盖回当前状态（含材质细调、底座、图案层、光源），并触发重渲染 */
+  /* 快照 → 图案项作用域字段（旧快照缺键 → 保持"跟随整体"，视觉与升级前一致） */
+  function applyScopeFromSnapshot(it, sp) {
+    if (!it || !sp) return;
+    if ('material' in sp) it.material = sp.material || null;
+    if ('materialOverride' in sp) it.materialOverride = sp.materialOverride ? { ...sp.materialOverride } : null;
+    if ('tex' in sp) it.tex = sp.tex ? { ...sp.tex } : null;
+    if (typeof sp.matPriorityOverride === 'boolean') it.matPriorityOverride = sp.matPriorityOverride;
+  }
+
   function applySnapshotParams(p) {
     if (!p) return;
     state.mat = NS.materials.sanitize({ ...(NS.materials.PRESETS[p.mat.key] || NS.materials.PRESETS.gold), key: p.mat.key });
@@ -327,7 +461,8 @@
           const it = patternById(sp.id);
           it.transform = { ...(sp.transform || defaultTransform()) };
           it.visible = sp.visible !== false;
-          if (sp.fill) { it.fill.color = sp.fill.color || it.fill.color; it.fill.fills = { ...(sp.fill.fills || {}) }; it.fill.history = []; }
+          applyScopeFromSnapshot(it, sp);
+          if (sp.fill) { it.fill.color = sp.fill.color || it.fill.color; it.fill.fills = { ...(sp.fill.fills || {}) }; it.fill.auto = sp.fill.auto ? { ...sp.fill.auto } : null; it.fill.history = []; }
           if (Array.isArray(sp.regions) && it.regionGraph) {
             const saved = new Map(sp.regions.map(r => [r.id, r]));
             for (const r of it.regionGraph.regions) { const s = saved.get(r.id); if (s) Object.assign(r, s); }
@@ -344,7 +479,8 @@
           it.svgSig = sp.svgSig || it.svgSig;
           it.transform = { ...(sp.transform || defaultTransform()) };
           it.visible = sp.visible !== false;
-          if (sp.fill) { it.fill.color = sp.fill.color || it.fill.color; it.fill.fills = { ...(sp.fill.fills || {}) }; }
+          applyScopeFromSnapshot(it, sp);
+          if (sp.fill) { it.fill.color = sp.fill.color || it.fill.color; it.fill.fills = { ...(sp.fill.fills || {}) }; it.fill.auto = sp.fill.auto ? { ...sp.fill.auto } : null; }
           if (Array.isArray(sp.regions) && it.regionGraph) {
             const saved = new Map(sp.regions.map(r => [r.id, r]));
             for (const r of it.regionGraph.regions) { const s = saved.get(r.id); if (s) Object.assign(r, s); }
@@ -1086,10 +1222,32 @@
   }
 
   /* 参数浮窗唯一入口：ensureLayerParams / openLayerParams / closeLayerParams（勿重复定义）。
-   * 只展开面板，不改变 layerMode（进入/幽灵化仍由点卡片主体触发）。 */
+   * 只展开面板，不改变 layerMode（进入/幽灵化仍由点卡片主体触发）。
+   * 图案项分支（id = 图案 id）：四字段同一次写入，避免"无选中却在单项模式"的悬空态。 */
   function openLayerParams(id) {
     if (!id) return closeLayerParams();
-    if (id !== 'base' && id !== 'pattern') {
+
+    /* ---- 图案项：构图 + 填色（材质/纹路不在此浮窗，去整体浮窗） ---- */
+    const p = patternById(id);
+    if (p) {
+      state.paramsLayerId = id;
+      state.patternEditTarget = 'item';
+      state.activePatternId = id;
+      state.editPatternId = id;
+      state.patternPanel.tab = 'compose';
+      state.regionPickMode = false;
+      sync();
+      if (NS.ui.showLayerParams) NS.ui.showLayerParams('pattern:' + id);
+      if (NS.ui.updateLayerStack) NS.ui.updateLayerStack();
+      return;
+    }
+
+    if (id === 'pattern') {
+      /* 整体态：没有填色功能，目标必须清空（否则 onFillPick 仍指向旧图案） */
+      state.editPatternId = null;
+      state.patternPanel.tab = 'compose';
+      state.regionPickMode = false;
+    } else if (id !== 'base') {
       const l = findTextLayer(id);
       if (!l) return closeLayerParams();
       if (state.textSelection !== id) {
@@ -1105,7 +1263,17 @@
   }
 
   function closeLayerParams() {
+    const wasPatternItem = !!patternById(state.paramsLayerId) || (state.paramsLayerId && String(state.paramsLayerId).indexOf('pattern:') === 0);
     state.paramsLayerId = null;
+    state.editPatternId = null;
+    state.patternPanel.tab = 'compose';
+    state.regionPickMode = false;
+    /* 离开图案参数浮窗：关掉填色工具，光标回到普通态 */
+    const ap = activePattern();
+    if (wasPatternItem && ap && ap.fill.tool !== 'off') {
+      ap.fill.tool = 'off';
+      NS.renderer.setFillMode(false);
+    }
     if (NS.ui.closeLayerParams) NS.ui.closeLayerParams();
   }
 
@@ -1617,12 +1785,20 @@
   function captureHistorySnapshot() {
     return {
       textLayers: NS.textLayers.serialize(state.textLayers),
-      /* 图案栈轻量快照：只存可变字段（transform/visible/fill/regions），不存 svgText/parsed/sdf */
+      /* 图案栈轻量快照：只存可变字段（transform/visible/fill/regions + 作用域字段），
+       * 不存 svgText/parsed/sdf/_paintBuf。fill.auto 进历史 → 撤销一次即可复原自动配色。 */
       patterns: state.patternItems.map(p => ({
         id: p.id,
         transform: { ...p.transform },
         visible: p.visible,
-        fill: { color: p.fill.color, fills: { ...p.fill.fills } },
+        material: p.material || null,
+        materialOverride: p.materialOverride ? { ...p.materialOverride } : null,
+        tex: p.tex ? { ...p.tex } : null,
+        fill: {
+          color: p.fill.color,
+          fills: { ...p.fill.fills },
+          auto: p.fill.auto ? { ...p.fill.auto } : null,
+        },
         regions: p.regionGraph ? p.regionGraph.regions.map(r => ({
           id: r.id, name: r.name, colorOverride: r.colorOverride, material: r.material,
           heightOffset: r.heightOffset, locked: r.locked, visible: r.visible, z: r.z,
@@ -1674,9 +1850,14 @@
         const p = patternById(sp.id); if (!p) continue;
         p.transform = { ...(sp.transform || defaultTransform()) };
         p.visible = sp.visible !== false;
+        /* 逐图案作用域字段（旧快照缺这些键 → undefined → 回落"跟随整体"，视觉不变） */
+        if ('material' in sp) p.material = sp.material || null;
+        if ('materialOverride' in sp) p.materialOverride = sp.materialOverride ? { ...sp.materialOverride } : null;
+        if ('tex' in sp) p.tex = sp.tex ? { ...sp.tex } : null;
         if (sp.fill) {
           p.fill.color = sp.fill.color || p.fill.color;
           p.fill.fills = { ...(sp.fill.fills || {}) };
+          p.fill.auto = sp.fill.auto ? { ...sp.fill.auto } : null;
           p.fill.history = [];
         }
         if (p.regionGraph && Array.isArray(sp.regions)) {
@@ -1690,6 +1871,8 @@
       }
       applyRegionTextures();
       applyPaint();
+      if (NS.ui.updateMat) NS.ui.updateMat();
+      if (NS.ui.updateTexVisibility) NS.ui.updateTexVisibility();
     }
 
     const v = snap.vis || {};
@@ -2225,24 +2408,27 @@
     return ap ? badgeToLayerUv(uv, patternWorldTransform(ap)) : uv;
   }
 
-  /* 区域 id → 填色贴图重绘并上传（零 SDF 重算） */
-  function applyPaint() {
-    const ap = activePattern(); if (!ap) return;
-    const out = NS.regionFill.rasterizePaint(ap.region, ap.fill.fills);
-    ap.fill.on = !!out;
-    uploadPatternTextures(ap, activePatternIndex());
+  /* 区域 id → 填色贴图重绘并上传（零 SDF 重算）。
+   * 显式传 item：填色目标由 editFillTarget() 决定，不再依赖 activePattern()。 */
+  function applyPaint(item) {
+    const it = item || editFillTarget() || activePattern();
+    if (!it) return;
+    const idx = state.patternItems.indexOf(it);
+    if (idx < 0) return;
+    uploadPatternTextures(it, idx);
     sync();
     NS.ui.updateFill();
   }
 
   /* 区域编辑：id 贴图 + 颜色覆盖贴图 + LUT 上传（零 SDF 重算）。
-   * 每个图案槽各持自己的 LUT（区域材质），文本/预览共享一份（当前图案）。 */
+   * 每个图案槽各持自己的 LUT（槽 7 = 该图案 effective 材质，槽 8 = 自动配色跟随材质），
+   * 文本 Pass 共享一份（state.mat，与改动前一致）。 */
   function applyRegionTextures() {
     for (let i = 0; i < state.patternItems.length; i++) {
       uploadPatternTextures(state.patternItems[i], i);
     }
     const ap = activePattern();
-    /* 文本/预览共享 LUT（rg=null 时 regionLutPixels 仍写入 6 条预设行 + 1 条 INHERIT，避免文本材质全变白） */
+    /* 文本 LUT（rg=null 时 regionLutPixels 仍写入 6 条预设行 + 1 条 INHERIT，避免文本材质全变白） */
     NS.renderer.setTextRegionLut(
       NS.regionize.regionLutPixels(ap ? ap.regionGraph : null, state.mat)
     );
@@ -2302,40 +2488,76 @@
 
   function applyParam(key, value) {
     switch (key) {
-      case 'mat':
+      /* ---- 材质：按「编辑目标」作用域分流（图案态写 item.*，整体态写 state.mat） ---- */
+      case 'mat': {
+        const t = editTargetMaterial();
+        if (t.scope === 'item') {
+          /* 图案独立材质：item.material 为 key 时走预设，null 时回到跟随整体 */
+          if (value) {
+            t.item.material = NS.materials.PRESETS[value] ? value : null;
+            t.item.materialOverride = null;
+          } else {
+            t.item.material = null;
+            t.item.materialOverride = null;
+          }
+          applyRegionTextures();
+          sync();
+          NS.ui.updateMat();
+          break;
+        }
         state.mat = NS.materials.sanitize({ ...NS.materials.PRESETS[value], key: value });
         NS.ui.updateMat();
         /* 文本材质槽 0 = 跟随图案层（LUT s=7 INHERIT）：切换全局材质后必须重传 LUT，
          * 否则文本停留在旧材质（S2-5 契约） */
         if (state.textLayers && state.textLayers.length) applyRegionTextures();
         break;
+      }
       case 'matPriority':
         /* 纯渲染开关：只影响片元的 albedo 覆盖权重，不重建 SDF、不重烘焙贴图 */
         state.matPriority = !!value;
         break;
       case 'matSpecular':
-        state.mat.specular = value;
-        NS.ui.updateMat();
-        break;
       case 'matMetallic':
-        state.mat.metallic = value;
-        NS.ui.updateMat();
-        break;
       case 'matRoughness':
-        state.mat.roughness = value;
+      case 'matShininess': {
+        const field = key.replace(/^mat/, '').toLowerCase();
+        const t = editTargetMaterial();
+        if (t.scope === 'item') {
+          /* 细调覆盖：首次写入把"跟随"显式化为当前整体 key，避免"只覆盖细调却仍显示跟随"的歧义 */
+          const it = t.item;
+          if (!it.material) it.material = (state.mat && state.mat.key) || 'gold';
+          const ov = Object.assign({}, it.materialOverride || {});
+          ov[field] = value;
+          it.materialOverride = ov;
+          applyRegionTextures();
+          sync();
+        } else {
+          state.mat[field] = value;
+        }
         NS.ui.updateMat();
         break;
-      case 'matShininess':
-        state.mat.shininess = value;
-        NS.ui.updateMat();
-        break;
+      }
+      /* ---- 纹路：同口径分流 ---- */
       case 'texType':
-        state.tex.type = value;
+      case 'texScope':
+      case 'texDensity':
+      case 'texDepth':
+      case 'texBlur':
+      case 'texAngle':
+      case 'texFalloff': {
+        const tf = key === 'texType' ? 'type'
+          : key === 'texScope' ? 'scope' : TEX_KEYMAP[key] || key.replace(/^tex/, '').toLowerCase();
+        const t = editTargetTex();
+        if (t.scope === 'item') {
+          /* 首次写入即快照全量（七字段），避免"整体后续变化导致半跟随" */
+          t.item.tex = Object.assign({}, effectiveTex(t.item), { [tf]: value });
+          sync();
+        } else {
+          state.tex[tf] = value;
+        }
         NS.ui.updateTexVisibility();
         break;
-      case 'texScope':
-        state.tex.scope = value;
-        break;
+      }
       case 'lightPointer':
         break; // 圆盘已写入 state.light.px/py，仅需重同步 uniform
       case 'lightColor':
@@ -2576,6 +2798,12 @@
       sdf: null,
       transform: defaultTransform(),
       visible: true,
+      /* 材质作用域：null = 跟随整体 state.mat；字符串 = 独立（NS.materials.PRESETS 的 key）。
+       * materialOverride 为四通道细调覆盖，null = 完全跟随。见方案 01 册 §2.1。 */
+      material: null,
+      materialOverride: null,
+      /* 纹路作用域：null = 跟随整体 state.tex；对象 = 独立（七字段全量快照） */
+      tex: null,
       fill: defaultFill(),
       region: null,
       regionGraph: null,
@@ -2627,20 +2855,25 @@
   }
 
   /* 上传单个图案项的全部纹理到其 sprite 槽（sdf/albedo + paint + id + color + lut）。
-   * 都从 item 现算，幂等；区域图/填色变化时只需再调一次（零 SDF 重算）。 */
+   * 都从 item 现算，幂等；区域图/填色变化时只需再调一次（零 SDF 重算）。
+   * 填色贴图缓冲复用（_paintBuf）：批量重传时避免 N 个 4MB 临时数组 → GC 抖动。 */
   function uploadPatternTextures(item, index) {
     if (!item || index < 0) return;
     const tex = { sdf: item.sdf || null };
     if (item.region && item.fill) {
-      try { tex.paint = NS.regionFill.rasterizePaint(item.region, item.fill.fills) || null; }
-      catch (e) { tex.paint = null; }
+      try {
+        const out = NS.regionFill.rasterizePaint(item.region, item.fill.fills, item.fill._paintBuf);
+        item.fill._paintBuf = out ? { pixels: out.pixels, res: out.res } : null;
+        tex.paint = out || null;
+      } catch (e) { tex.paint = null; }
       item.fill.on = !!tex.paint;
     }
     if (item.regionGraph) {
       try {
         tex.idOut = NS.regionize.idPixels(item.regionGraph);
         tex.colorOut = NS.regionize.colorOverridePixels(item.regionGraph);
-        tex.lutOut = NS.regionize.regionLutPixels(item.regionGraph, state.mat);
+        /* 槽 7 INHERIT = 该图案的 effective 材质；槽 8 COLORIZE = 自动配色跟随材质 */
+        tex.lutOut = NS.regionize.regionLutPixels(item.regionGraph, effectiveMaterial(item), colorizeMatOf(item));
       } catch (e) { /* 区域编辑可用性兜底：回落白纹理 */ }
     }
     NS.renderer.setPatternItem(index, tex);
@@ -2662,7 +2895,14 @@
       const slot = slots[i];
       if (!slot || !slot.filter || !slot.filter.uniforms) continue;
       const world = Object.assign({}, it, { transform: patternWorldTransform(it) });
-      NS.shader.syncUniforms(slot.filter.uniforms, state, it.sdf || blankSdf(), { item: world, base: state.baseSdf });
+      /* 材质 / 纹路 / 材质优先：逐图案作用域解析后下发（与 exporter 同一三元组） */
+      NS.shader.syncUniforms(slot.filter.uniforms, state, it.sdf || blankSdf(), {
+        item: world,
+        base: state.baseSdf,
+        mat: effectiveMaterial(it),
+        tex: effectiveTex(it),
+        matPriority: effectiveMatPriority(it),
+      });
     }
   }
 
@@ -2836,7 +3076,17 @@
         size: res ? Number(res.value) : state.exportRes,
         background: bg ? bg.value : 'transparent',
         quality: q ? Number(q.value) : 0.92,
-      }, { extentOf: exportExtent, worldTransform: patternWorldTransform });
+      }, {
+        extentOf: exportExtent,
+        worldTransform: patternWorldTransform,
+        /* 逐图案作用域解析（预览 syncPatterns 用同一组函数，保证导出一致） */
+        resolveItem: it => ({
+          mat: effectiveMaterial(it),
+          tex: effectiveTex(it),
+          matPriority: effectiveMatPriority(it),
+        }),
+        colorizeMatOf,
+      });
     },
 
     /* 模式切换：重建几何 + 300ms 防抖全量重算（文档 3.2.2）。
@@ -2920,6 +3170,10 @@
     onSelectPatternGroup() { selectPatternGroup(); },
     /* 编辑目标变换的只读入口（面板滑块读写用；UI 侧不再自行判断 patternEditTarget） */
     getEditTargetTransform() { return editTargetTransform(); },
+    /* 作用域只读入口（面板回填 + 徽标；UI 侧不再自行判断 patternEditTarget） */
+    getEditTargetMaterialInfo() { return editTargetMaterial(); },
+    getEditTargetTexInfo() { return editTargetTex(); },
+    getEditFillTarget() { return editFillTarget(); },
     /* 连续拖拽手势（如旋转柄）：开一次事务，期间的写入全部 merge 成 1 条撤销 */
     onBeginGesture(label) {
       if (!history) return;
@@ -2973,105 +3227,280 @@
       withHistory('图案显隐', () => { p.visible = !!v; sync(); });
     },
 
-    /* ---- 区域填色 ---- */
+    /* ---- 区域填色（唯一目标 = editFillTarget()：图案态的面板目标；整体态没有填色） ---- */
 
-    /* 填色工具开关；再次点击 = 退出。仅在「图案层」模式下可用 */
+    /* 填色工具开关；再次点击 = 退出。仅在图案参数浮窗（目标为某个图案项）下可用 */
     onFillTool(tool) {
-      const ap = activePattern();
-      if (state.layerMode !== 'pattern') {
-        NS.ui.toast('填色仅在「图案层」模式下可用（快捷键 1 切换）', 'warn');
+      const t = editFillTarget();
+      if (!t) {
+        NS.ui.toast('请在「图案 · N」卡的参数浮窗里填色（整体层不提供填色）', 'warn');
         return;
       }
-      if (!ap || !ap.region) {
+      if (!t.region) {
         NS.ui.toast('当前图案没有可填的封闭区域', 'warn');
         return;
       }
-      ap.fill.tool = ap.fill.tool === tool ? 'off' : tool;
-      NS.renderer.setFillMode(ap.fill.tool !== 'off');
+      t.fill.tool = t.fill.tool === tool ? 'off' : tool;
+      NS.renderer.setFillMode(t.fill.tool !== 'off');
       NS.ui.updateFill();
     },
 
+    /* 当前填色（仅影响后续点击写入的颜色；逐图案记忆在 state.patternPanel.itemColor） */
     onFillColor(hex) {
-      const ap = activePattern(); if (!ap) return;
-      ap.fill.color = hex;
+      const t = editFillTarget(); if (!t) return;
+      t.fill.color = hex;
+      state.patternPanel.itemColor[t.id] = hex;
       NS.ui.updateFill();
     },
 
     /* 画布取点：SDF UV → 图案层 UV → 区域图 UV → 区域 id。
-     * 「无颜色」= 该面域填充置空（不写入 Albedo、透出底层），线条材质不受影响 */
+     * 目标恒为 editFillTarget()（不取画布命中项，否则会填到别的图案）。
+     * 「无颜色」= 该面域填充置空（不写入 Albedo、透出底层），线条材质不受影响。
+     * 手工填色 = 显式取消自动配色（auto 置 null，fills 保留）。 */
     onFillPick(p) {
-      const ap = activePattern();
-      if (!ap || ap.fill.tool === 'off' || state.layerMode !== 'pattern' ||
-        !ap.region || !ap.sdf) return;
+      const t = editFillTarget();
+      if (!t || t.fill.tool === 'off' || !t.region || !t.sdf) return;
       const uv = NS.renderer.screenToSdfUv(p.clientX, p.clientY);
       if (!uv) return;
-      const suv = badgeToLayerUv(uv, patternWorldTransform(ap));
-      const tr = NS.regionFill.uvTransform(ap.sdf, ap.region);
+      const suv = badgeToLayerUv(uv, patternWorldTransform(t));
+      const tr = NS.regionFill.uvTransform(t.sdf, t.region);
       const id = NS.regionFill.regionAt(
-        ap.region,
+        t.region,
         suv[0] * tr.scale[0] + tr.offset[0],
         suv[1] * tr.scale[1] + tr.offset[1]
       );
       if (!id) {
-        NS.ui.toast('该位置不是封闭区域（请点击线条围合的内部）', 'warn');
+        NS.ui.toast('该位置不是封闭区域（请点击目标图案线条围合的内部）', 'warn');
         return;
       }
-      const prev = ap.fill.fills[id] || null;
-      if (ap.fill.color === 'none') {
+      const color = t.fill.color || '#C0392B';
+      const prev = t.fill.fills[id] || null;
+      if (color === 'none') {
         if (!prev) { NS.ui.toast('该区域已是无颜色', 'warn'); return; }
-        delete ap.fill.fills[id];
+        delete t.fill.fills[id];
       } else {
-        if (prev === ap.fill.color) return;
-        ap.fill.fills[id] = ap.fill.color;
+        if (prev === color) return;
+        t.fill.fills[id] = color;
       }
-      ap.fill.history.push({ id, prev });
-      applyPaint();
+      /* 手工改动 = 自动配色作废（面板显示「手工填色」） */
+      t.fill.auto = null;
+      t.fill.history.push({ id, prev });
+      applyPaint(t);
     },
 
     onFillUndo() {
-      const ap = activePattern(); if (!ap) return;
-      const last = ap.fill.history && ap.fill.history.pop();
+      const t = editFillTarget(); if (!t) return;
+      const last = t.fill.history && t.fill.history.pop();
       if (!last) { NS.ui.toast('没有可撤销的填色操作', 'warn'); return; }
-      if (last.prev == null) delete ap.fill.fills[last.id];
-      else ap.fill.fills[last.id] = last.prev;
-      applyPaint();
+      if (last.prev == null) delete t.fill.fills[last.id];
+      else t.fill.fills[last.id] = last.prev;
+      applyPaint(t);
     },
 
     onFillClear() {
-      const ap = activePattern(); if (!ap) return;
-      if (!NS.regionFill.fillCount(ap.fill.fills)) {
+      const t = editFillTarget(); if (!t) return;
+      if (!NS.regionFill.fillCount(t.fill.fills)) {
         NS.ui.toast('当前没有填色', 'warn');
         return;
       }
-      ap.fill.fills = {};
-      ap.fill.history = [];
-      applyPaint();
+      t.fill.fills = {};
+      t.fill.history = [];
+      t.fill.auto = null;
+      applyPaint(t);
       NS.ui.toast('已清空全部填色', 'ok');
+    },
+
+    /* 单色铺满（Shift+色块）：一次写入全部可填区域，1 条撤销 */
+    onFillAllWithColor(hex) {
+      const t = editFillTarget(); if (!t) return;
+      const reg = t.region;
+      if (!reg || !reg.count) { NS.ui.toast('该图案没有可填的封闭区域', 'warn'); return; }
+      if (typeof hex !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(hex)) return;
+      const fills = {};
+      for (let id = 1; id <= reg.count; id++) fills[id] = hex.toLowerCase();
+      withHistory('单色铺满', () => {
+        t.fill.fills = fills;
+        t.fill.auto = null;
+        applyPaint(t);
+      });
+    },
+
+    /* ---- 自动配色（每图案一套，见方案 03 册） ---- */
+
+    /* 一键自动配色：纯函数生成 → 1 条历史写入 fills + auto → 重绘 */
+    onAutoColor(itemId, schemeId) {
+      const t = itemId ? patternById(itemId) : editFillTarget();
+      if (!t) { NS.ui.toast('请先选中一个图案', 'warn'); return; }
+      if (!NS.colorize) { NS.ui.toast('自动配色模块未加载', 'warn'); return; }
+      const reg = t.region;
+      if (!reg || !reg.count) { NS.ui.toast('该图案没有可填的封闭区域', 'warn'); return; }
+      const scheme = NS.palettes && NS.palettes.byId(schemeId);
+      if (!scheme) { NS.ui.toast('未知配色方案', 'warn'); return; }
+      const seed = (t.fill.auto && Number.isFinite(t.fill.auto.seed)) ? t.fill.auto.seed : hashSeed(t.svgSig || t.id || '');
+      let res;
+      try {
+        res = NS.colorize.colorize({
+          regions: (t.regionGraph && t.regionGraph.regions) || [],
+          count: reg.count,
+          schemeId: schemeId,
+          seed: seed,
+          res: reg.res,
+        });
+      } catch (e) { res = null; }
+      if (!res || !res.fills) { NS.ui.toast('自动配色失败，请重试', 'warn'); return; }
+      const syncMat = !!(t.fill.auto && t.fill.auto.syncMat);
+      withHistory('自动配色 · ' + scheme.name, () => {
+        t.fill.fills = res.fills;
+        t.fill.auto = { schemeId, seed: res.seed, variant: res.variant, syncMat, sig: res.sig };
+        state.patternPanel.autoSig = res.sig;
+        applyPaint(t);
+      });
+      NS.ui.toast('已自动配色：' + scheme.name + (res.variant === 1 ? '（更浅）' : res.variant === 2 ? '（更深）' : '（均衡）'), 'ok');
+    },
+
+    /* 亮度走向（均衡/更浅/更深）：用同一 seed 重跑，只换 fills 与 variant */
+    onAutoColorVariant(itemId, variant) {
+      const t = itemId ? patternById(itemId) : editFillTarget();
+      if (!t || !t.fill.auto) return;
+      const v = variant === 1 || variant === 2 ? variant : 0;
+      if (t.fill.auto.variant === v) return;
+      const scheme = NS.palettes && NS.palettes.byId(t.fill.auto.schemeId);
+      if (!scheme || !NS.colorize) return;
+      const reg = t.region;
+      if (!reg || !reg.count) return;
+      let res;
+      try {
+        res = NS.colorize.colorize({
+          regions: (t.regionGraph && t.regionGraph.regions) || [],
+          count: reg.count,
+          schemeId: t.fill.auto.schemeId,
+          seed: t.fill.auto.seed,
+          res: reg.res,
+          variant: v,
+        });
+      } catch (e) { res = null; }
+      if (!res) return;
+      const label = v === 1 ? '更浅' : v === 2 ? '更深' : '均衡';
+      withHistory('自动配色 · ' + label, () => {
+        t.fill.fills = res.fills;
+        t.fill.auto = Object.assign({}, t.fill.auto, { variant: res.variant, sig: res.sig });
+        state.patternPanel.autoSig = res.sig;
+        applyPaint(t);
+      });
+    },
+
+    /* 同步全局材质：true = 区域 INHERIT 槽用 gold（配色观感稳定）；不进历史 */
+    onAutoColorMat(itemId, on) {
+      const t = itemId ? patternById(itemId) : editFillTarget();
+      if (!t || !t.fill.auto) return;
+      t.fill.auto.syncMat = !!on;
+      uploadPatternTextures(t, state.patternItems.indexOf(t));
+      sync();
+      NS.ui.updateFill();
+    },
+
+    /* 取消自动配色：fills 保留（视觉不变），只去掉"这是自动配色"的标记 */
+    onCancelAutoColor(itemId) {
+      const t = itemId ? patternById(itemId) : editFillTarget();
+      if (!t || !t.fill.auto) return;
+      t.fill.auto = null;
+      state.patternPanel.autoSig = '';
+      uploadPatternTextures(t, state.patternItems.indexOf(t));
+      sync();
+      NS.ui.updateFill();
+      NS.ui.toast('已取消自动配色标记（填色保留）', 'ok');
+    },
+
+    /* ---- 图案作用域（材质/纹路 跟随整体 ↔ 独立） ---- */
+
+    /* 图案独立材质切换；key = null 表示回到跟随整体 */
+    onPatternMat(itemId, key) {
+      const t = itemId ? patternById(itemId) : null;
+      if (!t) return;
+      if (!key) { handlers.onResetPatternMaterialScope(itemId); return; }
+      if (!NS.materials.PRESETS[key]) return;
+      t.material = key;
+      t.materialOverride = null;
+      applyRegionTextures();
+      sync();
+      NS.ui.updateMat();
+      NS.ui.updatePatternScopeBadges();
+      NS.ui.toast('材质已仅对该图案生效', 'ok');
+    },
+
+    onResetPatternMaterialScope(itemId) {
+      const t = itemId ? patternById(itemId) : null;
+      if (!t) return;
+      t.material = null;
+      t.materialOverride = null;
+      applyRegionTextures();
+      sync();
+      NS.ui.updateMat();
+      NS.ui.updatePatternScopeBadges();
+    },
+
+    onResetPatternTexScope(itemId) {
+      const t = itemId ? patternById(itemId) : null;
+      if (!t) return;
+      t.tex = null;
+      sync();
+      NS.ui.updateTexVisibility();
+      NS.ui.updatePatternScopeBadges();
+    },
+
+    /* 面板子页签（唯一写 regionPickMode 的入口） */
+    onPatternPanelTab(tab) {
+      const next = tab === 'fill' ? 'fill' : 'compose';
+      const itemTarget = !!editTargetItem();
+      state.patternPanel.tab = itemTarget ? next : 'compose';
+      state.regionPickMode = state.patternPanel.tab === 'fill' && itemTarget;
+      NS.ui.applyPatternPanelTab && NS.ui.applyPatternPanelTab(state.patternPanel.tab);
+      NS.ui.updateFill && NS.ui.updateFill();
+    },
+
+    /* 手工取色的方案页签（只影响取色栏，不改模型） */
+    onPatternSchemeTab(schemeId) {
+      if (!NS.palettes || !NS.palettes.byId(schemeId)) return;
+      state.patternPanel.schemeId = schemeId;
+      NS.ui.renderSchemeSwatches && NS.ui.renderSchemeSwatches(schemeId);
     },
 
     /* ---- 区域编辑拾取：点击选中 / Shift 多选 / 悬浮高亮 ---- */
 
-    /* 画布左键分流：
-     *   1) 命中图案 → 选中该图案并切到「单项编辑」（点谁就改谁）
-     *   2) 点空白   → 保持原选中与编辑目标不变（Q2 拍板：不清空）
-     *   3) 填色工具开着 → 填色（优先）
-     *   4) 区域拾取模式（『区域填色』子页签）→ 选区域；否则左键不碰区域 */
+    /* 画布左键分流（顺序即优先级）：
+     *   1) 区域拾取模式（『填色』页签）→ 选区域，**不改面板目标**
+     *   2) 填色工具开着 → 填色（目标恒为 editFillTarget()，不是画布命中项）
+     *   3) 命中图案 → 选中该图案并切「单项编辑」（点谁就改谁）；若浮窗开着某个图案则目标同步跟过去
+     *   4) 点空白 → 保持原选中与编辑目标不变（二期 Q2 拍板） */
     onCanvasPick(p) {
+      if (state.regionPickMode) {
+        const id = pickRegion(p.clientX, p.clientY);
+        selectRegion(id, p.shiftKey);
+        const rg = activePattern() && activePattern().regionGraph;
+        NS.ui.toast(id ? ('已选中区域 ' + (rg && rg.regions[id - 1] && (rg.regions[id - 1].name || id))) : '已清空选择', 'ok');
+        return;
+      }
+      const fillTarget = editFillTarget();
+      if (fillTarget && fillTarget.fill.tool !== 'off') { handlers.onFillPick(p); return; }
+
       const hit = topPatternAt(p.clientX, p.clientY);
       if (hit) {
         state.activePatternId = hit.id;
         state.patternEditTarget = 'item';
+        /* 浮窗正打开某个图案的参数时，目标跟随画布点选（"点到谁就调谁"），否则不动 */
+        if (state.paramsLayerId && patternById(state.paramsLayerId)) {
+          state.editPatternId = hit.id;
+          state.paramsLayerId = hit.id;
+          state.patternPanel.tab = 'compose';
+          state.regionPickMode = false;
+          state.patternPanel.slot = 'drawer';
+          NS.ui.showLayerParams && NS.ui.showLayerParams('pattern:' + hit.id);
+        }
         NS.ui.updateLayerStack && NS.ui.updateLayerStack();
         NS.ui.updateTransforms && NS.ui.updateTransforms();
+        NS.ui.updateFill && NS.ui.updateFill();
       }
-      /* 空白点击：Q2 拍板「保持原选中」，此处刻意不改 activePatternId / patternEditTarget */
-      const ap = activePattern();
-      if (ap && ap.fill.tool !== 'off') { handlers.onFillPick(p); return; }
-      if (!state.regionPickMode) return;      // 区域门控：左键不选区域
-      const id = pickRegion(p.clientX, p.clientY);
-      selectRegion(id, p.shiftKey);
-      const rg = activePattern() && activePattern().regionGraph;
-      NS.ui.toast(id ? ('已选中区域 ' + (rg && rg.regions[id - 1] && (rg.regions[id - 1].name || id))) : '已清空选择', 'ok');
+      /* 空白点击：保持原选中与编辑目标 */
     },
 
     /* 悬浮高亮：只在区域拾取模式下更新「当前图案」内的区域 hover。
@@ -3351,6 +3780,7 @@
       ['exporter', () => !!(NS.exporter && typeof NS.exporter.exportPng === 'function')], 'js/exporter.js',
       ['help', () => !!NS.help], 'js/help.js',
       ['palettes', () => !!NS.palettes], 'js/palettes.js',
+      ['colorize', () => !!(NS.colorize && typeof NS.colorize.colorize === 'function')], 'js/colorize.js',
     ];
   }
 

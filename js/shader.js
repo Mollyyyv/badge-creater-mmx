@@ -93,6 +93,8 @@ void main(void) {
       /* 区域填色（uPaintTex 纹理在 renderer/exporter 构造时注入占位）：
        * 开关 + 图案层 UV → 填色贴图 UV 的仿射（区域图固定内容取景） */
       uPaintOn: 0, uPaintUvScale: [1, 1], uPaintUvOffset: [0, 0],
+      /* 自动配色跟随材质：1 = 区域 material===0 走 LUT 槽 8（COLORIZE），0 = 走槽 7（INHERIT） */
+      uColorizeOn: 0,
       /* 逐区域材质 LUT / 高度 / 选中描边（P1 区域级编辑）：
        * WebGL1 禁止动态索引 uniform 数组，材质预设与区域高度改打包进 LUT 纹理
        * uRegionLut（256×2 RGBA8，renderer/exporter 构造时注入占位白纹理，
@@ -152,7 +154,9 @@ void main(void) {
     u.uBaseHeight = L.baseHeight * s;
     u.uDepthScale = L.depthScale;
 
-    const M = st.mat;
+    /* 材质 / 纹路：opts.mat / opts.tex 覆盖（逐图案作用域），缺省回落 state 全局单例。
+     * 底板 Pass 与文本 Pass 不传这两项 → 行为与改动前完全一致。 */
+    const M = opts.mat || st.mat;
     u.uBaseColor = M.baseColor.map(v => v / 255);
     u.uAmbient = M.ambient;
     u.uDiffuse = M.diffuse;
@@ -172,7 +176,7 @@ void main(void) {
     u.uDispersion = M.dispersion || 0;
     u.uTransmission = M.transmission || 0;
 
-    const T = st.tex;
+    const T = opts.tex || st.tex;
     u.uTexType = T.type;
     u.uTexScope = T.scope;
     u.uTexDensity = T.density;
@@ -196,8 +200,9 @@ void main(void) {
     u.uDebug = st.debug ? 1 : 0;
     /* 导入图案彩色基色开关：有 albedo 时用图案原色覆盖材质基色 */
     u.uAlbedoOn = (sdf && sdf.albedo) ? 1 : 0;
-    /* 材质优先：为 1 时片元把 albedo 覆盖权重乘 0，材质基色不再被图案填充色替换 */
-    u.uMatPriority = st.matPriority ? 1 : 0;
+    /* 材质优先：为 1 时片元把 albedo 覆盖权重乘 0，材质基色不再被图案填充色替换。
+     * opts.matPriority 逐图案覆盖（matPriorityOverride），缺省回落全局开关 */
+    u.uMatPriority = opts.matPriority != null ? (opts.matPriority ? 1 : 0) : (st.matPriority ? 1 : 0);
 
     /* 底座图层：仅在真实底座输出就绪时启用（防止占位白纹理 + enabled=1 整屏填充）；
      * 边框材质与图案材质完全独立，从 PRESETS 注入 uBm* 组 */
@@ -278,6 +283,8 @@ void main(void) {
     /* 材质预设 / 区域高度已打包进 LUT 纹理 uRegionLut（见 regionize.regionLutPixels），
      * 片元用 texture2D 按动态 UV 采样；这里只需同步高度换算的分辨率缩放 */
     u.uRegionHeightScale = s;
+    /* 自动配色跟随材质：仅该图案 fill.auto.syncMat 为真时读 LUT 槽 8（COLORIZE） */
+    u.uColorizeOn = (item && item.fill && item.fill.auto && item.fill.auto.syncMat) ? 1 : 0;
     const sel = (item && item.selection) || st.selection || { ids: new Set(), hover: 0 };
     u.uSelectedId = (sel.ids && sel.ids.size === 1) ? Array.from(sel.ids)[0] : 0;
     u.uHoverId = sel.hover || 0;

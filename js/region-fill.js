@@ -18,6 +18,8 @@
   const RES = 1024;      // 区域图固定分辨率（id 稳定性依赖此常量不被运行时改动）
   const MIN_AREA = 20;   // 最小可填面积（px² @1024），过滤描边碎屑
   const PAD_RATIO = 0.03;
+  /* 外扩用的同尺寸快照缓存（rasterizePaint 私有；调用链全同步，可安全复用） */
+  const buffer = { snapshot: null };
 
   /* 解析 #rrggbb → [r,g,b]（0..255）；失败返回 null */
   function hexToRgb(hex) {
@@ -153,15 +155,21 @@
    * 平涂色：rgb 直接写颜色、a = 255；未填区域全透明。
    * 每个已填区域按 1px 外扩（覆盖墨线边缘），避免 1024 区域图与高分辨率 SDF
    * 边界产生发丝缝；颜色在片元侧按 (1−墨线alpha) 门控，不会染到墨线上。
+   *
+   * @param reuse 可选：上一次返回的 { pixels, res }。尺寸一致时**复用并清零**该缓冲，
+   *              避免批量重绘（N 个图案 / 自动配色）反复分配 4MB 临时数组造成 GC 抖动。
+   *              调用方保证同一时刻只有一个 rasterizePaint 在跑（现有调用链全同步）。
    */
-  function rasterizePaint(region, fills) {
+  function rasterizePaint(region, fills, reuse) {
     if (!region) return null;
     const total = fillCount(fills);
     if (!total) return null;
     const res = region.res;
     const n = res * res;
     const ids = region.ids;
-    const out = new Uint8Array(n * 4);
+    const need = n * 4;
+    const out = (reuse && reuse.pixels && reuse.pixels.length === need) ? reuse.pixels : new Uint8Array(need);
+    out.fill(0);   /* 复用时必须先清零：否则上一轮的填色会残留 */
     let minX = res, minY = res, maxX = -1, maxY = -1;
 
     for (let i = 0; i < n; i++) {
@@ -183,7 +191,10 @@
     /* 1px 外扩：只扫已填区域的并集包围盒，把颜色/alpha 写入紧邻的墨线像素 */
     const x0 = Math.max(0, minX - 1), y0 = Math.max(0, minY - 1);
     const x1 = Math.min(res - 1, maxX + 1), y1 = Math.min(res - 1, maxY + 1);
-    const src = out.slice(); // 快照，避免外扩级联（只扩 1px）
+    /* 快照，避免外扩级联（只扩 1px）；同尺寸复用一份私有快照 */
+    const src = (buffer.snapshot && buffer.snapshot.length === need) ? buffer.snapshot : new Uint8Array(need);
+    buffer.snapshot = src;
+    src.set(out);
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
         const i = y * res + x;

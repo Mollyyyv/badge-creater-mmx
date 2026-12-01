@@ -354,14 +354,23 @@
       exportBaseFilter.uniforms.uBaseSdfTex = baseTex;
 
       alignExportPatterns(items.length);
+      /* 作用域解析：opts.resolveItem(item) 由 main 注入（返回 {mat, tex, matPriority}）。
+       * 缺省时回落 state 全局，兼容旧调用与未被预览覆盖的路径。 */
+      const resolve = (it) => (opts && typeof opts.resolveItem === 'function')
+        ? (opts.resolveItem(it) || {})
+        : { mat: state.mat, tex: state.tex, matPriority: state.matPriority };
+      const colorizeOf = (it) => (opts && typeof opts.colorizeMatOf === 'function')
+        ? opts.colorizeMatOf(it) : null;
       for (let i = 0; i < items.length; i++) {
         const it = items[i];
+        const rr = resolve(it);
         setExportPatternItem(i, {
           sdf: sdfs[i],
           paint: (it.fill && it.fill.on) ? NS.regionFill.rasterizePaint(it.region, it.fill.fills) : null,
           idOut: it.regionGraph ? NS.regionize.idPixels(it.regionGraph) : null,
           colorOut: it.regionGraph ? NS.regionize.colorOverridePixels(it.regionGraph) : null,
-          lutOut: NS.regionize.regionLutPixels(it.regionGraph, state.mat),
+          /* 槽 7 = 该图案 effective 材质；槽 8 = 自动配色跟随材质 */
+          lutOut: NS.regionize.regionLutPixels(it.regionGraph, rr.mat || state.mat, colorizeOf(it)),
         });
         exportPatternSlots[i].filter.uniforms.uBaseSdfTex = baseTex;
       }
@@ -441,7 +450,12 @@
           ? opts.worldTransform(items[i])
           : items[i].transform;
         const world = Object.assign({}, items[i], { transform: wt || items[i].transform });
-        NS.shader.syncUniforms(exportPatternSlots[i].filter.uniforms, state, sdfs[i], { aaPx: 1.3, time: 1.0, base: baseOut, item: world });
+        /* 材质 / 纹路 / 材质优先：与预览 syncPatterns 传完全相同的三元组 */
+        const rr = resolve(items[i]);
+        NS.shader.syncUniforms(exportPatternSlots[i].filter.uniforms, state, sdfs[i], {
+          aaPx: 1.3, time: 1.0, base: baseOut, item: world,
+          mat: rr.mat || state.mat, tex: rr.tex || state.tex, matPriority: rr.matPriority,
+        });
         /* 导出一致性（Task 9）：强制清除选中/悬浮描边 */
         exportPatternSlots[i].filter.uniforms.uSelectedId = 0;
         exportPatternSlots[i].filter.uniforms.uHoverId = 0;

@@ -247,15 +247,19 @@
 
   /* ---------- 材质 / 纹路 ---------- */
 
-  function refreshMatSliders() {
+  function refreshMatSliders(m) {
     if (!matSliderEls.specular) return;
+    const mat = m || (state && state.mat) || {};
     for (const k of Object.keys(SLIDERS.mat)) {
-      matSliderEls[k].set(state.mat[k]);
+      if (mat[k] != null) matSliderEls[k].set(mat[k]);
     }
   }
 
+  /* 材质面板回填：读「编辑目标」（整体 = state.mat，图案态 = 该图案 effective 材质） */
   function updateMat() {
-    const m = state.mat;
+    const info = editTargetMaterialInfo();
+    const m = info.material || (state && state.mat);
+    if (!m || !$('mat-dot')) return;
     const dot = $('mat-dot');
     dot.style.background = m.hologram
       ? 'conic-gradient(#f55, #fa5, #ff5, #5f5, #5ff, #55f, #f5f, #f55)'
@@ -264,14 +268,28 @@
     $('mat-desc').textContent = m.hologram
       ? `全息 · 色散 ${m.hologramStrength} · 滚动 ${m.hueShiftSpeed}`
       : `高光 ${m.specular} · 金属 ${m.metallic} · 粗糙 ${m.roughness} · 光泽 ${m.shininess}`;
-    refreshMatSliders();
+    /* 下拉：图案独立时显示该图案的 key；跟随整体时显示整体 key */
+    const selMat = $('sel-mat');
+    if (selMat && state) {
+      const key = m.key || (state.mat && state.mat.key) || 'gold';
+      if (selMat.value !== key) selMat.value = key;
+    }
+    refreshMatSliders(m);
+    updatePatternScopeBadges();
   }
 
   function updateTexVisibility() {
-    const t = state.tex.type;
+    const info = editTargetTexInfo();
+    const t = (info.tex || (state && state.tex) || { type: 1 });
     for (const k of Object.keys(texSliderEls)) {
-      texSliderEls[k].row.style.display = SLIDERS.tex[k].show.includes(t) ? '' : 'none';
+      texSliderEls[k].row.style.display = SLIDERS.tex[k].show.includes(t.type) ? '' : 'none';
+      if (t[k] != null) texSliderEls[k].set(t[k]);
     }
+    const selTex = $('sel-tex');
+    if (selTex && t.type != null && String(selTex.value) !== String(t.type)) selTex.value = String(t.type);
+    const selScope = $('sel-tex-scope');
+    if (selScope && t.scope != null && String(selScope.value) !== String(t.scope)) selScope.value = String(t.scope);
+    updatePatternScopeBadges();
   }
 
   /* ---------- 线稿材质增强 ---------- */
@@ -359,12 +377,59 @@
         ? '作用于：图案 · ' + ((st.patternItems || []).indexOf(ap) + 1)
         : '作用于：图案层整体';
     }
+    updatePatternScopeBadges();
     if (baseSliderEls.scale) {
       setSlider(baseSliderEls.scale, state.baseTransform.scale);
       setSlider(baseSliderEls.rotation, state.baseTransform.rotation);
       setSlider(baseSliderEls.offsetX, state.baseTransform.x);
       setSlider(baseSliderEls.offsetY, state.baseTransform.y);
     }
+  }
+
+  /* ---------- 材质 / 纹路 作用域徽标（跟随整体 ↔ 独立） ---------- */
+
+  function editTargetMaterialInfo() {
+    const fn = handlers && handlers.getEditTargetMaterialInfo;
+    if (typeof fn === 'function') { try { return fn(); } catch (e) { /* 回落 */ } }
+    return { scope: 'group', item: null, material: state ? state.mat : null, isFollowing: true, isIndependent: false, label: '图案层整体' };
+  }
+
+  function editTargetTexInfo() {
+    const fn = handlers && handlers.getEditTargetTexInfo;
+    if (typeof fn === 'function') { try { return fn(); } catch (e) { /* 回落 */ } }
+    return { scope: 'group', item: null, tex: state ? state.tex : null, isFollowing: true, isIndependent: false, label: '图案层整体' };
+  }
+
+  const TEX_TYPE_LABELS = { 0: '无', 1: '同心圆', 2: '竖向拉丝', 3: '斜向拉丝' };
+
+  function updatePatternScopeBadges() {
+    const m = editTargetMaterialInfo();
+    const t = editTargetTexInfo();
+    const matBadge = $('mat-scope-badge');
+    const texBadge = $('tex-scope-badge');
+    const matReset = $('btn-mat-scope-reset');
+    const texReset = $('btn-tex-scope-reset');
+    const isItem = m.scope === 'item';
+    if (matBadge) {
+      const name = (m.material && m.material.name) || '—';
+      matBadge.textContent = !isItem
+        ? '材质：对全部图案生效'
+        : (m.isIndependent ? '材质：独立（' + name + '）' : '材质：跟随整体（' + name + '）');
+      matBadge.classList.toggle('independent', isItem && !!m.isIndependent);
+      matBadge.title = isItem
+        ? (m.isIndependent ? '该图案使用独立材质，其他图案不受影响' : '该图案使用图案层整体的材质')
+        : '整体材质：所有「跟随整体」的图案一起变化';
+    }
+    if (texBadge) {
+      const tv = t.tex || {};
+      const typeLabel = TEX_TYPE_LABELS[tv.type] || '—';
+      texBadge.textContent = !isItem
+        ? '纹路：对全部图案生效'
+        : (t.isIndependent ? '纹路：独立（' + typeLabel + '）' : '纹路：跟随整体（' + typeLabel + '）');
+      texBadge.classList.toggle('independent', isItem && !!t.isIndependent);
+    }
+    if (matReset) matReset.disabled = !(isItem && m.isIndependent);
+    if (texReset) texReset.disabled = !(isItem && t.isIndependent);
   }
 
   /* ---------- 文本图层面板 ---------- */
@@ -1064,49 +1129,166 @@
     sl.set(v);
   }
 
-  /* 区域填色面板：工具激活态 / 颜色 / 可填区域统计 */
+  /* 填色面板：目标 = 图案项（整体态没有填色，面板不可达）
+   * 回填：工具激活态 / 当前颜色 / 可填区域统计 + 自动配色状态 */
   function updateFill() {
     if (!fillColorInput || !state) return;
-    const ap = activePattern();
-    const region = ap ? ap.region : null;
-    const fill = ap ? ap.fill : { tool: 'off', color: '#C0392B', fills: {} };
+    const t = editFillTargetInfo();
+    const item = t.item;
+    const region = item ? item.region : null;
+    const fill = (item && item.fill) || { tool: 'off', color: '#C0392B', fills: {}, auto: null };
     const total = region ? region.count : 0;
     const noRegion = total <= 0;
-    const patternMode = state.layerMode === 'pattern';
-    const disabled = noRegion || !patternMode;
+    /* 目标无效（整体态 / 无图案 / 图案被删）→ 填色不可用 */
+    const disabled = !item || noRegion;
     if (disabled && fill.tool !== 'off') {
       fill.tool = 'off';
       if (NS.renderer && NS.renderer.setFillMode) NS.renderer.setFillMode(false);
     }
-    $('btn-fill-tool').classList.toggle('primary', fill.tool === 'fill');
+    const btnTool = $('btn-fill-tool');
+    if (btnTool) btnTool.classList.toggle('primary', fill.tool === 'fill');
     ['btn-fill-tool', 'btn-fill-undo', 'btn-fill-clear'].forEach(id => {
-      $(id).disabled = disabled;
+      const n = $(id); if (n) n.disabled = disabled;
     });
 
     /* 「无颜色」= 面域填充透明（替代原「清除颜色」工具） */
-    const noColor = fill.color === 'none';
-    $('btn-fill-none').classList.toggle('primary', noColor);
-    fillColorInput.disabled = noColor;
-    fillColorHexInput.disabled = noColor;
-    if (!noColor) {
-      const hex = fill.color;
+    const noColor = (state.patternPanel && item && state.patternPanel.itemColor[item.id] === 'none') || fill.color === 'none';
+    const btnNone = $('btn-fill-none');
+    if (btnNone) {
+      btnNone.classList.toggle('primary', noColor);
+      btnNone.setAttribute('aria-checked', noColor ? 'true' : 'false');
+      btnNone.disabled = disabled;
+    }
+    fillColorInput.disabled = noColor || disabled;
+    fillColorHexInput.disabled = noColor || disabled;
+    if (!noColor && item) {
+      const hex = (state.patternPanel && state.patternPanel.itemColor[item.id]) || fill.color || '#C0392B';
       if (fillColorInput.value.toLowerCase() !== hex.toLowerCase()) fillColorInput.value = hex;
       if (document.activeElement !== fillColorHexInput) fillColorHexInput.value = hex.toUpperCase();
     }
 
     const used = NS.regionFill.fillCount(fill.fills);
-    $('fill-status').textContent = noRegion
-      ? '当前图案没有可填的封闭区域'
-      : `可填区域 ${total} 个 · 已填 ${used} 个${noColor ? ' · 当前：无颜色' : ''}`;
-    $('fill-hint').textContent = !patternMode
-      ? '填色仅在「图案层」模式下可用（顶部工具栏或快捷键 1 切换）。'
-      : noRegion
-        ? '图案中没有被线条完全围合的空白区域（或区域过小被忽略）。'
-        : fill.tool === 'fill'
-          ? (noColor
-            ? '无颜色模式：点击已填面域可清除填充（透出底层），线条材质不受影响。'
-            : '填色模式：点击封闭区域填入当前颜色；拖拽可移动图案层。')
-          : '点击「填色」进入取色模式；选中「无颜色」后点击面域可清除填充。';
+    const st = $('fill-status');
+    if (st) {
+      let autoText = '';
+      if (fill.auto) {
+        const sch = NS.palettes && NS.palettes.byId(fill.auto.schemeId);
+        const vLabel = fill.auto.variant === 1 ? '更浅' : fill.auto.variant === 2 ? '更深' : '均衡';
+        autoText = ' · 自动配色：' + ((sch && sch.name) || fill.auto.schemeId) + '（' + vLabel + '）';
+        if (!sigMatches(item)) autoText = ' · 自动配色需重新套用';
+      }
+      st.textContent = !item
+        ? '整体层没有填色：请点「图案 · N」卡的「参数」'
+        : noRegion
+          ? '当前图案没有可填的封闭区域'
+          : `可填区域 ${total} 个 · 已填 ${used} 个${noColor ? ' · 当前：无颜色' : ''}${autoText}`;
+    }
+    const hint = $('fill-hint');
+    if (hint) {
+      hint.textContent = !item
+        ? '填色只对单个图案生效。'
+        : noRegion
+          ? '图案中没有被线条完全围合的空白区域（或区域过小被忽略）。'
+          : fill.tool === 'fill'
+            ? (noColor
+              ? '无颜色模式：点击已填面域可清除填充（透出底层），线条材质不受影响。'
+              : '填色模式：点击封闭区域填入当前颜色；拖拽可移动图案层。')
+            : '点击「填色」进入取色模式；选中「无颜色」后点击面域可清除填充。';
+    }
+    updateAutoColor();
+  }
+
+  /* ---------- 自动配色面板（方案 03 册） ---------- */
+
+  function editFillTargetInfo() {
+    const fn = handlers && handlers.getEditFillTarget;
+    if (typeof fn === 'function') { try { return { item: fn() }; } catch (e) { /* 回落 */ } }
+    return { item: null };
+  }
+
+  /* 自动配色签名是否仍对应当前派生参数（svgSig + count + schemeId + seed） */
+  function sigMatches(item) {
+    if (!item || !item.fill || !item.fill.auto || !NS.colorize) return false;
+    try {
+      const expect = NS.colorize.colorizeSignature({
+        svgSig: item.svgSig || '',
+        count: (item.region && item.region.count) || 0,
+        schemeId: item.fill.auto.schemeId,
+        seed: item.fill.auto.seed,
+      });
+      return expect === item.fill.auto.sig;
+    } catch (e) { return false; }
+  }
+
+  function updateAutoColor() {
+    const wrap = $('auto-color-schemes');
+    if (!wrap) return;
+    const t = editFillTargetInfo();
+    const item = t.item;
+    const auto = (item && item.fill && item.fill.auto) || null;
+    const ok = sigMatches(item);
+    const noRegion = !item || !item.region || !(item.region.count > 0);
+    for (const card of wrap.querySelectorAll('.auto-color-card')) {
+      const id = card.dataset.scheme;
+      card.classList.toggle('active', !!(auto && ok && auto.schemeId === id));
+      card.disabled = noRegion || !NS.colorize;
+      card.setAttribute('aria-pressed', (auto && ok && auto.schemeId === id) ? 'true' : 'false');
+    }
+    const vWrap = $('auto-color-variants');
+    const variant = auto ? auto.variant : 0;
+    if (vWrap) {
+      for (const b of vWrap.querySelectorAll('button')) {
+        b.classList.toggle('active', !!auto && Number(b.dataset.variant) === variant);
+        b.disabled = !auto || !ok;
+      }
+    }
+    const chk = $('chk-auto-color-sync-mat');
+    if (chk) {
+      chk.checked = !auto || auto.syncMat !== false;
+      chk.disabled = !auto;
+    }
+    const cancel = $('btn-auto-color-cancel');
+    if (cancel) cancel.disabled = !auto;
+    const status = $('auto-color-status');
+    if (status) {
+      if (!NS.colorize) status.textContent = '自动配色模块未加载（其余填色功能可用）。';
+      else if (!item) status.textContent = '自动配色只对单个图案生效。';
+      else if (noRegion) status.textContent = '该图案没有可填的封闭区域，无法自动配色。';
+      else if (auto && ok) {
+        const sch = NS.palettes && NS.palettes.byId(auto.schemeId);
+        const vLabel = auto.variant === 1 ? '更浅' : auto.variant === 2 ? '更深' : '均衡';
+        status.textContent = '已应用：' + ((sch && sch.name) || auto.schemeId) + '（' + vLabel + '）；点其他方案可换色。';
+      } else if (auto && !ok) {
+        status.textContent = '自动配色需重新套用：图案区域或方案已变化，点任一方案重算。';
+      } else {
+        status.textContent = '选择方案即一键填满该图案的全部可填区域（可撤销）。';
+      }
+    }
+  }
+
+  /* 手工取色的方案页签（真源 = state.patternPanel.schemeId，UI 不自持状态） */
+  function currentSchemeId() {
+    return (state && state.patternPanel && state.patternPanel.schemeId) || 'china';
+  }
+
+  /* 7 色色块：普通点击 = 换当前填色；Shift+点击 = 用该色铺满全部可填区域 */
+  function renderSchemeSwatches(schemeId) {
+    const wrap = $('fill-swatches');
+    const s = NS.palettes && NS.palettes.byId(schemeId);
+    if (!s || !wrap) return;
+    wrap.innerHTML = '';
+    for (const c of s.colors) {
+      const b = el('button', 'swatch');
+      b.style.background = c;
+      b.title = c.toUpperCase() + '（Shift+点击 = 用该色铺满全部可填区域）';
+      b.addEventListener('click', e => {
+        if (e.shiftKey) { handlers.onFillAllWithColor(c); return; }
+        if (fillColorInput) fillColorInput.value = c;
+        if (fillColorHexInput) fillColorHexInput.value = c.toUpperCase();
+        handlers.onFillColor(c);
+      });
+      wrap.appendChild(b);
+    }
   }
 
   /* ---------- 区域检查器面板 ---------- */
@@ -1856,12 +2038,23 @@
 
   /* ---------- 图层参数调试抽屉 ----------
    * 把「素材与参数」里的图层卡迁到图层页抽屉：只移动 DOM 节点，不改控件 id，
-   * 因此 js/ui.js 里既有的初始化与事件绑定全部继续有效。 */
+   * 因此 js/ui.js 里既有的初始化与事件绑定全部继续有效。
+   *
+   * 四张图案卡的归属（方案 02 册 §3.3）：
+   *   图案层整体浮窗  → shape（构图）+ mat（材质预设）+ tex（程序化纹路）—— 对全部图案生效
+   *   图案 · N 浮窗   → shape（构图）+ fill（填色）—— 只对该图案生效
+   * 每张卡全页只有一份实例，靠 moveParamsToSlot 搬动（不 clone、不 innerHTML）。 */
 
-  const LAYER_PARAM_PANELS = { base: ['base'], pattern: ['shape', 'region', 'mat', 'tex'] };
+  const LAYER_PARAM_PANELS = { base: ['base'], pattern: ['shape', 'mat', 'tex'] };
+  const PATTERN_ITEM_PANELS = ['shape', 'fill'];
 
   function paramPanelNode(kind) {
     return document.querySelector('details[data-panel="' + kind + '"]');
+  }
+
+  /* 图案项浮窗的 layerId 形如 'pattern:<itemId>' */
+  function isPatternItemLayer(layerId) {
+    return typeof layerId === 'string' && layerId.indexOf('pattern:') === 0;
   }
 
   function ensurePatternGroup() {
@@ -1874,17 +2067,28 @@
     return g;
   }
 
+  function ensurePatternItemGroup() {
+    let g = $('pattern-item-param-group');
+    if (!g) { g = el('div', 'param-group'); g.id = 'pattern-item-param-group'; }
+    for (const key of PATTERN_ITEM_PANELS) {
+      const node = paramPanelNode(key);
+      if (node && node.parentNode !== g) g.appendChild(node);
+    }
+    return g;
+  }
+
   function stashNode(node) {
     const stash = $('param-stash');
     if (stash && node && node.parentNode !== stash) stash.appendChild(node);
   }
 
-  /* 初始迁移：页面加载即把 6 张图层卡搬离「素材与参数」 */
+  /* 初始迁移：页面加载即把图层卡搬离「素材与参数」 */
   function initLayerParams() {
     const stash = $('param-stash');
     if (!stash) return;
-    for (const key of ['base', 'shape', 'region', 'mat', 'tex', 'text']) stashNode(paramPanelNode(key));
+    for (const key of ['base', 'shape', 'fill', 'region', 'mat', 'tex', 'text']) stashNode(paramPanelNode(key));
     stashNode(ensurePatternGroup());
+    stashNode(ensurePatternItemGroup());
     initParamFloat();
     window.addEventListener('keydown', e => {
       if (!state || !state.paramsLayerId) return;
@@ -1899,12 +2103,15 @@
   function moveParamsToSlot(layerId) {
     const slot = $('layer-param-slot');
     if (!slot) return null;
+    /* 先把 slot 内节点全部退回 stash，保证任一时刻每张卡只出现在一处 */
     while (slot.firstChild) stashNode(slot.firstChild);
     let node = null;
     if (layerId === 'base') node = paramPanelNode('base');
+    else if (isPatternItemLayer(layerId)) node = ensurePatternItemGroup();
     else if (layerId === 'pattern') node = ensurePatternGroup();
     else node = paramPanelNode('text');
     if (node) slot.appendChild(node);
+    if (state) state.patternPanel.slot = node && layerId !== 'base' && !layerId ? 'stash' : (node ? 'drawer' : 'stash');
     return node;
   }
 
@@ -1917,16 +2124,85 @@
     placeFloat(false);
     /* 值回填：沿用各面板现有的刷新入口 */
     if (layerId === 'base') updateBase();
-    else if (layerId === 'pattern') {
-      updateTransforms(); updateMat(); updateTexVisibility(); updateFill();
+    else if (isPatternItemLayer(layerId)) {
+      applyPatternPanelTab((state && state.patternPanel && state.patternPanel.tab) || 'compose');
+      updateTransforms(); updateFill(); updatePatternScopeBadges(); updateAutoColor();
+    } else if (layerId === 'pattern') {
+      applyPatternPanelTab('compose');
+      updateTransforms(); updateMat(); updateTexVisibility(); updatePatternScopeBadges();
     } else updateTextPanel();
     updateLayerStack();
+    setDrawerTitle(layerId);
+  }
+
+  /* 浮窗标题：图案项时写明「图案 · N · 名称」 */
+  function setDrawerTitle(layerId) {
+    const draw = $('layer-params-drawer');
+    if (!draw) return;
+    let text = '图层参数';
+    if (isPatternItemLayer(layerId) && state) {
+      const id = layerId.slice('pattern:'.length);
+      const idx = (state.patternItems || []).findIndex(p => p.id === id);
+      const p = idx >= 0 ? state.patternItems[idx] : null;
+      text = p ? ('图案 · ' + (idx + 1) + ' · ' + (p.name || p.id)) : '图案';
+    } else if (layerId === 'pattern') text = '图案层（整体）';
+    else if (layerId === 'base') text = '底板层';
+    let titleEl = draw.querySelector('.lpd-title');
+    if (!titleEl) {
+      titleEl = el('div', 'lpd-title');
+      draw.insertBefore(titleEl, draw.firstChild);
+    }
+    titleEl.textContent = text;
   }
 
   function closeLayerParams() {
     const drawer = $('layer-params-drawer');
     if (drawer) drawer.hidden = true;
+    resetPatternPanelDom();
     updateLayerStack();
+  }
+
+  /* ---------- 填色 / 构图 子页签（唯一 DOM 显隐写入口） ---------- */
+  function applyPatternPanelTab(tab) {
+    const which = tab === 'fill' ? 'fill' : 'compose';
+    const tabs = $('shape-tabs');
+    const composeBody = $('shape-compose-body');
+    const fillBody = $('fill');
+    const fillPanel = $('fill-panel');
+    const fillBtn = $('shape-tab-fill');
+    const composeBtn = $('shape-tab-compose');
+    const itemTarget = !!(state && state.patternEditTarget === 'item' && state.editPatternId);
+    /* 整体态没有填色：页签禁用 + 隐藏，构图强制显示 */
+    const allowed = itemTarget;
+    if (fillBtn) {
+      fillBtn.disabled = !allowed;
+      fillBtn.hidden = !allowed;
+      fillBtn.title = allowed ? '给当前图案填色' : '填色只对单个图案生效（点「图案 · N」卡的「参数」）';
+    }
+    if (tabs) tabs.hidden = !allowed;
+    if (composeBtn) composeBtn.classList.toggle('active', !allowed || which === 'compose');
+    if (fillBtn) fillBtn.classList.toggle('active', allowed && which === 'fill');
+    const showFill = allowed && which === 'fill';
+    if (composeBody) composeBody.hidden = showFill;
+    if (fillBody) fillBody.hidden = !showFill;
+    if (fillPanel) fillPanel.hidden = !showFill;
+    return which;
+  }
+
+  /* 关闭浮窗时把四张卡退回「整体组」形态，避免下次打开残留填色页 */
+  function resetPatternPanelDom() {
+    const fillPanel = $('fill-panel');
+    const fillBody = $('fill');
+    const composeBody = $('shape-compose-body');
+    if (fillBody) fillBody.hidden = true;
+    if (fillPanel) fillPanel.hidden = true;
+    if (composeBody) composeBody.hidden = false;
+    const fillBtn = $('shape-tab-fill');
+    const composeBtn = $('shape-tab-compose');
+    if (fillBtn) { fillBtn.classList.remove('active'); fillBtn.disabled = true; fillBtn.hidden = true; }
+    if (composeBtn) composeBtn.classList.add('active');
+    const tabs = $('shape-tabs');
+    if (tabs) tabs.hidden = true;
   }
 
   /* ---------- 参数浮窗：portal 到 body + 拖拽 + 位置记忆 ---------- */
@@ -2256,33 +2532,21 @@
     $('btn-clear-svg').addEventListener('click', () => handlers.onClearSvg());
     $('btn-load-sample').addEventListener('click', () => handlers.onLoadSample());
 
-    // 图案层子页签：构图 / 区域填色 切换
+    // 构图 / 填色 子页签（页签状态唯一真源 = state.patternPanel.tab；DOM 显隐走 applyPatternPanelTab）
     const shapeTabs = $('shape-tabs');
     if (shapeTabs) {
-      const composeBody = $('shape-compose-body');
-      const fillBody = $('fill');
       shapeTabs.addEventListener('click', e => {
         const b = e.target.closest('button[data-shape-tab]');
-        if (!b) return;
-        const which = b.dataset.shapeTab;
-        for (const tb of shapeTabs.querySelectorAll('button')) {
-          tb.classList.toggle('active', tb.dataset.shapeTab === which);
-        }
-        if (composeBody) composeBody.style.display = which === 'compose' ? '' : 'none';
-        if (fillBody) fillBody.style.display = which === 'fill' ? '' : 'none';
-        /* 区域拾取模式：仅『区域填色』页签下左键才选区域（左键默认只选图案）。
-         * 切回「构图」时顺带清掉区域 hover，避免残留高亮。 */
-        handlers.onParam('regionPickMode', which === 'fill');
+        if (!b || b.disabled) return;
+        handlers.onPatternPanelTab(b.dataset.shapeTab);
       });
     }
 
-    // 区域填色
+    // 填色（目标恒为「图案 · N」浮窗里的那个图案）
     fillColorInput = $('fill-color');
     fillColorHexInput = $('fill-color-val');
-    const apInit = activePattern();
-    const initHex = (apInit && apInit.fill && apInit.fill.color === 'none') ? '#c0392b' : ((apInit && apInit.fill) ? apInit.fill.color : '#C0392B');
-    fillColorInput.value = initHex.toLowerCase();
-    fillColorHexInput.value = initHex.toUpperCase();
+    fillColorInput.value = '#c0392b';
+    fillColorHexInput.value = '#C0392B';
     fillColorInput.addEventListener('input', () => {
       fillColorHexInput.value = fillColorInput.value.toUpperCase();
       handlers.onFillColor(fillColorInput.value);
@@ -2300,50 +2564,73 @@
       fillColorHexInput.value = v.toUpperCase();
       handlers.onFillColor(v);
     });
-    // —— 区域填色配色方案：5 套方案 × 7 色 ——
+
+    // —— 手工取色：5 套方案 × 7 色（方案页签真源 = state.patternPanel.schemeId）——
     const schemeTabs = $('fill-schemes');
-    const fillSwatchWrap = $('fill-swatches');
-    let currentSchemeId = 'china'; // 默认「中国风」
-
-    function renderSchemeSwatches(schemeId) {
-      const s = NS.palettes.byId(schemeId);
-      if (!s || !fillSwatchWrap) return;
-      fillSwatchWrap.innerHTML = '';
-      for (const c of s.colors) {
-        const b = el('button', 'swatch');
-        b.style.background = c;
-        b.title = c.toUpperCase();
-        b.addEventListener('click', () => {
-          fillColorInput.value = c;
-          fillColorHexInput.value = c.toUpperCase();
-          handlers.onFillColor(c);
-        });
-        fillSwatchWrap.appendChild(b);
-      }
-    }
-
     if (schemeTabs) {
       schemeTabs.innerHTML = '';
       for (const s of NS.palettes.SCHEMES) {
         const b = el('button', 'scheme-tab');
         b.textContent = s.name;
         b.dataset.scheme = s.id;
-        b.classList.toggle('active', s.id === currentSchemeId);
-        b.addEventListener('click', () => {
-          currentSchemeId = s.id;
-          for (const tb of schemeTabs.querySelectorAll('button')) {
-            tb.classList.toggle('active', tb.dataset.scheme === s.id);
-          }
-          renderSchemeSwatches(s.id);
-        });
+        b.classList.toggle('active', s.id === currentSchemeId());
+        b.addEventListener('click', () => handlers.onPatternSchemeTab(s.id));
         schemeTabs.appendChild(b);
       }
-      renderSchemeSwatches(currentSchemeId);
+      renderSchemeSwatches(currentSchemeId());
     }
+
+    // —— 一键自动配色：5 个方案卡 + 3 档亮度 + 同步材质开关 ——
+    const autoWrap = $('auto-color-schemes');
+    if (autoWrap && NS.palettes) {
+      autoWrap.innerHTML = '';
+      for (const s of NS.palettes.SCHEMES) {
+        const card = el('button', 'auto-color-card');
+        card.type = 'button';
+        card.dataset.scheme = s.id;
+        card.title = '一键把该图案所有可填区域按「' + s.name + '」上色';
+        const dots = el('span', 'auto-color-dots');
+        for (const c of s.colors) {
+          const i = el('i');
+          i.style.background = c;
+          dots.appendChild(i);
+        }
+        const label = el('span');
+        label.textContent = s.name;
+        card.append(dots, label);
+        card.addEventListener('click', () => handlers.onAutoColor(null, s.id));
+        autoWrap.appendChild(card);
+      }
+    }
+    const variantWrap = $('auto-color-variants');
+    if (variantWrap) {
+      variantWrap.addEventListener('click', e => {
+        const b = e.target.closest('button[data-variant]');
+        if (!b || b.disabled) return;
+        handlers.onAutoColorVariant(null, Number(b.dataset.variant));
+      });
+    }
+    const chkAutoMat = $('chk-auto-color-sync-mat');
+    if (chkAutoMat) chkAutoMat.addEventListener('change', e => handlers.onAutoColorMat(null, e.target.checked));
+    const btnAutoCancel = $('btn-auto-color-cancel');
+    if (btnAutoCancel) btnAutoCancel.addEventListener('click', () => handlers.onCancelAutoColor(null));
+
     $('btn-fill-tool').addEventListener('click', () => handlers.onFillTool('fill'));
     $('btn-fill-none').addEventListener('click', () => handlers.onFillColor('none'));
     $('btn-fill-undo').addEventListener('click', () => handlers.onFillUndo());
     $('btn-fill-clear').addEventListener('click', () => handlers.onFillClear());
+
+    // 作用域复位（材质 / 纹路 → 跟随整体）
+    const matReset = $('btn-mat-scope-reset');
+    if (matReset) matReset.addEventListener('click', () => {
+      handlers.onResetPatternMaterialScope(state && state.editPatternId);
+    });
+    const texReset = $('btn-tex-scope-reset');
+    if (texReset) texReset.addEventListener('click', () => {
+      handlers.onResetPatternTexScope(state && state.editPatternId);
+    });
+
+    resetPatternPanelDom();
     updateFill();
 
     // 图层工具栏已收进侧栏：线稿预览在图层页底部
@@ -2622,12 +2909,8 @@
 
   /* 从 state 全量刷新所有控件（快照应用 / 重置后调用） */
   function resetAll() {
-    $('sel-mat').value = state.mat.key;
     updateMat();
     $('chk-mat-priority').checked = !!state.matPriority;
-    $('sel-tex').value = state.tex.type;
-    $('sel-tex-scope').value = state.tex.scope;
-    for (const k of Object.keys(texSliderEls)) setSlider(texSliderEls[k], state.tex[k]);
     for (const k of Object.keys(layerSliderEls)) setSlider(layerSliderEls[k], state.layers[k]);
     for (const k of Object.keys(lightSliderEls)) setSlider(lightSliderEls[k], state.light[k]);
     lightColorInput.value = rgbToHex(state.light.color);
@@ -2653,6 +2936,7 @@
     updateBase, updateBaseMat, updateBaseFill, updateFill, updateRegionInspector, updateLineArt,
     updateTransforms, updateLayerBar, updateLayerStack, updateTextPanel, setTextStatus, setSideTab,
     setTextLocateHint,
+    updatePatternScopeBadges, updateAutoColor, applyPatternPanelTab, renderSchemeSwatches,
     showLayerParams, closeLayerParams, focusTextEditor,
     renderSnapshots, renderSnapshotDetail, openSnapshotNameModal, appendLog,
   };

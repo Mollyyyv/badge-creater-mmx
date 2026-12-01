@@ -385,7 +385,8 @@
 
   /* 合并 LUT 纹理（WebGL1 禁止动态索引 uniform 数组，改用 texture2D 动态 UV）：
    * 256×2 RGBA8，第 0 行 = 区域 id → 高度偏移（px@2048，0..40 直接存字节）；
-   * 第 1 行 = 材质预设，槽 s=1..6 为六种预设，**s=7 为 INHERIT（跟随图案层全局材质 liveMat）**，
+   * 第 1 行 = 材质预设，槽 s=1..6 为六种预设，**s=7 为 INHERIT（该图案的 effective 材质 liveMat）**，
+   *          **s=8 为 COLORIZE（自动配色跟随材质，uColorizeOn 为 1 时使用）**，
    * 每槽占 LUT_STRIDE(5) 个 texel [s*5 .. s*5+4]：
    *   +0 = (baseR, baseG, baseB, ambient*255)
    *   +1 = (diffuse*255, specular*255, metallic*255, roughness*255)
@@ -395,6 +396,8 @@
    * 打包与片元 texelToMat 的乘数必须成对修改（test-materials.cjs / test-text-material.cjs 守护）。 */
   const LUT_STRIDE = 5;
   const LUT_INHERIT_SLOT = 7;
+  /* 槽 8 起点 texel = 40，末端 = 44 < 256（不越界）；槽 1..7 的写入值逐字节不变 */
+  const LUT_COLORIZE_SLOT = 8;
 
   /* 把一份材质写进 LUT 的某个槽（打包是唯一真源，解包在片元 texelToMat） */
   function writeLutSlot(px, s, m) {
@@ -415,7 +418,13 @@
     /* b+18 / b+19 预留：保持 0 */
   }
 
-  function regionLutPixels(rg, liveMat) {
+  /**
+   * @param rg         区域图（可 null）
+   * @param liveMat    INHERIT 槽 7 的材质：逐图案作用域后传入该图案的 effective 材质
+   *                   （文本 Pass 仍传 state.mat）
+   * @param colorizeMat 可选：COLORIZE 槽 8。自动配色且 syncMat 时为 gold 预设，
+   *                   否则与槽 7 相同。槽 8 为追加，不重排既有 1..7（test-materials 冻结）。 */
+  function regionLutPixels(rg, liveMat, colorizeMat) {
     if (!liveMat || !Array.isArray(liveMat.baseColor)) {
       throw new TypeError('regionLutPixels: liveMat 必填（文本材质槽 0 = 跟随图案层，需要实时材质）');
     }
@@ -430,14 +439,16 @@
     for (let i = 0; i < KEYS.length; i++) {
       writeLutSlot(px, i + 1, NS.materials.PRESETS[KEYS[i]]);
     }
-    /* INHERIT：跟随图案层当前材质（main/exporter 传 state.mat） */
+    /* INHERIT：该图案的 effective 材质（整体态 = state.mat，与改动前一致） */
     writeLutSlot(px, LUT_INHERIT_SLOT, liveMat);
+    /* COLORIZE（槽 8）：自动配色跟随材质时用 */
+    writeLutSlot(px, LUT_COLORIZE_SLOT, colorizeMat || liveMat);
     return { pixels: px, res: W, height: H };
   }
 
   NS.regionize = {
     build, regionAt, idPixels, colorOverridePixels, regionLutPixels,
-    RES, MIN_AREA, MAX_COLORS, LUT_STRIDE, LUT_INHERIT_SLOT,
+    RES, MIN_AREA, MAX_COLORS, LUT_STRIDE, LUT_INHERIT_SLOT, LUT_COLORIZE_SLOT,
     _test: { quantize, components, kindOf, parentOf, regionAt, idPixels, colorOverridePixels, regionLutPixels, writeLutSlot },
   };
 })();
