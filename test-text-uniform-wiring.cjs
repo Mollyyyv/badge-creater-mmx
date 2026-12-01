@@ -22,13 +22,13 @@ let pass = 0;
 const fails = [];
 function ok(cond, name) { if (cond) { pass++; return; } fails.push(name); console.error('  \u2717 ' + name); }
 
-/* ---------- 静态：setRegionTextures 必须写到文本/预览 filter ---------- */
+/* ---------- 静态：setTextRegionLut 必须写到文本/预览 filter ---------- */
 const rendSrc = fs.readFileSync(path.join(ROOT, 'js/renderer.js'), 'utf8');
-const fn = rendSrc.slice(rendSrc.indexOf('function setRegionTextures'), rendSrc.indexOf('function setRegionTextures') + 3000);
-ok(/textFilter/.test(fn), 'setRegionTextures 同时写文本层 filter（textFilter）');
-ok(/previewFilter/.test(fn) || /previewUniforms/.test(fn), 'setRegionTextures 同时写单框预览 filter');
-ok(/uRegionLut/.test(fn), 'setRegionTextures 写 uRegionLut');
-ok(/\[filter, textFilter, previewFilter\]/.test(fn), 'LUT 下发到图案/文本/预览三套 filter');
+const fn = rendSrc.slice(rendSrc.indexOf('function setTextRegionLut'), rendSrc.indexOf('function setTextRegionLut') + 1000);
+ok(/textFilter/.test(fn), 'setTextRegionLut 同时写文本层 filter（textFilter）');
+ok(/previewFilter/.test(fn), 'setTextRegionLut 同时写单框预览 filter');
+ok(/uRegionLut/.test(fn), 'setTextRegionLut 写 uRegionLut');
+ok(/\[textFilter, previewFilter\]/.test(fn), 'LUT 下发到文本/预览 filter（图案槽走 setPatternItem）');
 /* 文本 filter 的 albedo 必须跟着颜色子图走 */
 const setText = rendSrc.slice(rendSrc.indexOf('function setTextTexture'), rendSrc.indexOf('function setTextTexture') + 3000);
 ok(/textFilter\.uniforms\.uAlbedoTex/.test(setText), 'setTextTexture 把颜色子图接到 textFilter.uAlbedoTex');
@@ -130,13 +130,15 @@ ok(pu !== tu, '文本 filter 有自己的 uniforms 对象（不与图案共享�
 /* ---------- LUT 必须同时进三套 ---------- */
 const lutPixels = new Uint8Array(256 * 2 * 4);
 lutPixels[0] = 200; lutPixels[1] = 100; lutPixels[2] = 50; lutPixels[3] = 255;
-Badge.renderer.setRegionTextures(
-  { pixels: new Uint8Array(4 * 4 * 4), res: 4 },
-  { pixels: new Uint8Array(4 * 4 * 4), res: 4 },
-  { pixels: lutPixels, res: 256, height: 2 },
-);
+Badge.renderer.alignPatterns(1);
+Badge.renderer.setPatternItem(0, {
+  idOut: { pixels: new Uint8Array(4 * 4 * 4), res: 4 },
+  colorOut: { pixels: new Uint8Array(4 * 4 * 4), res: 4 },
+  lutOut: { pixels: lutPixels, res: 256, height: 2 },
+});
+Badge.renderer.setTextRegionLut({ pixels: lutPixels, res: 256, height: 2 });
 ['uRegionLut'].forEach(k => {
-  [['图案', pu], ['文本', tu], ['预览', qu]].forEach(([label, u]) => {
+  [['图案', Badge.renderer.patternSlots[0].filter.uniforms], ['文本', tu], ['预览', qu]].forEach(([label, u]) => {
     const t = u[k];
     ok(!!t && t !== PIXIWhite(u), 'setRegionTextures 后 ' + label + ' Pass 的 ' + k + ' 不再是 WHITE 占位');
     ok(!!t && t.pixels === lutPixels, label + ' Pass 的 ' + k + ' 指向刚上传的 LUT 纹理');

@@ -10,6 +10,12 @@
 
   let state = null;
   let handlers = null;
+  /* 当前选中图案项（多图案栈：ui 只读视图，写操作走 handlers） */
+  function activePattern() {
+    if (!state || !Array.isArray(state.patternItems)) return null;
+    return state.patternItems.find(p => p.id === state.activePatternId)
+      || state.patternItems[state.patternItems.length - 1] || null;
+  }
   let diskCtx = null;
   let thumbUrl = null;
   let toastTimer = null;
@@ -275,13 +281,14 @@
     $('chk-line-art').checked = state.lineArt.enabled;
     setSlider(lineSliderEls.boost, state.lineArt.boost);
     setSlider(lineSliderEls.relief, state.lineArt.relief);
-    const stats = state.sdf && state.sdf.inkStats;
+    const ap = activePattern();
+    const stats = ap && ap.sdf && ap.sdf.inkStats;
     if (!stats || !(stats.typicalHalfWidth > 0)) {
       $('line-art-status').textContent = '墨线厚度：—（等待距离场生成）';
       return;
     }
     /* 归一化到 2048 基准，与着色器判定同口径 */
-    const hw = stats.typicalHalfWidth * (2048 / state.sdf.res);
+    const hw = stats.typicalHalfWidth * (2048 / ap.sdf.res);
     const isLine = hw < 30;
     $('line-art-status').textContent =
       `墨线典型半宽 ${hw.toFixed(1)}px@2048 · ${isLine ? '已识别为线稿，自动增强' : '粗实心图案，保持原有立体参数'}`;
@@ -326,12 +333,32 @@
   }
 
   /* 图层变换滑块刷新（滚轮缩放 / 拖拽移动后同步 UI） */
+  /* 当前编辑目标的变换对象（整体 / 单项由 main 的 editTargetTransform 判定）。
+   * UI 侧一律经此读取，不再自行判断 patternEditTarget —— 否则读侧与写侧会漂移：
+   * applyParam 按 target 写、这里却永远读单项，导致「整体缩放后面板显示单项值」。 */
+  function editTargetPt() {
+    const fn = handlers && handlers.getEditTargetTransform;
+    return (typeof fn === 'function' ? fn() : null)
+      || { x: 0, y: 0, scale: 1, rotation: 0 };
+  }
+
   function updateTransforms() {
     if (!shapeSliderEls.offsetX) return;
-    setSlider(shapeSliderEls.offsetX, state.patternTransform.x);
-    setSlider(shapeSliderEls.offsetY, state.patternTransform.y);
-    setSlider(shapeSliderEls.scale, state.patternTransform.scale);
-    setSlider(shapeSliderEls.rotation, state.patternTransform.rotation);
+    const pt = editTargetPt();
+    setSlider(shapeSliderEls.offsetX, pt.x);
+    setSlider(shapeSliderEls.offsetY, pt.y);
+    setSlider(shapeSliderEls.scale, pt.scale);
+    setSlider(shapeSliderEls.rotation, pt.rotation);
+    /* 「作用于」提示：让用户随时知道当前滑块调的是整体还是某个图案 */
+    const hint = document.getElementById('edit-target-hint');
+    if (hint) {
+      const st = state || {};
+      const ap = activePattern();
+      const isItem = st.patternEditTarget === 'item' && ap;
+      hint.textContent = isItem
+        ? '作用于：图案 · ' + ((st.patternItems || []).indexOf(ap) + 1)
+        : '作用于：图案层整体';
+    }
     if (baseSliderEls.scale) {
       setSlider(baseSliderEls.scale, state.baseTransform.scale);
       setSlider(baseSliderEls.rotation, state.baseTransform.rotation);
@@ -1040,31 +1067,34 @@
   /* 区域填色面板：工具激活态 / 颜色 / 可填区域统计 */
   function updateFill() {
     if (!fillColorInput || !state) return;
-    const total = state.region ? state.region.count : 0;
+    const ap = activePattern();
+    const region = ap ? ap.region : null;
+    const fill = ap ? ap.fill : { tool: 'off', color: '#C0392B', fills: {} };
+    const total = region ? region.count : 0;
     const noRegion = total <= 0;
     const patternMode = state.layerMode === 'pattern';
     const disabled = noRegion || !patternMode;
-    if (disabled && state.fill.tool !== 'off') {
-      state.fill.tool = 'off';
+    if (disabled && fill.tool !== 'off') {
+      fill.tool = 'off';
       if (NS.renderer && NS.renderer.setFillMode) NS.renderer.setFillMode(false);
     }
-    $('btn-fill-tool').classList.toggle('primary', state.fill.tool === 'fill');
+    $('btn-fill-tool').classList.toggle('primary', fill.tool === 'fill');
     ['btn-fill-tool', 'btn-fill-undo', 'btn-fill-clear'].forEach(id => {
       $(id).disabled = disabled;
     });
 
     /* 「无颜色」= 面域填充透明（替代原「清除颜色」工具） */
-    const noColor = state.fill.color === 'none';
+    const noColor = fill.color === 'none';
     $('btn-fill-none').classList.toggle('primary', noColor);
     fillColorInput.disabled = noColor;
     fillColorHexInput.disabled = noColor;
     if (!noColor) {
-      const hex = state.fill.color;
+      const hex = fill.color;
       if (fillColorInput.value.toLowerCase() !== hex.toLowerCase()) fillColorInput.value = hex;
       if (document.activeElement !== fillColorHexInput) fillColorHexInput.value = hex.toUpperCase();
     }
 
-    const used = NS.regionFill.fillCount(state.fill.fills);
+    const used = NS.regionFill.fillCount(fill.fills);
     $('fill-status').textContent = noRegion
       ? '当前图案没有可填的封闭区域'
       : `可填区域 ${total} 个 · 已填 ${used} 个${noColor ? ' · 当前：无颜色' : ''}`;
@@ -1072,7 +1102,7 @@
       ? '填色仅在「图案层」模式下可用（顶部工具栏或快捷键 1 切换）。'
       : noRegion
         ? '图案中没有被线条完全围合的空白区域（或区域过小被忽略）。'
-        : state.fill.tool === 'fill'
+        : fill.tool === 'fill'
           ? (noColor
             ? '无颜色模式：点击已填面域可清除填充（透出底层），线条材质不受影响。'
             : '填色模式：点击封闭区域填入当前颜色；拖拽可移动图案层。')
@@ -1083,8 +1113,10 @@
 
   /* 当前单选区域 id（多选或无选中返回 0） */
   function singleRegionId() {
-    if (!state.selection || state.selection.ids.size !== 1) return 0;
-    return [...state.selection.ids][0];
+    const ap = activePattern();
+    const sel = ap ? ap.selection : { ids: new Set() };
+    if (!sel || sel.ids.size !== 1) return 0;
+    return [...sel.ids][0];
   }
 
   const REGION_KIND_LABELS = { fill: '填充', stroke: '描边', text: '文字', frame: '外框' };
@@ -1092,8 +1124,9 @@
   /* 区域检查器：切换单选/多选显隐、回填状态行与各控件（颜色回填 colorOverride 或 color） */
   function updateRegionInspector() {
     if (!regionColorInput) return; // 尚未初始化
-    const rg = state.regionGraph;
-    const ids = state.selection ? state.selection.ids : new Set();
+    const ap = activePattern();
+    const rg = ap ? ap.regionGraph : null;
+    const ids = (ap && ap.selection) ? ap.selection.ids : new Set();
     const count = ids.size;
     const single = $('region-single');
     const multi = $('region-multi');
@@ -2204,10 +2237,11 @@
     lightElevInput.addEventListener('change', applyLightAngleFromInputs);
     lightAzimInput.addEventListener('change', applyLightAngleFromInputs);
 
-    // 图案层独立变换（位置 / 缩放 / 旋转）
+    // 图案层独立变换（位置 / 缩放 / 旋转）：初值取自「当前编辑目标」
+    // （整体 = patternGroupTransform，单项 = activePattern().transform）
     const shapeWrap = $('shape-layer-sliders');
     for (const k of Object.keys(SLIDERS.shape)) {
-      const pt = state.patternTransform;
+      const pt = editTargetPt();
       const v = k === 'offsetX' ? pt.x : k === 'offsetY' ? pt.y
         : k === 'rotation' ? pt.rotation : pt.scale;
       shapeSliderEls[k] = makeSlider(shapeWrap, { ...SLIDERS.shape[k], value: v }, SHAPE_KEYMAP[k]);
@@ -2236,13 +2270,17 @@
         }
         if (composeBody) composeBody.style.display = which === 'compose' ? '' : 'none';
         if (fillBody) fillBody.style.display = which === 'fill' ? '' : 'none';
+        /* 区域拾取模式：仅『区域填色』页签下左键才选区域（左键默认只选图案）。
+         * 切回「构图」时顺带清掉区域 hover，避免残留高亮。 */
+        handlers.onParam('regionPickMode', which === 'fill');
       });
     }
 
     // 区域填色
     fillColorInput = $('fill-color');
     fillColorHexInput = $('fill-color-val');
-    const initHex = state.fill.color === 'none' ? '#c0392b' : state.fill.color;
+    const apInit = activePattern();
+    const initHex = (apInit && apInit.fill && apInit.fill.color === 'none') ? '#c0392b' : ((apInit && apInit.fill) ? apInit.fill.color : '#C0392B');
     fillColorInput.value = initHex.toLowerCase();
     fillColorHexInput.value = initHex.toUpperCase();
     fillColorInput.addEventListener('input', () => {
@@ -2476,7 +2514,7 @@
     regionBatchColorHexInput = $('region-batch-color-val');
     regionBatchColorInput.addEventListener('input', () => {
       regionBatchColorHexInput.value = regionBatchColorInput.value.toUpperCase();
-      for (const id of state.selection.ids) handlers.onRegionColor(id, regionBatchColorInput.value);
+      for (const id of (activePattern() ? activePattern().selection.ids : new Set())) handlers.onRegionColor(id, regionBatchColorInput.value);
     });
     regionBatchColorHexInput.addEventListener('change', () => {
       let v = regionBatchColorHexInput.value.trim();
@@ -2489,7 +2527,7 @@
       v = v.toLowerCase();
       regionBatchColorInput.value = v;
       regionBatchColorHexInput.value = v.toUpperCase();
-      for (const id of state.selection.ids) handlers.onRegionColor(id, v);
+      for (const id of (activePattern() ? activePattern().selection.ids : new Set())) handlers.onRegionColor(id, v);
     });
     const selRegionBatchMat = $('sel-region-batch-material');
     const batchInheritOpt = el('option');
@@ -2504,7 +2542,7 @@
     });
     selRegionBatchMat.addEventListener('change', () => {
       const slot = +selRegionBatchMat.value;
-      for (const id of state.selection.ids) handlers.onRegionMaterial(id, slot);
+      for (const id of (activePattern() ? activePattern().selection.ids : new Set())) handlers.onRegionMaterial(id, slot);
     });
     updateRegionInspector();
 

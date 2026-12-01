@@ -21,6 +21,8 @@
     categoryId: null,   // 当前筛选；null = 全部
     activeId: null,     // 当前载入的 item.id（选中态）
     loadingId: null,    // 载入中的 item.id
+    multiSelect: false, // 多选模式
+    selected: new Set(),// 多选勾选的素材 id
     handlers: null,
   };
 
@@ -78,8 +80,18 @@
       const card = el('button', 'mat-card');
       card.type = 'button';
       card.dataset.id = item.id;
-      card.title = item.name;
-      card.addEventListener('click', () => loadMaterial(item));
+      card.title = lib.multiSelect ? '点击勾选/取消' : item.name;
+      card.classList.toggle('selected', lib.selected.has(item.id));
+      card.addEventListener('click', () => {
+        if (lib.multiSelect) {
+          if (lib.selected.has(item.id)) lib.selected.delete(item.id);
+          else lib.selected.add(item.id);
+          syncCardStates();
+          updateImportBtn();
+        } else {
+          loadMaterial(item);
+        }
+      });
 
       const img = el('img', 'mat-thumb');
       img.loading = 'lazy';
@@ -103,7 +115,73 @@
       const id = card.dataset.id;
       card.classList.toggle('active', id === lib.activeId);
       card.classList.toggle('loading', id === lib.loadingId);
+      card.classList.toggle('selected', lib.selected.has(id));
     }
+  }
+
+  /* ---------- 多选工具栏 ---------- */
+  function toolbarEl() { return document.getElementById('material-toolbar'); }
+
+  function createToolbar() {
+    const wrap = toolbarEl();
+    if (!wrap) return;
+    wrap.innerHTML = '';
+    const toggle = el('button', 'btn');
+    toggle.type = 'button';
+    toggle.textContent = lib.multiSelect ? '多选：开' : '多选：关';
+    toggle.style.flex = '1';
+    toggle.addEventListener('click', () => {
+      lib.multiSelect = !lib.multiSelect;
+      if (!lib.multiSelect) lib.selected.clear();
+      toggle.textContent = lib.multiSelect ? '多选：开' : '多选：关';
+      toggle.classList.toggle('primary', lib.multiSelect);
+      importBtn.hidden = !lib.multiSelect;
+      renderGrid();
+    });
+    const importBtn = el('button', 'btn primary');
+    importBtn.type = 'button';
+    importBtn.textContent = '导入选中 (0)';
+    importBtn.hidden = true;
+    importBtn.addEventListener('click', importSelected);
+    wrap.append(toggle, importBtn);
+    window.__matImportBtn = importBtn; // 便于 updateImportBtn 引用
+    if (lib.multiSelect) toggle.classList.add('primary');
+    updateImportBtn();
+  }
+
+  function updateImportBtn() {
+    const b = window.__matImportBtn;
+    if (b) { b.textContent = '导入选中 (' + lib.selected.size + ')'; b.disabled = lib.selected.size === 0; }
+  }
+
+  async function importSelected() {
+    if (!lib.selected.size) { NS.ui.toast('请先勾选素材', 'warn'); return; }
+    const ids = [...lib.selected];
+    let ok = 0;
+    for (const id of ids) {
+      const item = (function find() {
+        for (const c of lib.manifest.categories) {
+          const m = c.materials.find(x => x.id === id);
+          if (m) return m;
+        }
+        return null;
+      })();
+      if (!item) continue;
+      try {
+        const resp = await fetch(item.svg);
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const svgText = await resp.text();
+        lib.handlers.onFile(svgText, item.name, 'builtin-material', { categoryId: item.category, materialId: item.id, name: item.name });
+        ok++;
+      } catch (e) {
+        NS.ui.toast('素材加载失败：' + item.name, 'err');
+      }
+    }
+    lib.multiSelect = false;
+    lib.selected.clear();
+    renderGrid();
+    createToolbar();
+    NS.ui.toast('已导入 ' + ok + ' 个素材', 'ok');
   }
 
   /* ---------- 载入 ---------- */
@@ -159,6 +237,7 @@
     }
 
     lib.manifest = manifest;
+    createToolbar();
     renderCats();
     renderGrid();
   }

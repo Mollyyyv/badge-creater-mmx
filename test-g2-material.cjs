@@ -34,8 +34,9 @@ const expr = (body.match(/Mat matRegion\(float slot\)\s*\{([\s\S]*?)\n\}/) || []
 ok(/LUT_INHERIT_SLOT = 7/.test(regionize), 'LUT 定义 INHERIT 槽 = 7');
 ok(/writeLutSlot\(px, LUT_INHERIT_SLOT, liveMat\)/.test(regionize), 'LUT s=7 写入 liveMat（图案层当前材质）');
 ok(/if \(!liveMat \|\| !Array\.isArray\(liveMat\.baseColor\)\)/.test(regionize), 'regionLutPixels 强制 liveMat');
-ok(/regionLutPixels\(rg, state\.mat\)/.test(main), '预览上传 LUT 时传 state.mat');
-ok(/regionLutPixels\(state\.regionGraph, state\.mat\)/.test(exporter), '导出上传 LUT 时传 state.mat');
+ok(/applyRegionTextures[\s\S]{0,400}regionLutPixels\(ap \? ap\.regionGraph : null, state\.mat\)/.test(main), '预览上传 LUT 时传 state.mat');
+ok(/regionLutPixels\(item\.regionGraph, state\.mat\)/.test(main), '图案槽按项上传 LUT 时传 state.mat');
+ok(/regionLutPixels\(items\[0\] && items\[0\]\.regionGraph, state\.mat\)/.test(exporter), '导出上传 LUT 时传 state.mat');
 ok(/if \(state\.textLayers && state\.textLayers\.length\) applyRegionTextures\(\);/.test(main), '切换全局材质后重传 LUT');
 
 /* ---------- ② 解包单点 ---------- */

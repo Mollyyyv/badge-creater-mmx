@@ -234,8 +234,10 @@ void main(void) {
       u.uBmDispersion = BM.dispersion || 0;
       u.uBmTransmission = BM.transmission || 0;
     }
-    /* 图层独立变换（位置 px@2048 → 徽章 UV；旋转以 cos/sin 传入，避免每像素三角函数） */
-    const pt = st.patternTransform || { x: 0, y: 0, scale: 1, rotation: 0 };
+    /* 图层独立变换（位置 px@2048 → 徽章 UV；旋转以 cos/sin 传入，避免每像素三角函数）。
+     * opts.item 存在时用该图案项覆盖（多图案每项独立 transform） */
+    const item = opts.item || null;
+    const pt = (item && item.transform) || st.patternTransform || { x: 0, y: 0, scale: 1, rotation: 0 };
     u.uPatternUvOff = [pt.x / 2048, pt.y / 2048];
     u.uPatternUvScale = pt.scale;
     const pr = (pt.rotation || 0) * Math.PI / 180;
@@ -251,10 +253,12 @@ void main(void) {
     u.uBaseDebug = st.baseDebug || 0;
 
     /* 区域填色：填充色贴图已上传（fill.on）才启用；仿射把当前 SDF 取景映射到
-     * 区域图固定取景（底座开关/倍率改变 SDF 取景时仍能对齐） */
-    u.uPaintOn = (st.fill && st.fill.on && st.region) ? 1 : 0;
-    if (st.region && sdf.fit && NS.regionFill) {
-      const tr = NS.regionFill.uvTransform(sdf, st.region);
+     * 区域图固定取景（底座开关/倍率改变 SDF 取景时仍能对齐）。opts.item 覆盖每图案 fill/region */
+    const fill = (item && item.fill) || st.fill;
+    const region = (item && item.region) || st.region;
+    u.uPaintOn = (fill && fill.on && region) ? 1 : 0;
+    if (region && sdf.fit && NS.regionFill) {
+      const tr = NS.regionFill.uvTransform(sdf, region);
       u.uPaintUvScale = tr.scale;
       u.uPaintUvOffset = tr.offset;
     }
@@ -264,16 +268,17 @@ void main(void) {
      * 材质 LUT 值全部来自 NS.materials.PRESETS（不硬编码新数值）；
      * 槽 0 = inherit（片元 slot<0.5 走 matShape 全局路径，不读 LUT），1..6 = 六种预设。 */
     /* R11 门控：regionGraph 为空时关闭所有区域读取，防止 WHITE 占位纹理被解出 slot=255 越界 */
-    u.uRegionOn = st.regionGraph ? 1 : 0;
-    if (st.regionGraph && sdf.fit && NS.regionFill) {
-      const tr = NS.regionFill.uvTransform(sdf, st.regionGraph);
+    const regionGraph = (item && item.regionGraph) || st.regionGraph;
+    u.uRegionOn = regionGraph ? 1 : 0;
+    if (regionGraph && sdf.fit && NS.regionFill) {
+      const tr = NS.regionFill.uvTransform(sdf, regionGraph);
       u.uRegionUvScale = tr.scale;
       u.uRegionUvOffset = tr.offset;
     }
     /* 材质预设 / 区域高度已打包进 LUT 纹理 uRegionLut（见 regionize.regionLutPixels），
      * 片元用 texture2D 按动态 UV 采样；这里只需同步高度换算的分辨率缩放 */
     u.uRegionHeightScale = s;
-    const sel = st.selection || { ids: new Set(), hover: 0 };
+    const sel = (item && item.selection) || st.selection || { ids: new Set(), hover: 0 };
     u.uSelectedId = (sel.ids && sel.ids.size === 1) ? Array.from(sel.ids)[0] : 0;
     u.uHoverId = sel.hover || 0;
 
@@ -326,17 +331,35 @@ void main(void) {
     return [x / len, y / len, z / len];
   }
 
+  /* 向量近似相等：避免每帧把「数值相同的新数组」写进 uniform 触发缓冲重建 */
+  function sameVec(a, b, n) {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    if (a.length !== n || b.length !== n) return false;
+    for (let i = 0; i < n; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+
   function frameUniforms(u, ctx) {
     if (!u) return null;
     const c = ctx || {};
     /* 光照方向必须归一化后再进片元：阴影长度公式 lenPx = L·sinT/lz 假设 |L|=1，
-     * 强度另由 uniform 表达；归一化缺位会让拖影长度随「强度」漂移。 */
-    if (Array.isArray(c.lightDir) && c.lightDir.length === 3) u.uLightDir = normalize3(c.lightDir);
-    if (Array.isArray(c.fillDir) && c.fillDir.length === 3) u.uFillDir = normalize3(c.fillDir);
-    if (typeof c.time === 'number' && isFinite(c.time)) u.uTime = c.time;
-    if (typeof c.aaPx === 'number' && isFinite(c.aaPx)) u.uAaPx = c.aaPx;
-    if (Array.isArray(c.viewScale) && c.viewScale.length === 2) u.uViewScale = c.viewScale;
-    if (Array.isArray(c.viewOffset) && c.viewOffset.length === 2) u.uViewOffset = c.viewOffset;
+     * 强度另由 uniform 表达；归一化缺位会让拖影长度随「强度」漂移。
+     *
+     * 流畅性优化：只在数值变化时写入。光照方向/相机在旋转拖拽时通常不变，
+     * 逐帧无脑覆盖会让每个图案槽（N 个）每帧重建 uniform 缓冲。 */
+    if (Array.isArray(c.lightDir) && c.lightDir.length === 3) {
+      const d = normalize3(c.lightDir);
+      if (!sameVec(u.uLightDir, d, 3)) u.uLightDir = d;
+    }
+    if (Array.isArray(c.fillDir) && c.fillDir.length === 3) {
+      const d = normalize3(c.fillDir);
+      if (!sameVec(u.uFillDir, d, 3)) u.uFillDir = d;
+    }
+    if (typeof c.time === 'number' && isFinite(c.time) && u.uTime !== c.time) u.uTime = c.time;
+    if (typeof c.aaPx === 'number' && isFinite(c.aaPx) && u.uAaPx !== c.aaPx) u.uAaPx = c.aaPx;
+    if (Array.isArray(c.viewScale) && c.viewScale.length === 2 && !sameVec(u.uViewScale, c.viewScale, 2)) u.uViewScale = c.viewScale;
+    if (Array.isArray(c.viewOffset) && c.viewOffset.length === 2 && !sameVec(u.uViewOffset, c.viewOffset, 2)) u.uViewOffset = c.viewOffset;
     return { uLightDir: u.uLightDir, uFillDir: u.uFillDir, uTime: u.uTime, uAaPx: u.uAaPx, uViewScale: u.uViewScale, uViewOffset: u.uViewOffset };
   }
 

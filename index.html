@@ -974,6 +974,7 @@ void main() {
           <details class="sec sub" id="material-library" open>
             <summary>素材<span class="unit-hint">内置图案库</span></summary>
             <div class="sec-body">
+              <div class="mat-toolbar" id="material-toolbar"></div>
               <div class="mat-cats" id="material-cats" role="tablist" aria-label="素材类别"></div>
               <div class="mat-grid" id="material-grid"></div>
               <div class="mat-empty" id="material-empty" hidden>素材库加载中…</div>
@@ -1058,6 +1059,8 @@ void main() {
 
           <!-- 构图：位置 / 缩放 / 旋转 -->
           <div id="shape-compose-body">
+            <!-- 作用于：图案层整体 / 图案 · N（点「图案层」卡=整体，点图案卡或画布上的图案=单项） -->
+            <span id="edit-target-hint" class="edit-target-hint">作用于：图案层整体</span>
             <div id="shape-layer-sliders"></div>
             <button class="btn" id="btn-reset-shape-layer" style="width:100%">复位图案位置与缩放</button>
           </div>
@@ -1654,6 +1657,7 @@ window.__bootScriptError = (function () {
 <script src="js/ui.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/ai.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/materials-library.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/pattern-overlay.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/main.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 </body>
 </html>

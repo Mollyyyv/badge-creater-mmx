@@ -47,9 +47,9 @@ ok(/id: 'group'/.test(stack) || /id: "group"/.test(stack), 'layer-stack.js items
 /* 6. LUT 兜底：不再按 rg 判空传 null；S2 起必须带 liveMat（INHERIT 槽 s=7） */
 ok(!/rg\s*\?\s*NS\.regionize\.regionLutPixels\(rg\)\s*:\s*null/.test(main),
   'main.js 预览 LUT 不再回落 null');
-ok(/NS\.regionize\.regionLutPixels\(rg,\s*state\.mat\)/.test(main), 'main.js 预览 LUT 传 liveMat（INHERIT s=7）');
+ok(/regionLutPixels\(ap \? ap\.regionGraph : null,\s*state\.mat\)/.test(main), 'main.js 预览 LUT 传 liveMat（INHERIT s=7）');
 const exporter = read('js/exporter.js');
-ok(/const lutOut = NS\.regionize\.regionLutPixels\(state\.regionGraph,\s*state\.mat\);/.test(exporter) &&
+ok(/const lutOut = NS\.regionize\.regionLutPixels\(items\[0\] && items\[0\]\.regionGraph,\s*state\.mat\);/.test(exporter) &&
   !/if \(state\.regionGraph\) \{\s*\n\s*const lutOut/.test(exporter),
   'exporter.js 导出 LUT 无条件生成且带 liveMat');
 

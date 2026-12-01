@@ -309,6 +309,7 @@
 
     card.addEventListener('click', e => {
       if (e.target.closest('button, input')) return;
+      if (item.kind === 'pattern') { handlers.onEnterLayer('pattern'); handlers.onSelectPatternGroup(); return; }
       handlers.onEnterLayer(item.id);
     });
     name.addEventListener('dblclick', e => {
@@ -371,6 +372,78 @@
     });
   }
 
+  /* 图案栈子卡片（拖拽排序 + 置顶/置底/删除/显隐） */
+  function makePatternItemCard(p, st, index) {
+    const card = document.createElement('div');
+    card.className = 'layer-card pattern-item' + (st.activePatternId === p.id ? ' selected' : '');
+    card.dataset.layerId = p.id;
+    card.dataset.kind = 'pattern-item';
+    card.draggable = true;
+    card.title = '拖动调整顺序 · 点击选中';
+
+    const img = document.createElement('img');
+    img.className = 'layer-thumb';
+    img.alt = '';
+    const url = (NS.renderer && NS.renderer.capturePatternThumbnail) ? NS.renderer.capturePatternThumbnail(index, 96) : null;
+    if (url) img.src = url;
+    card.appendChild(img);
+
+    const meta = document.createElement('div');
+    meta.className = 'layer-meta';
+    const badge = document.createElement('span');
+    badge.className = 'layer-badge pattern';
+    badge.textContent = '图案 · ' + (index + 1);
+    const name = document.createElement('span');
+    name.className = 'layer-name';
+    name.textContent = p.name || p.id;
+    meta.appendChild(badge); meta.appendChild(name);
+    card.appendChild(meta);
+
+    const actions = document.createElement('div');
+    actions.className = 'layer-actions';
+    const top = makeIconButton('layer-icon', '⏫', false); top.title = '置顶';
+    top.addEventListener('click', e => { e.stopPropagation(); handlers.onSetPatternTop(p.id); });
+    const bottom = makeIconButton('layer-icon', '⏬', false); bottom.title = '置底';
+    bottom.addEventListener('click', e => { e.stopPropagation(); handlers.onSetPatternBottom(p.id); });
+    const eye = makeIconButton('layer-eye' + (p.visible !== false ? '' : ' off'), p.visible !== false ? '👁' : '🚫', p.visible !== false);
+    eye.title = p.visible !== false ? '隐藏图案' : '显示图案';
+    eye.addEventListener('click', e => { e.stopPropagation(); handlers.onTogglePatternVisible(p.id, p.visible === false); });
+    const del = makeIconButton('layer-icon layer-del', '', false);
+    del.innerHTML = ICON_TRASH; del.title = '删除图案';
+    del.addEventListener('click', e => { e.stopPropagation(); handlers.onRemovePattern(p.id); });
+    actions.append(top, bottom, eye, del);
+    card.appendChild(actions);
+
+    card.addEventListener('click', e => { if (e.target.closest('button')) return; handlers.onSelectPattern(p.id); });
+    card.addEventListener('dragstart', e => {
+      dragId = p.id; card.classList.add('dragging');
+      try { e.dataTransfer.setData('text/plain', p.id); e.dataTransfer.effectAllowed = 'move'; } catch (err) { /* 忽略 */ }
+    });
+    card.addEventListener('dragend', () => { dragId = null; card.classList.remove('dragging'); clearDropMarks(); });
+    return card;
+  }
+
+  function bindPatternDragTarget(card, p, items) {
+    card.addEventListener('dragover', e => {
+      if (!dragId || dragId === p.id) return;
+      e.preventDefault();
+      clearDropMarks();
+      const r = card.getBoundingClientRect();
+      card.classList.add(e.clientY < r.top + r.height / 2 ? 'drop-before' : 'drop-after');
+    });
+    card.addEventListener('dragleave', () => card.classList.remove('drop-before', 'drop-after'));
+    card.addEventListener('drop', e => {
+      if (!dragId || dragId === p.id) return;
+      e.preventDefault();
+      const r = card.getBoundingClientRect();
+      const after = e.clientY >= r.top + r.height / 2;
+      const ids = items.map(x => x.id);
+      const targetIdx = ids.indexOf(p.id) + (after ? 1 : 0);
+      clearDropMarks();
+      handlers.onMovePatternTo(dragId, targetIdx);
+    });
+  }
+
   function renderNow() {
     const st = getState && getState();
     const list = $('layer-list');
@@ -384,12 +457,23 @@
       items.push({ kind: 'text', id: l.id, layer: l });
     }
     items.push({ kind: 'pattern', id: 'pattern' });
+    /* 图案栈子列表（图案层模式：上层在前，含缩略图 + 拖拽 + 置顶/置底/删除/显隐） */
+    const patItems = (Array.isArray(st.patternItems) ? st.patternItems : []).slice().reverse();
+    if (st.layerMode === 'pattern' && patItems.length) {
+      for (let k = 0; k < patItems.length; k++) {
+        const p = patItems[k];
+        items.push({ kind: 'pattern-item', id: p.id, item: p, index: st.patternItems.indexOf(p) });
+      }
+    }
     items.push({ kind: 'base', id: 'base' });
 
     for (const item of items) {
-      const card = makeCard(item, st, active);
+      let card;
+      if (item.kind === 'pattern-item') card = makePatternItemCard(item.item, st, item.index);
+      else card = makeCard(item, st, active);
       card.dataset.kind = item.kind;
       if (item.kind === 'text') bindDragTarget(card, item);
+      else if (item.kind === 'pattern-item') bindPatternDragTarget(card, item.item, patItems);
       list.appendChild(card);
     }
     const empty = $('layer-empty');

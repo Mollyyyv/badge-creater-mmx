@@ -118,8 +118,7 @@ ok((body.match(/Mat texelToMat\(/g) || []).length === 1, 'texelToMat 只定义�
 ok(/Mat matInherit\(\)/.test(body) && /matLutFetch\(7\.0/.test(body), 'matInherit 读 LUT 第 7 槽');
 ok((body.match(/textShade\(/g) || []).length >= 3, 'textShade 定义 1 次 + 两 Pass 各调用（≥3）');
 ok(/uTextMatOn/.test(frag), '片元使用 uTextMatOn');
-ok(/f\.uniforms\.uRegionLut = regionLutTexture;/.test(fs.readFileSync(path.join(ROOT, 'js', 'renderer.js'), 'utf8')) &&
-  !/uRegionLut = regionLutTexture \|\| PIXI\.Texture\.WHITE/.test(fs.readFileSync(path.join(ROOT, 'js', 'renderer.js'), 'utf8')),
+ok(/function setTextRegionLut\(lutOut\) \{[\s\S]*?if \(!lutOut \|\| !lutOut\.pixels\) return;/.test(fs.readFileSync(path.join(ROOT, 'js', 'renderer.js'), 'utf8')),
   'uRegionLut 只在有新纹理时赋值、绝不回落 WHITE');
 ok(!/uRegionLut = exportRegionLutTexture \|\| PIXI\.Texture\.WHITE/.test(fs.readFileSync(path.join(ROOT, 'js', 'exporter.js'), 'utf8')),
   '导出 uRegionLut 不再回落 WHITE');

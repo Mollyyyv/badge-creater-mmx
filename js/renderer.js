@@ -15,9 +15,8 @@
   let wrapEl = null;
   let app = null;
   let layerRoot = null;
-  let patternSprite = null;
+  let patternSlots = [];  // 图案层 sprite 池：每项 { sprite, filter, uniforms, sdfTexture, albedoTexture, paintTexture, idTexture, colorTexture, lutTexture }
   let baseSprite = null;
-  let filter = null;       // 图案层
   let baseFilter = null;   // 底板层
   let textSprite = null;   // 文本层（uPass = 2）
   let textFilter = null;   // 文本层 Pass
@@ -54,7 +53,11 @@
   let onLayerDrag = null;     /* 拖拽移动当前图层（dx, dy CSS 像素） */
   let extentProvider = null;  /* 返回徽章 UV 的取景包围盒 [x0,y0,x1,y1] */
   let lightProvider = null;   /* () => { lightDir:[x,y,z], fillDir:[x,y,z] }（main 注入，与 syncUniforms 同源） */
+  let timeNeedsProvider = null; /* () => boolean：uTime 是否对本帧渲染有影响（main 注入） */
   let fillMode = false;
+  let lastWrapW = 0;          /* 上次已知的容器尺寸（resize 时按比例保持用户视角） */
+  let lastWrapH = 0;
+  let fitRetry = 0;           /* 容器未布局时的 fit 重试句柄 */
   let showPattern = true;
   let showBase = true;
   let spaceDown = false;
@@ -70,6 +73,97 @@
   const baseUniforms = NS.shader.createUniforms();
   const textUniforms = NS.shader.createUniforms();
   const previewUniforms = NS.shader.createUniforms();
+
+  /* ---------- 图案 sprite 池（多图案：每项独立 Filter + 独立纹理） ---------- */
+  const SLOT_TEX_KEYS = ['sdfTexture', 'albedoTexture', 'paintTexture', 'idTexture', 'colorTexture', 'lutTexture'];
+  function createPatternSlot() {
+    const u = NS.shader.createUniforms();
+    u.uPass = 1;
+    [u.uSdfTex, u.uBaseSdfTex, u.uBaseInnerTex, u.uAlbedoTex, u.uPaintTex, u.uIdTex, u.uRegionColorTex, u.uRegionLut, u.uTextTex].forEach(k => { u[k] = PIXI.Texture.WHITE; });
+    const f = new PIXI.Filter(NS.shader.VERTEX_SRC, NS.shader.stripPrecisionLine(NS.shader.readFragmentSrc()), u);
+    f.resolution = 0;
+    /* 底座纹理由所有图案 Pass 共享：新槽创建时底座可能已就绪，必须立即绑定，
+     * 否则该槽采样 undefined/白纹理 → 图案被裁掉或全透明（「图案不显示」根因之一） */
+    f.uniforms.uBaseSdfTex = baseTexture || PIXI.Texture.WHITE;
+    f.uniforms.uBaseInnerTex = baseInnerTexture || PIXI.Texture.WHITE;
+    const s = new PIXI.Sprite(PIXI.Texture.WHITE);
+    s.position.set(0, 0);
+    s.filters = [f];
+    s.visible = false;
+    /* ★ sprite 必须铺满画布：图案 Pass 的 vTextureCoord 由 sprite 的 outputFrame 决定，
+     * 若留 1x1/TEXTURE.WHITE 默认尺寸，图案最多只画出十几像素（缩成小点贴左上角）。
+     * sizeSprites() 只在 init 时跑过一次，那时池里还没有槽，所以必须在此按当前容器尺寸初始化。 */
+    const cw = Math.max(1, wrapEl ? wrapEl.clientWidth : 1);
+    const ch = Math.max(1, wrapEl ? wrapEl.clientHeight : 1);
+    s.width = cw;
+    s.height = ch;
+    return { sprite: s, filter: f, uniforms: u, sdfTexture: null, albedoTexture: null, paintTexture: null, idTexture: null, colorTexture: null, lutTexture: null, visible: true };
+  }
+  function destroySlotTextures(slot) {
+    for (const k of SLOT_TEX_KEYS) {
+      const t = slot[k];
+      if (t && t !== PIXI.Texture.WHITE) { try { t.destroy(true); } catch (e) { /* 忽略 */ } }
+      slot[k] = null;
+    }
+  }
+  /* 对齐图案 sprite 池到 n 个（惰性增删）；layerRoot 顺序 = base → pattern[0..n-1] → text → preview */
+  function alignPatterns(n) {
+    n = Math.max(0, Math.floor(Number(n) || 0));
+    if (!layerRoot || !baseSprite) return; // 渲染器未初始化（测试/无 Pixi）
+    while (patternSlots.length < n) {
+      const slot = createPatternSlot();
+      patternSlots.push(slot);
+      layerRoot.addChild(slot.sprite);
+    }
+    while (patternSlots.length > n) {
+      const slot = patternSlots.pop();
+      destroySlotTextures(slot);
+      layerRoot.removeChild(slot.sprite);
+      try { slot.sprite.destroy(true); } catch (e) { /* 忽略 */ }
+    }
+    /* 兜底：所有槽（含刚扩容出来的）尺寸与画布对齐。
+     * sprite 尺寸 = 滤镜采样框架，尺寸错会导致图案只画出几个像素。 */
+    sizeSprites();
+    // 排序：把 base 移到最前，pattern 依次，text/preview 保持最后（假 PIXI 无 setChildIndex 时跳过）
+    if (typeof layerRoot.setChildIndex === 'function' && typeof layerRoot.getChildIndex === 'function') {
+      if (layerRoot.getChildIndex(baseSprite) !== 0) layerRoot.setChildIndex(baseSprite, 0);
+      for (let i = 0; i < patternSlots.length; i++) {
+        layerRoot.setChildIndex(patternSlots[i].sprite, 1 + i);
+      }
+    }
+  }
+  /* 绑定第 i 个图案项的纹理（sdf/albedo/paint/region/lut 独立；null 回落白纹理） */
+  function setPatternItem(i, tex) {
+    const slot = patternSlots[i]; if (!slot) return;
+    const sdf = (tex && tex.sdf) || null;
+    if (slot.sdfTexture && slot.sdfTexture !== PIXI.Texture.WHITE) { slot.sdfTexture.destroy(true); slot.sdfTexture = null; }
+    if (slot.albedoTexture && slot.albedoTexture !== PIXI.Texture.WHITE) { slot.albedoTexture.destroy(true); slot.albedoTexture = null; }
+    if (slot.paintTexture && slot.paintTexture !== PIXI.Texture.WHITE) { slot.paintTexture.destroy(true); slot.paintTexture = null; }
+    if (slot.idTexture && slot.idTexture !== PIXI.Texture.WHITE) { slot.idTexture.destroy(true); slot.idTexture = null; }
+    if (slot.colorTexture && slot.colorTexture !== PIXI.Texture.WHITE) { slot.colorTexture.destroy(true); slot.colorTexture = null; }
+    if (slot.lutTexture && slot.lutTexture !== PIXI.Texture.WHITE) { slot.lutTexture.destroy(true); slot.lutTexture = null; }
+    if (sdf && sdf.pixels) {
+      slot.sdfTexture = PIXI.Texture.fromBuffer(sdf.pixels, sdf.res, sdf.res, { scaleMode: PIXI.SCALE_MODES.LINEAR, mipmap: PIXI.MIPMAP_MODES.ON, alphaMode: PIXI.ALPHA_MODES.NPM });
+      if (sdf.albedo) slot.albedoTexture = PIXI.Texture.fromBuffer(sdf.albedo, sdf.res, sdf.res, { scaleMode: PIXI.SCALE_MODES.LINEAR, mipmap: PIXI.MIPMAP_MODES.ON, alphaMode: PIXI.ALPHA_MODES.NPM });
+    }
+    if (tex && tex.paint && tex.paint.pixels) slot.paintTexture = PIXI.Texture.fromBuffer(tex.paint.pixels, tex.paint.res, tex.paint.res, { scaleMode: PIXI.SCALE_MODES.LINEAR, mipmap: PIXI.MIPMAP_MODES.ON, alphaMode: PIXI.ALPHA_MODES.NPM });
+    if (tex && tex.idOut && tex.idOut.pixels) slot.idTexture = PIXI.Texture.fromBuffer(tex.idOut.pixels, tex.idOut.res, tex.idOut.res, { scaleMode: PIXI.SCALE_MODES.NEAREST, mipmap: PIXI.MIPMAP_MODES.OFF, alphaMode: PIXI.ALPHA_MODES.NPM });
+    if (tex && tex.colorOut && tex.colorOut.pixels) slot.colorTexture = PIXI.Texture.fromBuffer(tex.colorOut.pixels, tex.colorOut.res, tex.colorOut.res, { scaleMode: PIXI.SCALE_MODES.NEAREST, mipmap: PIXI.MIPMAP_MODES.OFF, alphaMode: PIXI.ALPHA_MODES.NPM });
+    if (tex && tex.lutOut && tex.lutOut.pixels) slot.lutTexture = PIXI.Texture.fromBuffer(tex.lutOut.pixels, tex.lutOut.res, tex.lutOut.height, { scaleMode: PIXI.SCALE_MODES.NEAREST, mipmap: PIXI.MIPMAP_MODES.OFF, alphaMode: PIXI.ALPHA_MODES.NPM });
+    const f = slot.filter.uniforms;
+    f.uSdfTex = slot.sdfTexture || PIXI.Texture.WHITE;
+    f.uAlbedoTex = slot.albedoTexture || PIXI.Texture.WHITE;
+    f.uPaintTex = slot.paintTexture || PIXI.Texture.WHITE;
+    f.uIdTex = slot.idTexture || PIXI.Texture.WHITE;
+    f.uRegionColorTex = slot.colorTexture || PIXI.Texture.WHITE;
+    f.uRegionLut = slot.lutTexture || PIXI.Texture.WHITE;
+    /* 底座纹理由所有图案 Pass 共享（图案 Pass 的 uBaseClip/uBaseEnabled 会采样）：
+     * 单 pass 时代由 setBaseTexture 统一写；改 sprite 池后必须在这里补绑，
+     * 否则 slot 的 uBaseSdfTex/uBaseInnerTex 停在 undefined → 片元采样失败 → 图案全透明 */
+    f.uBaseSdfTex = baseTexture || PIXI.Texture.WHITE;
+    f.uBaseInnerTex = baseInnerTexture || PIXI.Texture.WHITE;
+    if (sdf) sdfInfo = sdf;
+  }
 
   function init(wrap) {
     wrapEl = wrap;
@@ -152,8 +246,6 @@
     const frag = NS.shader.stripPrecisionLine(NS.shader.readFragmentSrc());
     baseFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, baseUniforms);
     baseFilter.resolution = 0;
-    filter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, uniforms);
-    filter.resolution = 0;
     /* 文本 Pass 用同一份片元源码（uPass=2 分流），但它多一组文本采样逻辑。
      * 单独 try/catch：即使它编译/链接失败，图案 + 底板仍可用，
      * 不能因为第三类图层让整个工作台变成空画布 */
@@ -179,14 +271,8 @@
     baseSprite.filters = [baseFilter];
     baseSprite.visible = false;
 
-    patternSprite = new PIXI.Sprite(PIXI.Texture.WHITE);
-    patternSprite.position.set(0, 0);
-    patternSprite.filters = [filter];
-    patternSprite.visible = false;
-
     layerRoot = new PIXI.Container();
     layerRoot.addChild(baseSprite);
-    layerRoot.addChild(patternSprite);
     if (textFilter) {
       textSprite = new PIXI.Sprite(PIXI.Texture.WHITE);
       textSprite.position.set(0, 0);
@@ -285,13 +371,35 @@
     t0 = performance.now();
     app.ticker.add(tick);
     initialized = true;
+    /* 记录初始容器尺寸（启动时可能尚未布局，后续 resize / fit 会纠正） */
+    lastWrapW = wrapEl.clientWidth;
+    lastWrapH = wrapEl.clientHeight;
   }
 
+  /* 容器尺寸变化：重设画布 + 重新适配取景。
+   * 必须在有 SDF 时走 fit()（重算 baseFit），否则启动瞬间容器未布局（clientWidth≈0）
+   * 算出的极小 baseFit 会被永久保留 → 图案缩成几个像素贴在左上角。
+   * 用户已手动缩放相机（zoom≠1）时保持其视角，只按尺寸变化比例平移。 */
   function onResize() {
     if (!app || !wrapEl) return;
+    const prevW = Math.max(1, lastWrapW || wrapEl.clientWidth);
+    const prevH = Math.max(1, lastWrapH || wrapEl.clientHeight);
     app.renderer.resize(Math.max(1, wrapEl.clientWidth), Math.max(1, wrapEl.clientHeight));
     sizeSprites();
-    centre();
+    if (sdfInfo) {
+      const prevZoom = zoom;
+      const pos = { x: viewPos.x, y: viewPos.y };
+      fit();                       // 重算 baseFit（含 updateAa / onViewChange）
+      if (prevZoom !== 1) {
+        /* 保留用户视角：缩放倍数还原，并按容器尺寸比例平移中心点 */
+        zoom = prevZoom;
+        viewPos = { x: pos.x * (wrapEl.clientWidth / prevW), y: pos.y * (wrapEl.clientHeight / prevH) };
+      }
+    } else {
+      centre();
+    }
+    lastWrapW = wrapEl.clientWidth;
+    lastWrapH = wrapEl.clientHeight;
     updateAa();
   }
 
@@ -300,25 +408,45 @@
     const w = Math.max(1, wrapEl.clientWidth);
     const h = Math.max(1, wrapEl.clientHeight);
     if (baseSprite) { baseSprite.width = w; baseSprite.height = h; }
-    if (patternSprite) { patternSprite.width = w; patternSprite.height = h; }
+    for (const s of patternSlots) { s.sprite.width = w; s.sprite.height = h; }
     if (textSprite) { textSprite.width = w; textSprite.height = h; }
     if (previewSprite) { previewSprite.width = w; previewSprite.height = h; }
   }
 
   function tick() {
-    if (!app || !filter) return;
+    if (!app) return;
     const view = computeView();
     const t = (performance.now() - t0) / 1000;
-    /* 帧级 uniform 统一经 frameUniforms 写入（S2-3）：四套预览过滤器拿到的光照/相机
-     * 由同一函数、同一时刻给出，杜绝「文本/预览 Pass 的 uLightDir 从未被写」这类漂移 */
+    /* 帧级 uniform 统一经 frameUniforms 写入（S2-3）：所有 Pass（含每个图案槽）拿到的光照/相机
+     * 由同一函数、同一时刻给出，杜绝「某槽的 uViewScale 从未被写」这类漂移。
+     *
+     * 流畅性优化：逐个比对新旧值，**值没变就不写**。
+     * 否则 N 个图案 × 每帧 4 个标量 = 4N 次 uniform buffer 重建，
+     * 旋转拖拽时与 rAF 写回叠加，表现为「不丝滑」。 */
     const ctx = buildFrameCtx(t, view);
-    [uniforms, baseUniforms, textUniforms, previewUniforms].forEach(u => {
-      u.uTime = t;
-      u.uAaPx = aaPx;
-      u.uViewScale = view.scale;
-      u.uViewOffset = view.offset;
+    const vs = view.scale, vo = view.offset;
+    /* uTime 只影响全息幻彩（片元 hue = uTime * hueSpeed …）。
+     * 默认金属材质 hueSpeed = 0 时它对本帧输出毫无影响，
+     * 却会因为「秒数每帧都变」而强制每个图案槽重建 uniform 缓冲 ——
+     * 这是「只有一个图案也慢」的主要原因之一。改为按需写入。 */
+    const needTime = timeNeedsProvider ? !!timeNeedsProvider() : true;
+    frameTargets().forEach(u => {
+      if (needTime && u.uTime !== t) u.uTime = t;
+      if (u.uAaPx !== aaPx) u.uAaPx = aaPx;
+      if (!sameVec2(u.uViewScale, vs)) u.uViewScale = vs;
+      if (!sameVec2(u.uViewOffset, vo)) u.uViewOffset = vo;
       if (lightProvider) NS.shader.frameUniforms(u, ctx);
     });
+  }
+
+  /* 二元组近似相等（相机/光照方向都是 2 或 3 分量，用严格相等即可：
+   * computeView 每次返回新数组但数值稳定，用数值比较避免无谓写入） */
+  function sameVec2(a, b) {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    const n = Math.min(a.length, b.length, 2);
+    for (let i = 0; i < n; i++) if (a[i] !== b[i]) return false;
+    return n === 2;
   }
 
   /* 组装帧级 uniform 上下文（供 tick 与 main.sync 复用） */
@@ -334,11 +462,29 @@
     };
   }
 
-  /* 立即对四套预览过滤器写一次帧级 uniform（不依赖 ticker，pause 后首帧也正确） */
+  /* 立即对所有 Pass 写一次帧级 uniform（不依赖 ticker，pause 后首帧也正确）。
+   * ★ 必须覆盖 patternSlots 里的每个 filter：图案 Pass 的 badgeUv 由 uViewScale/uViewOffset
+   *   反算（片元 index.html: badgeUv = (vTextureCoord - uViewOffset)/uViewScale），
+   *   漏写会让该槽沿用 createUniforms() 的默认 [1,1]/[0,0] →
+   *   相机取景完全失效，图案被当成「整屏即徽章」渲染 → 缩成小块贴在左上角。 */
+  function frameTargets() {
+    const list = [uniforms, baseUniforms, textUniforms, previewUniforms];
+    for (const s of patternSlots) {
+      if (s.filter && s.filter.uniforms && list.indexOf(s.filter.uniforms) < 0) list.push(s.filter.uniforms);
+    }
+    return list;
+  }
+
+  /* 同上：tick 每帧写一次（相机/光照/时间），图案槽同样必须包含在内 */
   function syncFrameUniforms(time) {
     const view = computeView();
     const ctx = buildFrameCtx(time == null ? (performance.now() - t0) / 1000 : time, view);
-    [uniforms, baseUniforms, textUniforms, previewUniforms].forEach(u => {
+    frameTargets().forEach(u => {
+      /* 相机必须无条件写入（tick 同款）：lightProvider 未注入时也不能缺相机，
+       * 否则图案 Pass 用默认 uViewScale=[1,1] → 取景失效 */
+      u.uViewScale = view.scale;
+      u.uViewOffset = view.offset;
+      u.uAaPx = ctx.aaPx;
       if (lightProvider) NS.shader.frameUniforms(u, ctx);
     });
     return ctx;
@@ -395,7 +541,7 @@
   }
 
   function applyVisibility() {
-    if (patternSprite) patternSprite.visible = showPattern && !!sdfInfo;
+    for (const s of patternSlots) s.sprite.visible = s.visible && showPattern && !!s.sdfTexture;
     if (baseSprite) baseSprite.visible = showBase && !!baseSdfInfo;
     /* 文本层：合成图就绪（uTextOn）且顶层开关打开才绘制；
      * 无文本层时该 Pass 完全不出现，渲染与改动前一致 */
@@ -540,48 +686,48 @@
 
   /* 进层幽灵化：底板/图案 sprite 透明度（文本层在 atlas 合成时压暗） */
   function setLayerAlpha(pattern, base) {
-    if (pattern != null && patternSprite) patternSprite.alpha = pattern;
+    if (pattern != null) for (const s of patternSlots) s.sprite.alpha = pattern;
     if (base != null && baseSprite) baseSprite.alpha = base;
   }
 
   /* 按层捕获缩略图（图案/底板/整体；文本层走 layer-thumb.js 的 2D 合成） */
   function captureLayerThumbnail(layerId, maxSize) {
     if (!app || !layerRoot) return null;
-    const ps = patternSprite ? patternSprite.visible : false;
+    const pvs = patternSlots.map(s => s.sprite.visible);
     const bs = baseSprite ? baseSprite.visible : false;
     const ts = textSprite ? textSprite.visible : false;
     try {
-      if (patternSprite) patternSprite.visible = layerId === 'pattern' || layerId === 'group';
+      for (const s of patternSlots) s.sprite.visible = layerId === 'pattern' || layerId === 'group';
       if (baseSprite) baseSprite.visible = layerId === 'base' || layerId === 'group';
       if (textSprite) textSprite.visible = false;
       return captureThumbnail(maxSize || 128);
     } finally {
-      if (patternSprite) patternSprite.visible = ps;
+      patternSlots.forEach((s, i) => { s.sprite.visible = pvs[i]; });
+      if (baseSprite) baseSprite.visible = bs;
+      if (textSprite) textSprite.visible = ts;
+    }
+  }
+
+  /* 只渲染第 index 个图案项抓缩略图（图案栈卡片用） */
+  function capturePatternThumbnail(index, maxSize) {
+    if (!app || !layerRoot) return null;
+    const pvs = patternSlots.map(s => s.sprite.visible);
+    const bs = baseSprite ? baseSprite.visible : false;
+    const ts = textSprite ? textSprite.visible : false;
+    try {
+      patternSlots.forEach((s, i) => { s.sprite.visible = (i === index); });
+      if (baseSprite) baseSprite.visible = false;
+      if (textSprite) textSprite.visible = false;
+      return captureThumbnail(maxSize || 96);
+    } finally {
+      patternSlots.forEach((s, i) => { s.sprite.visible = pvs[i]; });
       if (baseSprite) baseSprite.visible = bs;
       if (textSprite) textSprite.visible = ts;
     }
   }
 
   function setSdf(out, baseOut) {
-    sdfInfo = out;
-    if (sdfTexture) { sdfTexture.destroy(true); sdfTexture = null; }
-    sdfTexture = PIXI.Texture.fromBuffer(out.pixels, out.res, out.res, {
-      scaleMode: PIXI.SCALE_MODES.LINEAR,
-      mipmap: PIXI.MIPMAP_MODES.ON,   /* 缩小采样时消除细线锯齿（分辨率均为 2 的幂） */
-      alphaMode: PIXI.ALPHA_MODES.NPM,
-    });
-    /* SDF 以独立 sampler 传给滤镜（精灵本身保持纯白贴图），避免预乘 alpha 破坏数据通道 */
-    filter.uniforms.uSdfTex = sdfTexture;
-    /* 导入图案彩色基色（P0-1）：同样独立 sampler，避免预乘 alpha 破坏边缘颜色 */
-    if (albedoTexture) { albedoTexture.destroy(true); albedoTexture = null; }
-    if (out.albedo) {
-      albedoTexture = PIXI.Texture.fromBuffer(out.albedo, out.res, out.res, {
-        scaleMode: PIXI.SCALE_MODES.LINEAR,
-        mipmap: PIXI.MIPMAP_MODES.ON,
-        alphaMode: PIXI.ALPHA_MODES.NPM,
-      });
-    }
-    filter.uniforms.uAlbedoTex = albedoTexture || PIXI.Texture.WHITE;
+    setPatternItem(0, { sdf: out });
     setBaseTexture(baseOut);
     applyVisibility();
     zoom = 1;
@@ -605,7 +751,7 @@
       });
     }
     const tex = baseTexture || PIXI.Texture.WHITE;
-    if (filter) filter.uniforms.uBaseSdfTex = tex;
+    for (const s of patternSlots) s.filter.uniforms.uBaseSdfTex = tex;
     if (baseFilter) baseFilter.uniforms.uBaseSdfTex = tex;
     /* 内接形场：与底板纹理同分辨率、同来源；缺失时回落占位白纹理（配合 uClipMode 回退外侧） */
     setBaseInner(baseOut ? baseOut.inner : null, baseOut ? baseOut.res : 0);
@@ -622,66 +768,24 @@
       });
     }
     const itex = baseInnerTexture || PIXI.Texture.WHITE;
-    if (filter) filter.uniforms.uBaseInnerTex = itex;
+    for (const s of patternSlots) s.filter.uniforms.uBaseInnerTex = itex;
     if (baseFilter) baseFilter.uniforms.uBaseInnerTex = itex;
   }
 
-  /* 区域填色贴图：out = { pixels, res } 或 null（无填色 → 占位白纹理 + uPaintOn=0） */
-  function setPaint(out) {
-    if (paintTexture) { paintTexture.destroy(true); paintTexture = null; }
-    if (out && out.pixels) {
-      paintTexture = PIXI.Texture.fromBuffer(out.pixels, out.res, out.res, {
-        scaleMode: PIXI.SCALE_MODES.LINEAR,
-        mipmap: PIXI.MIPMAP_MODES.ON,
-        alphaMode: PIXI.ALPHA_MODES.NPM,
-      });
-    }
-    if (filter) filter.uniforms.uPaintTex = paintTexture || PIXI.Texture.WHITE;
+  /* 文本/预览 Pass 共享的材质 LUT（含 6 材质预设 + INHERIT 槽）；图案 slot 各自持自己的 LUT */
+  function setTextRegionLut(lutOut) {
+    if (!lutOut || !lutOut.pixels) return;
+    const t = PIXI.Texture.fromBuffer(lutOut.pixels, lutOut.res, lutOut.height, {
+      scaleMode: PIXI.SCALE_MODES.NEAREST, mipmap: PIXI.MIPMAP_MODES.OFF, alphaMode: PIXI.ALPHA_MODES.NPM,
+    });
+    [textFilter, previewFilter].filter(Boolean).forEach(f => { f.uniforms.uRegionLut = t; });
   }
 
-  /* 区域 id 贴图 + 颜色覆盖贴图 + LUT 纹理（P1 区域级编辑）：
-   * idOut/colorOut = { pixels, res }、lutOut = { pixels, res, height }，缺省 null。
-   * 与 setPaint 同构：独立 sampler + NPM 直通，避免预乘破坏 id（R+G 16bit）/ 覆盖色数据通道；
-   * LUT 为 256×2（R=区域高度、材质预设行），必须 NEAREST + 关 mipmap 保证 texel 字节精确。 */
-  function setRegionTextures(idOut, colorOut, lutOut) {
-    if (regionIdTexture) { regionIdTexture.destroy(true); regionIdTexture = null; }
-    if (idOut && idOut.pixels) {
-      regionIdTexture = PIXI.Texture.fromBuffer(idOut.pixels, idOut.res, idOut.res, {
-        scaleMode: PIXI.SCALE_MODES.NEAREST,
-        mipmap: PIXI.MIPMAP_MODES.OFF,
-        alphaMode: PIXI.ALPHA_MODES.NPM,
-      });
-    }
-    if (regionColorTexture) { regionColorTexture.destroy(true); regionColorTexture = null; }
-    if (colorOut && colorOut.pixels) {
-      regionColorTexture = PIXI.Texture.fromBuffer(colorOut.pixels, colorOut.res, colorOut.res, {
-        scaleMode: PIXI.SCALE_MODES.NEAREST,
-        mipmap: PIXI.MIPMAP_MODES.OFF,
-        alphaMode: PIXI.ALPHA_MODES.NPM,
-      });
-    }
-    if (regionLutTexture) { regionLutTexture.destroy(true); regionLutTexture = null; }
-    if (lutOut && lutOut.pixels) {
-      regionLutTexture = PIXI.Texture.fromBuffer(lutOut.pixels, lutOut.res, lutOut.height, {
-        scaleMode: PIXI.SCALE_MODES.NEAREST,
-        mipmap: PIXI.MIPMAP_MODES.OFF,
-        alphaMode: PIXI.ALPHA_MODES.NPM,
-      });
-    }
-    if (filter) {
-      filter.uniforms.uIdTex = regionIdTexture || PIXI.Texture.WHITE;
-      filter.uniforms.uRegionColorTex = regionColorTexture || PIXI.Texture.WHITE;
-    }
-    /* LUT 必须同时喂给文本 Pass 与单框预览 Pass：
-     * 文本/预览 filter 各自持有独立的 uniforms，只写图案 filter 会让它们停在 WHITE 占位纹理，
-     * 片元 matLutFetch 采到全白 texel（metallic=1 / holoStrength=1），表现为「文本材质完全没实现」。
-     * 同样地，没有新 LUT 时保留旧纹理，绝不回落到 WHITE。 */
-    const targets = [filter, textFilter, previewFilter].filter(Boolean);
-    targets.forEach(f => {
-      if (regionLutTexture) f.uniforms.uRegionLut = regionLutTexture;
-      if (regionIdTexture) f.uniforms.uIdTex = regionIdTexture;
-      if (regionColorTexture) f.uniforms.uRegionColorTex = regionColorTexture;
-    });
+  /* 单图案槽显隐（item.visible） */
+  function setPatternVisible(i, vis) {
+    const s = patternSlots[i]; if (!s) return;
+    s.visible = !!vis;
+    s.sprite.visible = s.visible && showPattern && !!s.sdfTexture;
   }
 
   /* 屏幕坐标 → 徽章 UV（相机变换后的 0..1 空间；图层变换由 main 继续做逆变换） */
@@ -718,9 +822,20 @@
     return [0.5 + offX - hx, 0.5 + offY - hy, 0.5 + offX + hx, 0.5 + offY + hy];
   }
 
-  /* 适配视图：取景盒来自 main（图层联合包围盒）；无 provider 时回到 0..1 */
+  /* 适配视图：取景盒来自 main（图层联合包围盒）；无 provider 时回到 0..1。
+   * 容器尺寸无效（启动瞬间未布局）时不结算，改在下一帧重试，避免把极小 baseFit 固化下来。 */
   function fit() {
     if (!sdfInfo || !wrapEl) return;
+    const cw = wrapEl.clientWidth, ch = wrapEl.clientHeight;
+    if (!(cw > 8 && ch > 8)) {
+      if (fitRetry) return;                 // 已有待执行的重试
+      fitRetry = setTimeout(() => {
+        fitRetry = 0;
+        if (wrapEl && wrapEl.clientWidth > 8 && wrapEl.clientHeight > 8) { fit(); onResize(); }
+      }, 60);
+      return;
+    }
+    lastWrapW = cw; lastWrapH = ch;
     zoom = 1;
     const w = Math.max(1, wrapEl.clientWidth);
     const h = Math.max(1, wrapEl.clientHeight);
@@ -887,16 +1002,29 @@
     lightProvider = typeof fn === 'function' ? fn : null;
   }
 
+  /* uTime 是否对本帧渲染有影响（全息幻彩 / 光照动画）。
+   * 未注入时返回 true（保守：每帧写），注入后可按需跳过，显著降低 uniform 重建次数。 */
+  function setTimeNeedsProviderImpl(fn) {
+    timeNeedsProvider = typeof fn === 'function' ? fn : null;
+  }
+
   NS.renderer = {
-    init, setSdf, setBaseSdf, setBaseInner, setPaint, setRegionTextures, clearSdf, fit, zoomBy, updateAa, viewCenter,
+    init, setSdf, setBaseSdf, setBaseInner, clearSdf, fit, zoomBy, updateAa, viewCenter,
+    alignPatterns, setPatternItem, setTextRegionLut, setPatternVisible,
     setTextTexture, setTextVisible, setPreviewAlpha,    readStats, diagnose, captureThumbnail, captureFrame, screenToSdfUv, setFillMode,
     setLayerVisibility, extentOf, setLightProvider: setLightProviderImpl, buildFrameCtx, syncFrameUniforms,
-    setLayerAlpha, captureLayerThumbnail,
+    setTimeNeedsProvider: setTimeNeedsProviderImpl,
+    frameTargets,
+    setLayerAlpha, captureLayerThumbnail, capturePatternThumbnail,
     setPreviewBox, updatePreviewBox, clearPreview, getViewMetrics, getViewUniforms,
+    get patternSlots() { return patternSlots; },
+    get app() { return app; },
+    get wrapEl() { return wrapEl; },
+    get sdfInfo() { return sdfInfo; },
     get previewUniforms() { return previewFilter ? previewFilter.uniforms : previewUniforms; },
     get aaPx() { return aaPx; },
-    get sdfVisible() { return !!((patternSprite && patternSprite.visible) || (baseSprite && baseSprite.visible)); },
-    get uniforms() { return filter ? filter.uniforms : uniforms; },
+    get sdfVisible() { return !!(patternSlots.some(s => s.sprite.visible) || (baseSprite && baseSprite.visible)); },
+    get uniforms() { return (patternSlots[0] && patternSlots[0].filter.uniforms) || uniforms; },
     get baseUniforms() { return baseFilter ? baseFilter.uniforms : baseUniforms; },
     get textUniforms() { return textFilter ? textFilter.uniforms : textUniforms; },
     set textVisible(v) { setTextVisible(v); },

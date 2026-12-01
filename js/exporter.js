@@ -10,21 +10,15 @@
 
   let exportRenderer = null;
   let exportRoot = null;
-  let exportSprite = null;       // 图案层
+  let exportPatternSlots = [];  // 图案导出 sprite 池
   let exportBaseSprite = null;   // 底板层
-  let exportFilter = null;
   let exportBaseFilter = null;
   let exportTextFilter = null;   // 文本层 Pass（uPass = 2）
   let exportTextSprite = null;
   let exportTextTexture = null;
   let exportTextColorTexture = null;
-  let exportTexture = null;
   let exportBaseTexture = null;
-  let exportAlbedoTexture = null;
-  let exportPaintTexture = null;
-  let exportRegionIdTexture = null;
-  let exportRegionColorTexture = null;
-  /* 区域 LUT 纹理（256×2：高度行 + 材质预设行），替代 WebGL1 禁止的动态索引 uniform 数组 */
+  /* 文本 Pass 共享的材质 LUT（材质预设行全局，区域高度行取首图案） */
   let exportRegionLutTexture = null;
 
   function downloadBlob(blob, name) {
@@ -123,7 +117,7 @@
       antialias: true,
       resolution: 1,
     });
-    /* 三 Pass：底板 + 图案 + 文本，与预览同一份着色器（uPass 分流） */
+    /* 三 Pass：底板 + 图案（池）+ 文本，与预览同一份着色器（uPass 分流） */
     const patternUniforms = NS.shader.createUniforms();
     const baseUniforms = NS.shader.createUniforms();
     const textUniforms = NS.shader.createUniforms();
@@ -144,18 +138,12 @@
     const frag = NS.shader.stripPrecisionLine(NS.shader.readFragmentSrc());
     exportBaseFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, baseUniforms);
     exportBaseFilter.resolution = 0;
-    exportFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, patternUniforms);
-    exportFilter.resolution = 0;
     exportTextFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, textUniforms);
     exportTextFilter.resolution = 0;
 
     exportBaseSprite = new PIXI.Sprite(PIXI.Texture.WHITE);
     exportBaseSprite.position.set(0, 0);
     exportBaseSprite.filters = [exportBaseFilter];
-
-    exportSprite = new PIXI.Sprite(PIXI.Texture.WHITE);
-    exportSprite.position.set(0, 0);
-    exportSprite.filters = [exportFilter];
 
     exportTextSprite = new PIXI.Sprite(PIXI.Texture.WHITE);
     exportTextSprite.position.set(0, 0);
@@ -164,8 +152,52 @@
 
     exportRoot = new PIXI.Container();
     exportRoot.addChild(exportBaseSprite);
-    exportRoot.addChild(exportSprite);
     exportRoot.addChild(exportTextSprite);
+  }
+
+  /* ---------- 图案导出 sprite 池（多图案合成） ---------- */
+  function createExportPatternSlot() {
+    const u = NS.shader.createUniforms();
+    u.uPass = 1;
+    [u.uSdfTex, u.uBaseSdfTex, u.uBaseInnerTex, u.uAlbedoTex, u.uPaintTex, u.uIdTex, u.uRegionColorTex, u.uRegionLut, u.uTextTex].forEach(k => { u[k] = PIXI.Texture.WHITE; });
+    const f = new PIXI.Filter(NS.shader.VERTEX_SRC, NS.shader.stripPrecisionLine(NS.shader.readFragmentSrc()), u);
+    f.resolution = 0;
+    const s = new PIXI.Sprite(PIXI.Texture.WHITE);
+    s.position.set(0, 0);
+    s.filters = [f];
+    return { sprite: s, filter: f, uniforms: u };
+  }
+  function alignExportPatterns(n) {
+    n = Math.max(0, Math.floor(Number(n) || 0));
+    while (exportPatternSlots.length < n) {
+      const slot = createExportPatternSlot();
+      exportPatternSlots.push(slot);
+      exportRoot.addChild(slot.sprite); // 先加到底部，随后重排
+    }
+    while (exportPatternSlots.length > n) {
+      const slot = exportPatternSlots.pop();
+      exportRoot.removeChild(slot.sprite);
+      try { slot.sprite.destroy(true); } catch (e) { /* 忽略 */ }
+    }
+    // 排序：base → pattern[0..n-1] → text
+    if (typeof exportRoot.setChildIndex === 'function') {
+      if (exportRoot.getChildIndex(exportBaseSprite) !== 0) exportRoot.setChildIndex(exportBaseSprite, 0);
+      for (let i = 0; i < exportPatternSlots.length; i++) exportRoot.setChildIndex(exportPatternSlots[i].sprite, 1 + i);
+      const ti = exportRoot.getChildIndex(exportTextSprite);
+      if (ti !== 1 + exportPatternSlots.length) exportRoot.setChildIndex(exportTextSprite, 1 + exportPatternSlots.length);
+    }
+  }
+  function setExportPatternItem(i, tex) {
+    const slot = exportPatternSlots[i]; if (!slot) return;
+    const sdf = (tex && tex.sdf) || null;
+    const f = slot.filter.uniforms;
+    f.uSdfTex = sdf && sdf.pixels ? PIXI.Texture.fromBuffer(sdf.pixels, sdf.res, sdf.res, { scaleMode: PIXI.SCALE_MODES.LINEAR, mipmap: PIXI.MIPMAP_MODES.ON, alphaMode: PIXI.ALPHA_MODES.NPM }) : PIXI.Texture.WHITE;
+    f.uAlbedoTex = (sdf && sdf.albedo) ? PIXI.Texture.fromBuffer(sdf.albedo, sdf.res, sdf.res, { scaleMode: PIXI.SCALE_MODES.LINEAR, mipmap: PIXI.MIPMAP_MODES.ON, alphaMode: PIXI.ALPHA_MODES.NPM }) : PIXI.Texture.WHITE;
+    f.uPaintTex = (tex && tex.paint && tex.paint.pixels) ? PIXI.Texture.fromBuffer(tex.paint.pixels, tex.paint.res, tex.paint.res, { scaleMode: PIXI.SCALE_MODES.LINEAR, mipmap: PIXI.MIPMAP_MODES.ON, alphaMode: PIXI.ALPHA_MODES.NPM }) : PIXI.Texture.WHITE;
+    f.uIdTex = (tex && tex.idOut && tex.idOut.pixels) ? PIXI.Texture.fromBuffer(tex.idOut.pixels, tex.idOut.res, tex.idOut.res, { scaleMode: PIXI.SCALE_MODES.NEAREST, mipmap: PIXI.MIPMAP_MODES.OFF, alphaMode: PIXI.ALPHA_MODES.NPM }) : PIXI.Texture.WHITE;
+    f.uRegionColorTex = (tex && tex.colorOut && tex.colorOut.pixels) ? PIXI.Texture.fromBuffer(tex.colorOut.pixels, tex.colorOut.res, tex.colorOut.res, { scaleMode: PIXI.SCALE_MODES.NEAREST, mipmap: PIXI.MIPMAP_MODES.OFF, alphaMode: PIXI.ALPHA_MODES.NPM }) : PIXI.Texture.WHITE;
+    f.uRegionLut = (tex && tex.lutOut && tex.lutOut.pixels) ? PIXI.Texture.fromBuffer(tex.lutOut.pixels, tex.lutOut.res, tex.lutOut.height, { scaleMode: PIXI.SCALE_MODES.NEAREST, mipmap: PIXI.MIPMAP_MODES.OFF, alphaMode: PIXI.ALPHA_MODES.NPM }) : PIXI.Texture.WHITE;
+    if (sdf) f.uSdfSize = sdf.res;
   }
 
   /* P0-7 导出归一：按 alpha 包围盒裁切 → 6% 对称留白重排；alpha<8 像素清理。
@@ -270,8 +302,9 @@
     try {
       ensureExportRenderer();
 
-      /* 无图案且底座关闭：无可导出内容 */
-      if (!state.parsed && !state.base.enabled && !(state.textLayers && state.textLayers.some(l => l.visible !== false && (l.content || '').trim()))) {
+      /* 无图案且底座关闭：无可导出内容（图案栈：任一可见图案即可导出） */
+      const hasVisiblePattern = (state.patternItems || []).some(p => p && p.visible !== false);
+      if (!hasVisiblePattern && !state.base.enabled && !(state.textLayers && state.textLayers.some(l => l.visible !== false && (l.content || '').trim()))) {
         NS.ui.toast('无图案可导出（请上传图案或启用底座）', true);
         NS.ui.setStatus('导出取消：无图案可导出');
         return;
@@ -283,19 +316,20 @@
       /* 1. 高分辨率 SDF（描边模式走中心线距离场，输出契约与 solid 完全同构） */
       NS.ui.setStatus(`导出：生成 ${res}² 距离场…`);
       NS.ui.setProgress(0.02, 'SDF');
-      let out = null;
-      if (state.parsed) {
-        /* 底座开启：图案取景并入底座圆盘（与预览同一 opts，半径按规范 1 预留），
-         * 保证导出纹理内的底座圆完整，不出现八边形裁切 */
-        const fitOpts = state.base.enabled ? { baseRadiusScale: 1 } : null;
-        out = state.effectiveMode === 'stroke'
-          ? await NS.strokeSdf.generate(state.parsed, res,
-            p => NS.ui.setProgress(0.05 + p * 0.70, 'SDF'), fitOpts)
-          : await NS.sdf.generate(state.parsed, state.geom, res,
-            p => NS.ui.setProgress(0.05 + p * 0.70, 'SDF'), fitOpts);
-      } else {
-        out = NS.baseSdf.blankShape(res); // 仅底座导出：空白图案场（图案层不出现）
+      /* 1. 逐项生成高分辨率 SDF（可见图案） */
+      const items = (state.patternItems || []).filter(p => p.visible !== false);
+      const sdfs = [];
+      const fitOpts = state.base.enabled ? { baseRadiusScale: 1 } : null;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        const sdf = it.effectiveMode === 'stroke'
+          ? await NS.strokeSdf.generate(it.parsed, res,
+            p => NS.ui.setProgress(0.05 + ((i + p) / Math.max(1, items.length)) * 0.70, 'SDF'), fitOpts)
+          : await NS.sdf.generate(it.parsed, it.geom, res,
+            p => NS.ui.setProgress(0.05 + ((i + p) / Math.max(1, items.length)) * 0.70, 'SDF'), fitOpts);
+        sdfs.push(sdf);
       }
+      const out = sdfs[0] || NS.baseSdf.blankShape(res);
 
       /* 1.5 底座 SDF（固定规范半径，图层大小由 baseTransform.scale 的 UV 变换实现） */
       let baseOut = null;
@@ -305,74 +339,37 @@
           p => NS.ui.setProgress(0.75 + p * 0.10, '底座'));
       }
 
-      /* 2. 上传 SDF 纹理（图案 + 底座双 sampler）+ 同步 uniform */
+      /* 2. 上传各图案纹理 + 底座双 sampler */
       NS.ui.setStatus(`导出：渲染着色（${res}²）…`);
       NS.ui.setProgress(0.85, '渲染');
       await new Promise(r => setTimeout(r, 30));
 
-      if (exportTexture) { exportTexture.destroy(true); exportTexture = null; }
-      exportTexture = PIXI.Texture.fromBuffer(out.pixels, out.res, out.res, {
-        scaleMode: PIXI.SCALE_MODES.LINEAR,
-        mipmap: PIXI.MIPMAP_MODES.ON,
-        alphaMode: PIXI.ALPHA_MODES.NPM,
-      });
-      /* SDF 以独立 sampler 传入滤镜（精灵保持纯白贴图），避免预乘 alpha 破坏数据通道 */
-      exportFilter.uniforms.uSdfTex = exportTexture;
       if (exportBaseTexture) { exportBaseTexture.destroy(true); exportBaseTexture = null; }
       if (baseOut) {
         exportBaseTexture = PIXI.Texture.fromBuffer(baseOut.pixels, baseOut.res, baseOut.res, {
-          scaleMode: PIXI.SCALE_MODES.LINEAR,
-          mipmap: PIXI.MIPMAP_MODES.ON,
-          alphaMode: PIXI.ALPHA_MODES.NPM,
+          scaleMode: PIXI.SCALE_MODES.LINEAR, mipmap: PIXI.MIPMAP_MODES.ON, alphaMode: PIXI.ALPHA_MODES.NPM,
         });
       }
-      exportFilter.uniforms.uBaseSdfTex = exportBaseTexture || PIXI.Texture.WHITE;
-      /* 导入图案彩色基色（P0-1）：上传 albedo 纹理，供导出着色一致 */
-      if (exportAlbedoTexture) { exportAlbedoTexture.destroy(true); exportAlbedoTexture = null; }
-      if (out.albedo) {
-        exportAlbedoTexture = PIXI.Texture.fromBuffer(out.albedo, out.res, out.res, {
-          scaleMode: PIXI.SCALE_MODES.LINEAR,
-          mipmap: PIXI.MIPMAP_MODES.ON,
-          alphaMode: PIXI.ALPHA_MODES.NPM,
-        });
-      }
-      exportFilter.uniforms.uAlbedoTex = exportAlbedoTexture || PIXI.Texture.WHITE;
-      /* 区域填色贴图：区域图固定 1024²，与导出 SDF 分辨率无关（UV 仿射在 syncUniforms 内按 out.fit 换算） */
-      if (exportPaintTexture) { exportPaintTexture.destroy(true); exportPaintTexture = null; }
-      if (state.region && state.fill && state.fill.on) {
-        const paint = NS.regionFill.rasterizePaint(state.region, state.fill.fills);
-        if (paint) {
-          exportPaintTexture = PIXI.Texture.fromBuffer(paint.pixels, paint.res, paint.res, {
-            scaleMode: PIXI.SCALE_MODES.LINEAR,
-            mipmap: PIXI.MIPMAP_MODES.ON,
-            alphaMode: PIXI.ALPHA_MODES.NPM,
-          });
-        }
-      }
-      exportFilter.uniforms.uPaintTex = exportPaintTexture || PIXI.Texture.WHITE;
-      /* 区域 id 贴图 + 颜色覆盖贴图（P1 区域级编辑）：与 SDF 分辨率无关，独立 sampler + NPM 直通 */
-      if (exportRegionIdTexture) { exportRegionIdTexture.destroy(true); exportRegionIdTexture = null; }
-      if (exportRegionColorTexture) { exportRegionColorTexture.destroy(true); exportRegionColorTexture = null; }
-      if (state.regionGraph) {
-        const idOut = NS.regionize.idPixels(state.regionGraph);
-        exportRegionIdTexture = PIXI.Texture.fromBuffer(idOut.pixels, idOut.res, idOut.res, { scaleMode: PIXI.SCALE_MODES.NEAREST, mipmap: PIXI.MIPMAP_MODES.OFF, alphaMode: PIXI.ALPHA_MODES.NPM });
-        const cOut = NS.regionize.colorOverridePixels(state.regionGraph);
-        exportRegionColorTexture = PIXI.Texture.fromBuffer(cOut.pixels, cOut.res, cOut.res, { scaleMode: PIXI.SCALE_MODES.NEAREST, mipmap: PIXI.MIPMAP_MODES.OFF, alphaMode: PIXI.ALPHA_MODES.NPM });
-      }
-      exportFilter.uniforms.uIdTex = exportRegionIdTexture || PIXI.Texture.WHITE;
-      exportFilter.uniforms.uRegionColorTex = exportRegionColorTexture || PIXI.Texture.WHITE;
-      /* 区域 LUT 纹理（256×2：高度行 + 材质预设行），与预览同一份像素数据（NEAREST 关 mipmap 保字节精确）。
-       * 始终生成：regionGraph 为空时仍需 6 条材质预设行，供文本/区域材质槽采样。 */
-      if (exportRegionLutTexture) { exportRegionLutTexture.destroy(true); exportRegionLutTexture = null; }
-      const lutOut = NS.regionize.regionLutPixels(state.regionGraph, state.mat);
-      exportRegionLutTexture = PIXI.Texture.fromBuffer(lutOut.pixels, lutOut.res, lutOut.height, { scaleMode: PIXI.SCALE_MODES.NEAREST, mipmap: PIXI.MIPMAP_MODES.OFF, alphaMode: PIXI.ALPHA_MODES.NPM });
-      exportFilter.uniforms.uRegionLut = exportRegionLutTexture;
-      /* 文本 Pass 的材质 LUT 必须一起下发：exportTextFilter 有独立的 uniforms，
-       * 只喂 exportFilter 会让导出图里的文字材质停在 WHITE 占位纹理（= 材质全错）。 */
-      if (exportTextFilter) exportTextFilter.uniforms.uRegionLut = exportRegionLutTexture;
       const baseTex = exportBaseTexture || PIXI.Texture.WHITE;
       exportBaseFilter.uniforms.uBaseSdfTex = baseTex;
-      exportFilter.uniforms.uBaseSdfTex = baseTex;
+
+      alignExportPatterns(items.length);
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        setExportPatternItem(i, {
+          sdf: sdfs[i],
+          paint: (it.fill && it.fill.on) ? NS.regionFill.rasterizePaint(it.region, it.fill.fills) : null,
+          idOut: it.regionGraph ? NS.regionize.idPixels(it.regionGraph) : null,
+          colorOut: it.regionGraph ? NS.regionize.colorOverridePixels(it.regionGraph) : null,
+          lutOut: NS.regionize.regionLutPixels(it.regionGraph, state.mat),
+        });
+        exportPatternSlots[i].filter.uniforms.uBaseSdfTex = baseTex;
+      }
+      /* 文本 Pass 的材质 LUT（材质预设行全局，区域高度行取首图案） */
+      if (exportRegionLutTexture) { exportRegionLutTexture.destroy(true); exportRegionLutTexture = null; }
+      const lutOut = NS.regionize.regionLutPixels(items[0] && items[0].regionGraph, state.mat);
+      exportRegionLutTexture = PIXI.Texture.fromBuffer(lutOut.pixels, lutOut.res, lutOut.height, { scaleMode: PIXI.SCALE_MODES.NEAREST, mipmap: PIXI.MIPMAP_MODES.OFF, alphaMode: PIXI.ALPHA_MODES.NPM });
+      if (exportTextFilter) exportTextFilter.uniforms.uRegionLut = exportRegionLutTexture;
 
       /* 文本层：导出侧独立重烘（与预览同一套 text-layers / text-bake 代码，保证所见即所得），
        * 再合成成**一张** RGBA（R=遮罩/G=材质槽/B=高度/A=有无），与预览的 atlas 同构。
@@ -426,22 +423,29 @@
           scaleMode: PIXI.SCALE_MODES.LINEAR, alphaMode: PIXI.ALPHA_MODES.NPM,
         })
         : PIXI.Texture.WHITE;
-      exportFilter.uniforms.uBaseInnerTex = exportTextFilter.uniforms.uBaseInnerTex;
+      const baseInnerTex = exportTextFilter.uniforms.uBaseInnerTex;
+      for (const s of exportPatternSlots) s.filter.uniforms.uBaseInnerTex = baseInnerTex;
 
-      [exportSprite, exportBaseSprite, exportTextSprite].forEach(s => {
-        s.width = res;
-        s.height = res;
-      });
+      [exportBaseSprite, exportTextSprite].forEach(s => { s.width = res; s.height = res; });
+      for (const s of exportPatternSlots) { s.sprite.width = res; s.sprite.height = res; }
       /* 图层显隐跟随（所见即所得） */
-      exportSprite.visible = state.patternVisible !== false;
+      for (let i = 0; i < exportPatternSlots.length; i++) exportPatternSlots[i].sprite.visible = items[i].visible !== false;
       exportBaseSprite.visible = !!state.base.enabled && state.baseVisible !== false;
       exportTextSprite.visible = state.textVisible !== false && textSlots.length > 0;
       exportRenderer.resize(res, res);
 
-      NS.shader.syncUniforms(exportFilter.uniforms, state, out, { aaPx: 1.3, time: 1.0, base: baseOut });
-      /* 导出一致性（Task 9）：强制清除选中/悬浮描边，避免选中区域时导出 PNG 带橙色描边 */
-      exportFilter.uniforms.uSelectedId = 0;
-      exportFilter.uniforms.uHoverId = 0;
+      for (let i = 0; i < items.length; i++) {
+        /* 与预览同一口径：图案层整体变换 × 单项变换 合成后下发
+         * （main 注入 worldTransform；缺省时退回单项 transform，兼容旧调用） */
+        const wt = (opts && typeof opts.worldTransform === 'function')
+          ? opts.worldTransform(items[i])
+          : items[i].transform;
+        const world = Object.assign({}, items[i], { transform: wt || items[i].transform });
+        NS.shader.syncUniforms(exportPatternSlots[i].filter.uniforms, state, sdfs[i], { aaPx: 1.3, time: 1.0, base: baseOut, item: world });
+        /* 导出一致性（Task 9）：强制清除选中/悬浮描边 */
+        exportPatternSlots[i].filter.uniforms.uSelectedId = 0;
+        exportPatternSlots[i].filter.uniforms.uHoverId = 0;
+      }
       NS.shader.syncUniforms(exportBaseFilter.uniforms, state, out, { aaPx: 1.3, time: 1.0, base: baseOut });
       NS.shader.syncUniforms(exportTextFilter.uniforms, state, out, { aaPx: 1.3, time: 1.0, base: baseOut });
       NS.shader.syncTextLayers(exportTextFilter.uniforms, state.textLayers);
@@ -469,7 +473,9 @@
       if (extFn) {
         ext = extFn(baseOut);
       } else {
-        ext = NS.renderer.extentOf(state.patternTransform, 0.5);
+        const wt0 = (items[0] && opts && typeof opts.worldTransform === 'function')
+          ? opts.worldTransform(items[0]) : (items[0] && items[0].transform);
+        ext = NS.renderer.extentOf(wt0 || { x: 0, y: 0, scale: 1, rotation: 0 }, 0.5);
         if (baseOut) {
           const r = Math.max(0.05, baseOut.badgeRadiusPx / baseOut.res);
           const e2 = NS.renderer.extentOf(state.baseTransform, r);
@@ -493,11 +499,11 @@
         viewScale: [1 / span, 1 / span],
         viewOffset: [0.5 - ccx / span, 0.5 - ccy / span],
       };
-      [exportFilter.uniforms, exportBaseFilter.uniforms, exportTextFilter.uniforms].forEach(u => {
+      const allUniforms = [exportBaseFilter.uniforms, exportTextFilter.uniforms];
+      for (const s of exportPatternSlots) allUniforms.push(s.filter.uniforms);
+      allUniforms.forEach(u => {
         NS.shader.frameUniforms(u, frameCtx);
       });
-      /* 填色开关以「本次是否真的上传了纹理」为准，避免占位白纹理被当成填色 */
-      exportFilter.uniforms.uPaintOn = exportPaintTexture ? 1 : 0;
 
       /* 3. 渲染到离屏纹理并提取像素（渲染目标按 NPM 直通，输出直通 alpha） */
       const rt = PIXI.RenderTexture.create({ width: res, height: res, resolution: 1 });
