@@ -51,28 +51,33 @@ ok(/Mat matInherit\(\)/.test(body) && /matLutFetch\(7\.0, 0\.0\)/.test(body), 'm
 ok(!/uRegionLut = regionLutTexture \|\| PIXI\.Texture\.WHITE/.test(renderer) &&
   !/uRegionLut = exportRegionLutTexture \|\| PIXI\.Texture\.WHITE/.test(exporter), 'LUT 不再回落 WHITE 占位（构造期占位除外）');
 
-/* ---------- ③ 着色单点 ---------- */
-ok(/Mat textMatFor\(float slot, vec4 C\)/.test(body), 'textMatFor 单点');
-ok(/vec3 textShade\(vec2 badgeUv, vec2 luv, float dPx, float slot, float seed, Mat mt\)/.test(body), 'textShade 单点（2026-12-03 平面配色签名）');
-const shadeCalls = (body.match(/textShade\(/g) || []).length;
-ok(shadeCalls >= 3, 'textShade 定义 1 次 + 两 Pass 各调用（≥3，实际 ' + shadeCalls + '）');
-ok((body.match(/textMatFor\(/g) || []).length >= 3, 'textMatFor 被两 Pass 使用');
-ok(!/vec3 col = baseCol \* \(0\.78 \+ 0\.22/.test(body) || /slot >= 6\.5/.test(body), '文本 Pass 的纯平涂只用于 slot 7 分支');
+/* ---------- ③ 着色单点 ----------
+ * 2026-12-03 v2：文本不再借道图案层材质（textMatFor / textShade 已随统一片元的
+ * 文本分支一起删除），改为「特征色 + ramp5 径向渐变」。下面锁定 v2 的对应不变量：
+ * ramp5 只定义一次、材质解析只有一个入口、渐变参数来自材质表。 */
+const tfrag = html.match(/<script type="x-shader\/x-fragment" id="text-fragment-shader">([\s\S]*?)<\/script>/)[1];
+const tbody = tfrag.replace(/\/\*[\s\S]*?\*\//g, ' ');
+ok((tbody.match(/vec3 ramp5\(/g) || []).length === 1, 'ramp5 在文本片元中只定义一次');
+ok((tbody.match(/vec3 featureColor\(/g) || []).length === 1, 'featureColor 只定义一次（色表唯一入口）');
+ok(/const float MAT_STRIDE = 5\.0;/.test(tbody) && /const float LUT_W = 256\.0;/.test(tbody),
+  '文本片元的色表步长需与 js/text-materials.js 一致（STRIDE=5 / LUT_W=256）');
+ok(/uColorLut/.test(tbody) && /uTextMatIdTex/.test(tbody), '文本片元按材质索引查特征色表');
+/* 图层的旧材质路径确实已经不在图案片元里了（防止误以为还在用） */
+ok(!/Mat textMatFor\(float slot, vec4 C\)\s*\{/.test(body), '图案片元不再定义 textMatFor（v2 已解耦）');
 
 /* ---------- ④ 光照同源 ---------- */
 ok(/function frameUniforms\(u, ctx\)/.test(shader), 'shader 导出 frameUniforms');
 ok(/NS\.shader\.frameUniforms\(u, ctx\)/.test(renderer), 'renderer.tick 经 frameUniforms');
 ok(/NS\.renderer\.setLightProvider\(lightProviderCtx\)/.test(main), 'main 注入 lightProvider');
 ok(/NS\.shader\.frameUniforms\(u, frameCtx\)/.test(exporter), '导出经 frameUniforms');
-ok(/uTextNormalKernel = kernel/.test(shader) && /2\.0 \* res \/ 2048/.test(shader), 'uTextNormalKernel 按分辨率写入');
 
-/* ---------- ⑤ 逃生阀 ---------- */
-ok((body.match(/if \(uTextMatOn < 0\.5\) slot = 7\.0;/g) || []).length === 2, 'uTextMatOn=0 时两 Pass 都强制平涂');
-ok(/uTextMatOn: 1/.test(shader), 'createUniforms 默认开启材质');
-ok(/matOn: state\.textMatOn !== false/.test(main), 'main 把 textMatOn 传给 textMatUniforms');
+/* ---------- ⑤ 逃生阀（v2：uMatOn） ---------- */
+ok(/bool useMat = \(uMatOn > 0\.5\)/.test(tbody), 'uMatOn=0 时文本走纯色（逃生阀）');
+ok(/uMatOn: 1/.test(shader), 'createTextUniforms 默认开启材质渐变');
+ok(/matOn: state\.textMatOn !== false/.test(main), 'main 把 textMatOn 传给 syncTextGradientUniforms');
 
-/* ---------- ⑥ 线稿预览语义（D11） ---------- */
-ok(/if \(uUnlit > 0\.5\) \{\s*return mt\.baseColor \*/.test(body), 'unlit 下只输出材质基色 + 倒角明暗');
+/* ---------- ⑥ 线稿预览语义（D11，v2） ---------- */
+ok(/\(uUnlit < 0\.5\)/.test(tbody), 'unlit 下不做材质渐变（只出纯色，与线稿预览语义一致）');
 
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

@@ -29,6 +29,10 @@ const shader = read('js/shader.js');
 const ui = read('js/ui.js');
 const frag = html.match(/<script type="x-shader\/x-fragment" id="badge-fragment-shader">([\s\S]*?)<\/script>/)[1];
 const body = frag.replace(/\/\*[\s\S]*?\*\//g, ' ');
+/* 2026-12-03 v2：文本 Pass 拆成独立片元，阴影实现随之搬过去（函数名 shadowMask，
+ * 光向用 uLightDir2 以免引用图案层的 uLightDir）。文本断言一律查这份。 */
+const tFrag = html.match(/<script type="x-shader\/x-fragment" id="text-fragment-shader">([\s\S]*?)<\/script>/)[1];
+const tbody = tFrag.replace(/\/\*[\s\S]*?\*\//g, ' ');
 
 /* ---------- ① 参数链路 ---------- */
 ok(/const sp = NS\.textShadow\.params\(state\.textShadow\)/.test(main), 'main 用 NS.textShadow.params 换算（单参）');
@@ -36,15 +40,16 @@ ok(/u\.uTextShadowMaxDist = sp\.maxDistPx/.test(main) && /u\.uTextShadowOffset =
 ok(/uTextShadowMaxDist: 48/.test(shader), 'uniform 默认 maxDist 48');
 
 /* ---------- ② 单层偏移实现 ---------- */
-ok(/float textShadowMask\(vec2 uv\)/.test(body), 'textShadowMask 单参函数');
-ok(/uTextShadowMaxDist \* hl/.test(body), '距离 = maxDist × cos(仰角)（hl = |L.xy|）');
-ok(/-h \/ hl/.test(body), '方向 = −normalize(uLightDir.xy)');
-ok(/uv - dir \* distUv/.test(body), '单次采样 uv − dir·distUv');
-ok((body.match(/textShadowMask\(/g) || []).length >= 3, 'textShadowMask 定义 + 两 Pass 调用（≥3）');
-ok(!/textShadowTrace/.test(body) && !/textShadowProj/.test(body), 'ray-march/textShadowProj 已移除');
+ok(/float shadowMask\(vec2 uv\)/.test(tbody), 'shadowMask 单参函数（文本片元内）');
+ok(/uTextShadowMaxDist \* hl/.test(tbody), '距离 = maxDist × cos(仰角)（hl = |L.xy|）');
+ok(/-h \/ max\(hl, 1e-4\)/.test(tbody) || /-h \/ hl/.test(tbody), '方向 = −normalize(uLightDir2)');
+ok(/uv - dir \* distUv/.test(tbody), '单次采样 uv − dir·distUv');
+ok(!/textShadowTrace/.test(tbody) && !/textShadowProj/.test(tbody), 'ray-march/textShadowProj 已移除');
 
 /* ---------- ③ 光照源 ---------- */
 ok(/uLightDir/.test(frag) && /frameUniforms/.test(shader), 'uLightDir 由 frameUniforms 写入');
+/* 文本层用自己的 uLightDir2，但必须由同一个 frameUniforms/lightProvider 喂（否则阴影不跟指针动） */
+ok(/uLightDir2/.test(tbody) && /uLightDir2/.test(shader), '文本阴影光向 uLightDir2 由 shader.js 下发');
 ok(/lightProviderCtx|lightDirFromPointer\(src\.px, src\.py\)/.test(main), '光向与图案层同源');
 
 /* ---------- ④ UI ---------- */

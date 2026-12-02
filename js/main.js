@@ -540,7 +540,8 @@
     syncPatterns();
     /* 底板 Pass：与图案层同源同步（uPass 在建 Filter 时固定） */
     NS.shader.syncUniforms(NS.renderer.baseUniforms, state, blank, { base: state.baseSdf });
-    /* 文本 Pass：同源同步（纹理由 syncTextPass 绑定；这里只刷标量与相机） */
+    /* 文本 Pass：同源同步（纹理由 syncTextPass 绑定；这里只刷标量与相机）。
+     * 文本层是独立片元、只读自己的 4 张纹理，不做底板裁切（用户选择「不做裁切」）。 */
     const tu = NS.renderer.textUniforms;
     NS.shader.syncUniforms(tu, state, blank, { base: state.baseSdf });
     NS.shader.syncTextLayers(tu, state.textLayers);
@@ -858,6 +859,8 @@
    * 若该层不是当前激活层，就没有任何路径触发重烘，缩略图会把旧位图按新 rect 拉变形。
    * 约束：不写历史、不调 sync()（否则会形成 sync → 缩略图 → 补烘 的循环），重入直接放弃。 */
   let boxBakeBusy = false;
+  /* 特征色表是否已上传到 GPU（材质表是静态的，上传一次就够） */
+  let colorLutUploaded = false;
   function syncBoxBake(layerId, boxId) {
     if (boxBakeBusy) return null;
     const l = findTextLayer(layerId);
@@ -886,10 +889,60 @@
     const prev = state.textAtlas;
     if (prev && prev.sig === out.sig) {
       NS.renderer.setTextTexture(prev);
+      /* 签名不变只说明几何/内容没变；材质索引图可能仍在 prev 上（v2 恒产出），
+       * 但 prev.matId 属于上一轮 atlas，要确保它已绑上。 */
+      syncAtlasMatId(prev);
       return prev;
     }
     state.textAtlas = out;
-    NS.renderer.setTextTexture(out);
+    NS.renderer.setTextTexture(out);   /* 主纹理与 matId 一起绑（renderer 内部处理 out.matId） */
+    state.atlasMatId = out.matId || null;
+    return out;
+  }
+
+  /* 签名复用路径专用：主纹理没重建，但 matId 索引图仍需确保已绑上。 */
+  function syncAtlasMatId(atlas) {
+    if (!NS.renderer.setTextMatIdTexture) return;
+    const m = atlas && atlas.matId;
+    if (m && m.pixels) {
+      NS.renderer.setTextMatIdTexture(m);
+      state.atlasMatId = m;
+    }
+  }
+
+  /**
+   * 当前文本渐变参数（2026-12-03 v2）。
+   *
+   * 取「活动文本框」的材质默认值，再叠加框级覆盖（gradBoost）。
+   * 多个框材质不同时，片元按像素查材质索引（uTextMatIdTex），
+   * 这里的 strength/contrast 是全局兜底值 —— 取第一个有材质的框即可。
+   *
+   * @returns {{halfPx:number, strength:number, contrast:number, bias:number}}
+   */
+  function currentGradientParams() {
+    const out = { halfPx: 12, strength: 1, contrast: 1, bias: 0 };
+    const tl = NS.textMaterials;
+    const layers = state.textLayers || [];
+    /* 笔画半宽：优先用活动框，其次任意有烘焙结果的框 */
+    const l = findTextLayer(state.textSelection) || layers.find(x => x && x.visible !== false) || layers[0];
+    const b = l ? activeBox(l) : null;
+    let mat = null;
+    if (b) {
+      const bm = state.boxBaked[boxKey(l.id, b.id)];
+      if (bm && bm.halfWidthPx > 0) out.halfPx = bm.halfWidthPx;
+      if (b.matId && tl) {
+        const idx = tl.indexOf(b.matId);
+        if (idx >= 0) mat = tl.TEXT_MATERIALS[idx];
+      }
+    }
+    if (mat) {
+      out.strength = mat.gradStrength != null ? mat.gradStrength : 1;
+      out.contrast = mat.gradContrast != null ? mat.gradContrast : 1;
+    }
+    /* 框级立体强度覆盖 */
+    if (b && b.gradBoost != null) {
+      out.strength = Math.min(4, Math.max(0.25, Number(b.gradBoost) || 1));
+    }
     return out;
   }
 
@@ -897,6 +950,12 @@
   function syncTextPass() {
     if (!NS.renderer || !NS.renderer.textUniforms) return;
     const u = NS.renderer.textUniforms;
+    /* 特征色表（256×1，每材质 5 个 texel）只依赖静态材质表，上传一次即可。
+     * 片元按 uTextMatIdTex 的索引 ×5 去查这 5 个特征色。 */
+    if (!colorLutUploaded && NS.textMaterials && NS.renderer.setTextColorLut) {
+      NS.renderer.setTextColorLut(NS.textMaterials.colorLutPixels());
+      colorLutUploaded = true;
+    }
     const slots = NS.shader.syncTextLayers(u, state.textLayers);
     state.shaderTextSlots = slots;
     /* 文本阴影：单层灰色复制偏移，在唯一的文本 uniform 汇点下发。
@@ -907,10 +966,20 @@
     u.uTextShadowAlpha = sp.alpha;
     u.uTextShadowColor = sp.color;
     u.uTextShadowOffset = sp.offsetUv;
-    /* 文本材质标量（S2-5）：材质总开关 + 法线核 + atlas 边长（纯函数，可单测） */
-    NS.shader.textMatUniforms(u, {
-      res: state.textAtlasRes || TEXT_ATLAS_FALLBACK,
+    /* 文本渐变参数（2026-12-03 v2）：材质总开关 + 笔画半宽 + 立体强度/对比/偏移。
+     * 取代旧的 textMatUniforms（它写的是 v1 已有的 uTextMatOn/uTextNormalKernel，
+     * 这两个字段在 v2 独立文本片元里已不存在）。 */
+    const gm = currentGradientParams();
+    NS.shader.syncTextGradientUniforms(u, {
       matOn: state.textMatOn !== false,
+      halfPx: gm.halfPx,
+      strength: gm.strength,
+      contrast: gm.contrast,
+      bias: gm.bias,
+      unlit: state.unlit,
+      /* 阴影方向必须与渲染器 tick 下发的光向同源（provider），否则拖光照时阴影不动 */
+      lightDir: (NS.renderer.currentLightDir && NS.renderer.currentLightDir())
+        || NS.lighting.lightDirFromPointer(state.light.px, state.light.py),
     });
     if (!slots.length) {
       state.textAtlas = null;
@@ -1631,6 +1700,45 @@
     }
     const suffix = count > 1 ? '（' + count + ' 个文本框）' : '';
     NS.ui.toast('文本材质已切换为「' + name + '」' + suffix);
+  }
+
+  /**
+   * 应用文字材质（2026-12-03 v2）。
+   *
+   * 与 v1 的 setMaterialSlot 的差别：材质不再借道「图案层材质 LUT 槽位」，
+   * 而是写 box.matId（字符串），由 atlas 产出每像素索引图 + 5 个特征色做径向渐变。
+   * 所以这里**不需要** applyRegionTextures（图案层），也不重烘字形。
+   *
+   * @param {string|null} matId 目标材质 id（null = 无材质，纯色）
+   * @returns {object|null} 文本层
+   */
+  function applyTextMaterialId(matId) {
+    const l = findTextLayer(state.textSelection);
+    const b = l ? activeBox(l) : null;
+    if (!b) {
+      if (NS.ui && NS.ui.toast) NS.ui.toast('请先选中一个文本框', true);
+      return null;
+    }
+    const selIds = (state.selectedBoxIds || []).filter(x => l.boxes.some(o => o.id === x));
+    const targets = selIds.length > 1 ? l.boxes.filter(box => selIds.includes(box.id)) : [b];
+    let last = null;
+    for (const box of targets) last = NS.textLayers.setTextMaterialId(box, matId);
+    syncLayerMirror(l);
+    /* 索引图跟着 atlas 走：材质变了必须重合成，否则片元查的还是旧索引 */
+    state.textAtlas = null;
+    syncTextPass();
+    sync();
+    NS.ui.updateTextPanel();
+
+    /* 提示以**实际写入结果**为准（v1 教训：materialFx 残留导致「选了没反应」却提示成功） */
+    const tl = NS.textMaterials;
+    const name = (!last || !tl) ? '无材质（纯色）'
+      : (tl.TEXT_MATERIALS.find(m => m.id === last) || {}).name || last;
+    if (NS.ui && NS.ui.toast) {
+      const suffix = targets.length > 1 ? '（' + targets.length + ' 个文本框）' : '';
+      NS.ui.toast('文字材质：' + name + suffix);
+    }
+    return l;
   }
 
   function setTextParam(id, key, val) {
@@ -3806,6 +3914,10 @@
       if (id !== 'pattern' && id !== 'base') setTextParam(id, 'name', name);
     },
     onSetTextParam(id, key, val) { return withHistory('改' + key, () => setTextParam(id, key, val), { merge: true }); },
+    /* 文字材质（v2）：下拉选 matId 字符串，一次事务、只改材质字段 */
+    onTextMaterialId(matId) {
+      return withHistory('改文字材质', () => applyTextMaterialId(matId), { merge: true });
+    },
     /* 材质同步（F2）：'layer' = 同层其余框；'all' = 全部文本层的全部框。一次事务、只改材质 */
     onSyncTextMaterial(layerId, scope) {
       return withHistory('同步材质', () => syncTextMaterial(layerId, scope));

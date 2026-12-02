@@ -84,38 +84,52 @@ for (const id of identifiers) {
 ok(unknown.length === 0, '所有 u* uniform 均已声明' + (unknown.length ? '：' + unknown.join(', ') : ''));
 
 const uniformDecls = new Set(Array.from(src.matchAll(/^\s*uniform\s+\w+\s+([A-Za-z_][A-Za-z0-9_]*)/gm), x => x[1]));
-ok(uniformDecls.has('uTextTex') && uniformDecls.has('uTextOn'), '文本层 uniform 已声明（单张合成图 + 开关）');
-ok(/vec2 tc = badgeUv;/.test(body), '文本采样 UV = badgeUv（与图案 puv 同域）');
-ok(!/clamp\(textAtlasUv/.test(body), '文本不 clamp（clamp 会拉成竖条）');
-ok(/uPass > 1\.5[\s\S]{0,600}badgeUv\.x < 0\.0 \|\| badgeUv\.x > 1\.0/.test(body), '文本 Pass 与图案一致在 badge 0..1 外丢弃');
-ok(!/TEXT_PAD_UV|uvToAtlas/.test(body), '无外扩/留边残留');
-ok(/uniform\s+float\s+uTextTexSize/.test(src), '文本分辨率 uniform uTextTexSize 已声明');
-/* 2026-12-03 平面化：文本不再走「高度场差分求法线」，uTextNormalKernel 仅保留 uniform（不再消费） */
-ok(/uniform\s+float\s+uTextNormalKernel/.test(src), 'uTextNormalKernel 仍在 uniform 表（兼容旧快照 / 既有测试）');
-ok(!/uTextNormalKernel\s*\/\s*max\(uTextTexSize/.test(body), '文本 Pass 不再用法线核做差分（改平面配色）');
-ok(/flatShade\s*\(/.test(body) && /flatRamp\s*\(/.test(body), '文本改走 flatShade / flatRamp 平面配色');
-/* 平涂分支判据必须是"恰好 7"：用 >=6.5 会把新增的槽 9（木制）误判成平涂 */
-ok(/slot\s*>\s*6\.5\s*&&\s*slot\s*<\s*7\.5/.test(body), '平涂分支判据为 slot ∈ (6.5, 7.5)（不吞掉槽 9）');
-ok(/uniform\s+float\s+uTextShadowOn/.test(src), 'uTextShadowOn 已声明');
-/* 单层阴影：最大偏移距离 + alpha + 颜色 + 偏移（旧 LenMax/LenScale/Blur/LightOn 已删除） */
-ok(/uniform\s+float\s+uTextShadowMaxDist/.test(src), 'uTextShadowMaxDist 已声明');
-ok(/uniform\s+vec2\s+uTextShadowOffset/.test(src), 'uTextShadowOffset 已声明');
-ok(/uniform\s+float\s+uTextMatOn/.test(src), 'uTextMatOn 已声明（S2-5）');
-ok(!/uniform\s+float\s+uTextShadowLen\s*;/.test(src) && !/uniform\s+float\s+uTextShadowSoft\s*;/.test(src), '旧 uTextShadowLen/Soft 已删除');
-ok(!/uTextShadowLenMax/.test(src) && !/uTextShadowBlur/.test(src) && !/uTextShadowLightOn/.test(src), '旧纵深 uniform 已删除');
-ok(/uniform\s+float\s+uTextShadowAlpha/.test(src), 'uTextShadowAlpha 已声明');
-ok(/uniform\s+vec3\s+uTextShadowColor/.test(src), 'uTextShadowColor 已声明');
-ok(/slot\s*>\s*6\.5\s*&&\s*slot\s*<\s*7\.5/.test(body), '文本 Pass 存在平涂无材质分支（且不吞掉槽 9）');
-ok(/textShade\(/.test(body) && /textMatFor\(/.test(body), '文本 Pass 走 textShade/textMatFor（六材质 + inherit）');
-ok(/float textShadowMask\(vec2 uv\)/.test(body) && /-h \/ hl/.test(body), '单层阴影 textShadowMask（方向由主光派生）');
-ok(/uTextShadowMaxDist \* hl/.test(body), '距离 = maxDist × cos(仰角)');
-ok(!/textShadowAt\(/.test(body), '旧 9 点环形 textShadowAt 已移除');
+/* 文本层 uniform 已迁到独立片元（v2），下面对 tsrc 校验。此处只确认图案片元
+ * 已不再声明 uTextTex（sampler 名额紧张：WebGL1 只保证 8 个纹理单元）。 */
+ok(!/uniform\s+sampler2D\s+uTextTex\s*;/.test(src), '图案片元不再声明文本采样器（把纹理单元让出来）');
+/* ===== 2026-12-03 v2：文本 Pass 已迁到独立片元 #text-fragment-shader =====
+ * 下面这些结构断言原本 grep 图案片元；文本逻辑搬走后必须改指新片元，
+ * 否则它们要么永远失败（结构已不存在），要么更糟：对着一段死代码「通过」。 */
+const tm = html.match(/<script type="x-shader\/x-fragment" id="text-fragment-shader">([\s\S]*?)<\/script>/);
+ok(!!tm, '找到文本片元着色器 script 块（#text-fragment-shader）');
+const tsrc = tm ? tm[1] : '';
+const tbody = tsrc.replace(/\/\*[\s\S]*?\*\//g, ' ');
+ok(/texture2D\(uTextTex,\s*badgeUv\)/.test(tbody), '文本采样 UV = badgeUv（与图案 puv 同域）');
+ok(!/clamp\(textAtlasUv/.test(tbody), '文本不 clamp（clamp 会拉成竖条）');
+ok(/badgeUv\.x < 0\.0 \|\| badgeUv\.x > 1\.0/.test(tbody), '文本 Pass 与图案一致在 badge 0..1 外丢弃');
+ok(!/TEXT_PAD_UV|uvToAtlas/.test(tbody), '无外扩/留边残留');
+/* 文本层刻意**不做**底板裁切（用户 2026-12-03 决定）：保持只读自己的 4 张纹理、
+ * 不依赖图案层的 SDF 管线。文字允许溢出底座。 */
+ok(!/uBaseSdfTex|uBaseClip|txClipDist/.test(tbody), '文本片元不依赖底板裁切（独立管线）');
+/* 细化：文本不再差分离场求法线 —— 立体感完全来自材质的深浅 */
+ok(!/uTextNormalKernel\s*\/\s*max\(uTextTexSize/.test(tbody), '文本 Pass 不用法线核做差分（立体感来自材质深浅）');
+ok(/ramp5\s*\(/.test(tbody), '文本改走 ramp5 特征色渐变');
+ok(/uTextShadowOn/.test(tbody), 'uTextShadowOn 在文本片元中声明');
+/* 单层阴影：最大偏移距离 + alpha + 颜色 + 偏移（旧 LenMax/LenScale/Blur/LightOn 已删除）
+ * 2026-12-03 v2：这些 uniform 属于文本片元，必须查 tsrc 而不是图案片元的 src。 */
+ok(/uniform\s+float\s+uTextShadowMaxDist/.test(tsrc), 'uTextShadowMaxDist 已声明');
+ok(/uniform\s+vec2\s+uTextShadowOffset/.test(tsrc), 'uTextShadowOffset 已声明');
+ok(/uniform\s+float\s+uMatOn/.test(tsrc), 'uMatOn 已声明（材质渐变总开关，v2 起取代 uTextMatOn）');
+ok(!/uniform\s+float\s+uTextShadowLen\s*;/.test(tsrc) && !/uniform\s+float\s+uTextShadowSoft\s*;/.test(tsrc), '旧 uTextShadowLen/Soft 已删除');
+ok(!/uTextShadowLenMax/.test(tsrc) && !/uTextShadowBlur/.test(tsrc) && !/uTextShadowLightOn/.test(tsrc), '旧纵深 uniform 已删除');
+ok(/uniform\s+float\s+uTextShadowAlpha/.test(tsrc), 'uTextShadowAlpha 已声明');
+ok(/uniform\s+vec3\s+uTextShadowColor/.test(tsrc), 'uTextShadowColor 已声明');
+ok(/matIdx\s*<\s*250\.0/.test(tbody), '文本 Pass 存在「无材质 → 纯色」分支（哨兵 255，不吞掉 0 号材质）');
+ok(/ramp5\(/.test(tbody) && /featureColor\(/.test(tbody), '文本 Pass 走 ramp5/featureColor（特征色渐变）');
+/* 阴影实现在文本片元里叫 shadowMask，光向用 uLightDir2（不引用图案层的 uLightDir） */
+ok(/float shadowMask\(vec2 uv\)/.test(tbody) && /-h \/ max\(hl, 1e-4\)/.test(tbody), '单层阴影 shadowMask（方向由主光派生）');
+ok(/uTextShadowMaxDist \* hl/.test(tbody), '距离 = maxDist × cos(仰角)');
+ok(!/textShadowAt\(/.test(tbody), '旧 9 点环形 textShadowAt 已移除');
 ok(/uTextShadowMaxDist:\s*48/.test(fs.readFileSync(path.join(__dirname,'js','shader.js'),'utf8')) &&
    /uTextShadowAlpha:\s*0\.55/.test(fs.readFileSync(path.join(__dirname,'js','shader.js'),'utf8')), '阴影默认 maxDist 48 / alpha 0.55');
 ok(uniformDecls.has('uClipMode') && uniformDecls.has('uBaseInnerRange') && uniformDecls.has('uBaseInnerTex'), '裁切基准 uniform 已声明');
 /* 画布全域方案（S1-3）：三处底板裁切合并为 sharedClipDist 单点 */
+/* 画布全域方案（S1-3）：图案层三处底板裁切合并为 sharedClipDist 单点。
+ * 2026-12-03 v2：文本 Pass 拆出独立片元后，它用 txClipDist —— 两个函数必须是
+ * **同一套输入、同一套判据**，否则文字与图案的裁切基准会不一致。 */
 ok((body.match(/float sharedClipDist\(vec2 badgeUv\)/g) || []).length === 1, 'sharedClipDist 只定义一次');
-ok((body.match(/sharedClipDist\(badgeUv\)/g) || []).length >= 3, 'sharedClipDist 被文本/预览/图案三处调用（≥3 处）');
+ok((body.match(/sharedClipDist\(badgeUv\)/g) || []).length >= 1, '图案层调用 sharedClipDist');
+ok(!/txClipDist/.test(tbody), '文本层不做底板裁切（独立管线，只读自有纹理）');
 ok((body.match(/if \(uBaseClip < 0\.5 \|\| uClipMode > 1\.5\) return 1\.0;/g) || []).length === 1, '内联裁切条件只在 sharedClipDist 内出现一次');
 
 /* ---------- 4. 与 shader.js createUniforms 三方一致 ---------- */

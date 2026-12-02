@@ -354,6 +354,8 @@
     }
     return Object.assign({}, bm, {
       pixels: out, w, h,
+      /* 半宽是像素量：重采样后按宽度比例同步缩放 */
+      halfWidthPx: bm.halfWidthPx > 0 ? bm.halfWidthPx * (w / Math.max(1, bm.w)) : bm.halfWidthPx,
       color: colorOut ? { pixels: colorOut, w, h, res: Math.max(w, h) } : bm.color,
     });
   }
@@ -464,6 +466,35 @@
     return painted;
   }
 
+  /* 笔画半宽（2026-12-03 v2，纯函数，可单测）。
+   *
+   * 片元的径向渐变用 t = dPx / halfPx，所以必须给出「笔画中心到边界的距离，px」。
+   * 取内部像素距离的 P90：不能用 max（少数最粗处的峰值会让整片字发暗），
+   * 也不能用均值（细笔画会把它拉到接近 0，整片字发白）。
+   *
+   * 朝向：edt2d 把 0 当站点，前景像素（alpha>127）设为站点后，
+   * 其 dist 即「到最近背景的距离」= 笔画内部距离。
+   *
+   * @param {(Uint8ClampedArray|Uint8Array)} pixels RGBA（只读 alpha）
+   * @returns {number} 半宽像素值；无前景或无 EDT 时返回 0
+   */
+  function strokeHalfWidth(pixels, w, h) {
+    if (!pixels || !(w > 0) || !(h > 0) || !NS.sdf || !NS.sdf.edt2d) return 0;
+    const n = w * h;
+    let fg = 0;
+    for (let i = 0; i < n; i++) if (pixels[i * 4 + 3] > 127) fg++;
+    if (!fg || fg === n) return 0;   /* 全空 / 全实心都量不出半宽 */
+    const sites = new Uint8Array(n);
+    for (let i = 0; i < n; i++) sites[i] = pixels[i * 4 + 3] > 127 ? 0 : 1;
+    const inner = new Float32Array(n);
+    NS.sdf.edt2d(sites, w, h, inner);
+    const vals = [];
+    for (let i = 0; i < n; i++) if (sites[i] === 0 && inner[i] > 0) vals.push(inner[i]);
+    if (!vals.length) return 0;
+    vals.sort((a, b) => a - b);
+    return vals[Math.min(vals.length - 1, Math.floor(vals.length * 0.9))];
+  }
+
   function bakeBox(box, maxSize, density) {
     /* 先排版：fit=text 会在这里把 rect 更新为内容包围盒 */
     const probe = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
@@ -517,6 +548,10 @@
     applyOutline(colorPixels, d, bw, bh, box, R);
     const distInfo = distancePixels(d, bw, bh, R);
     const smoothDist = distInfo ? smoothDistanceField(distInfo.dist, bw, bh) : null;
+    /* 笔画半宽（2026-12-03 v2）：片元的径向渐变用 t = dPx / halfPx。
+     * 必须在下面把 R 通道覆写成距离**之前**算 —— strokeHalfWidth 只读 alpha，
+     * 但提前取能让依赖关系一眼可见。 */
+    const halfWidthPx = strokeHalfWidth(d, bw, bh);
     let coverage = 0, alphaMax = 0;
     for (let i = 0; i < d.length; i += 4) {
       const a = d[i + 3];
@@ -536,6 +571,9 @@
       color: { pixels: colorPixels, w: bw, h: bh, res: Math.max(bw, bh) },
       colorSig: JSON.stringify([box.fill, box.stroke, box.shadow]),
       coverage, alphaMax,
+      /* 笔画半宽（px@本框位图）：渐变 t = dPx / halfWidthPx 的归一化分母。
+       * downscale 时按比例缩放（见 downsampleBitmap），避免 P90 因重采样漂移。 */
+      halfWidthPx,
       glyphs: lay.glyphs,
       shrunkFontSize: lay.shrunkFontSize,
       overflowed: lay.overflowed,
@@ -598,6 +636,15 @@
       colorOut = new Uint8ClampedArray(need);
       color32 = le ? new Uint32Array(colorOut.buffer) : null;
     }
+    /* 材质索引图（2026-12-03 v2）：R = 该像素的材质索引（0..6），255 = 无材质。
+     * 材质是按**框**指定的，而 uTextTex 是整张合成图 —— 片元必须逐像素知道
+     * 该查哪套特征色。A 通道的 4 位槽位不够用（只到 16，且与「有内容」标志共用）。
+     * 恒分配（即使全场无材质也填满 255）：片元只有一条采样路径，
+     * 「没有材质」用哨兵表达，不用再判断某张纹理在不在。 */
+    const matOut = new Uint8ClampedArray(need);
+    const mat32 = le ? new Uint32Array(matOut.buffer) : null;
+    if (mat32) mat32.fill(0xffffffff);   /* 默认 255 = 无材质 */
+    else for (let i = 0; i < need; i += 4) { matOut[i] = 255; matOut[i + 1] = 255; matOut[i + 2] = 255; matOut[i + 3] = 255; }
     for (const { l, b } of list) {
       const bm = boxBaked && (boxBaked[l.id + ':' + b.id] || boxBaked[b.id]);
       if (!bm || !bm.pixels) continue;
@@ -622,6 +669,15 @@
       }
       /* 槽位 0..15（A 的 bit3..bit6）；超过 15 会让 bit7 的"有内容"标志与槽位重叠 */
       const slot = Math.round(Math.max(0, Math.min(15, b.material || 0)));
+      /* 该框的材质索引（v2）：未知/无 matId → 255（片元据此走纯色分支）。 */
+      let matIdx = 255;
+      if (matOut && b.matId) {
+        const i = NS.textMaterials ? NS.textMaterials.indexOf(b.matId) : -1;
+        if (i >= 0) matIdx = i;
+      }
+      /* 像素里存的是 0..1 的归一化值：片元用 floor(r*255+0.5) 还原索引。
+       * 索引 255（无材质）恰好映射到 r=1.0，与哨兵一致。 */
+      const matByte = matIdx;
       /* 高度偏移（b.heightOffset）不再进 atlas：B 通道已被距离占用，
        * WebGL1 没有 HALF_FLOAT 也没有第二个 free 通道。高度由 uniform 近似（见 textHeightAt）。 */
       let sa0 = (l.opacity == null ? 1 : Math.max(0, Math.min(1, l.opacity)));
@@ -673,6 +729,9 @@
               if (C) color32[idx] = (255 << 24) | (C[so + 2] << 16) | (C[so + 1] << 8) | C[so];
               else color32[idx] = 0;
             }
+            /* 材质索引图：四字节都填同一索引，片元只读 R。
+             * 填满 A=255 是为了纹理上传时的 PMA 不被压暗。 */
+            if (mat32) mat32[idx] = (0xff << 24) | (matByte << 16) | (matByte << 8) | matByte;
           } else {
             const o = idx * 4;
             if (out[o + 3] === 0) alphaCount++;
@@ -683,6 +742,7 @@
                 colorOut[o] = C[so]; colorOut[o + 1] = C[so + 1]; colorOut[o + 2] = C[so + 2]; colorOut[o + 3] = 255;
               } else { colorOut[o] = 0; colorOut[o + 1] = 0; colorOut[o + 2] = 0; colorOut[o + 3] = 0; }
             }
+            if (matOut) { matOut[o] = matByte; matOut[o + 1] = matByte; matOut[o + 2] = matByte; matOut[o + 3] = 255; }
           }
           wrote = true;
         }
@@ -693,10 +753,11 @@
     const sig = (ex ? 'x:' + (ex.layerId || '') + ':' + ex.boxId + '|' : '') +
       (opts.onlyLayerId ? 'o:' + opts.onlyLayerId + '|' : '') + 'r:' + res + '|' +
       (layers || []).map(l => `${l.id}:${l.visible !== false}:${l.opacity == null ? 1 : l.opacity}:${l.z || 0}:` +
-      (l.boxes || []).map(b => `${b.id}:${b.z || 0}:${b.visible !== false}:${b.material || 0}:${b.heightOffset == null ? 0.2 : b.heightOffset}:${b.rotation || 0}:${b.rect && b.rect.x},${b.rect && b.rect.y},${b.rect && b.rect.w},${b.rect && b.rect.h}:${bmVer(boxBaked, l.id, b.id)}`).join(',')).join('|');
+      (l.boxes || []).map(b => `${b.id}:${b.z || 0}:${b.visible !== false}:${b.material || 0}:${b.matId || ''}:${b.heightOffset == null ? 0.2 : b.heightOffset}:${b.rotation || 0}:${b.rect && b.rect.x},${b.rect && b.rect.y},${b.rect && b.rect.w},${b.rect && b.rect.h}:${bmVer(boxBaked, l.id, b.id)}`).join(',')).join('|');
     return {
       pixels: out, res, count: touched.size, alphaCount, sig,
       color: colorOut ? { pixels: colorOut, res } : null,
+      matId: { pixels: matOut, res },
       /* 因「面积 > maxAreaRatio」被跳过的框 id（调用方用于 toast 提示） */
       bigSkipped: opts._bigSkipped || [],
     };
@@ -710,6 +771,7 @@
   NS.textBake = {
     bake, layoutOf, renderGlyphs, apply, buildPath, glyphSig, composite, atlasSig,
     boxSize, bakeBox, downsampleBitmap, compositeAtlas, layoutBox, sampleAlpha,
+    strokeHalfWidth,
     _test: { buildPath, rotatePath, glyphSig, BASE, atlasSig, boxSize, sampleAlpha },
   };
 })();

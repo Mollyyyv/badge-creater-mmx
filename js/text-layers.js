@@ -146,6 +146,11 @@
       shadow: { blur: 0, dx: 0, dy: 0, color: '#000000', alpha: 0.35 },
       material: 0,
       heightOffset: 0.2,
+      /* 材质（2026-12-03 v2）：特征色径向渐变的材质 id。
+       * null = 纯色填充（用 fill.color）。写入必须走 setTextMaterialId()。 */
+      matId: null,
+      /* 立体强度覆盖（0.25..4）；null = 用材质自带默认值 */
+      gradBoost: null,
       /* 布局（v4）：5 种 + 朝向/弧度/起点/走势/倾斜 */
       layout: {
         kind: 'straight', orientation: 'out', curvature: 50,
@@ -566,8 +571,21 @@
      * 若直接 `b.material = n` 而别名还在，这里会把人改回 7 —— 表现为「选了材质没反应」。 */
     if (b.materialFx === 'flat') b.material = 7;
     else b.material = Math.round(clamp(b.material, 0, maxSlot, 0));
-    if (b.material === 7) b.materialFx = 'flat';
+    /* v2：有 matId（渐变材质）时，material/materialFx 已不参与渲染，不再回写别名，
+     * 否则 setTextMaterialId 清掉的 materialFx 会在下一次 clampBox 时被重新设回。 */
+    if (b.matId != null) {
+      delete b.materialFx;
+    } else if (b.material === 7) b.materialFx = 'flat';
     else delete b.materialFx;
+
+    /* 材质（v2 径向渐变）：matId 必须是字符串或 null；gradBoost 0.25..4 或 null。
+     * 未知 id 由 setTextMaterialId 负责回退，这里只做类型规整，避免旧快照带入脏数据。 */
+    if (typeof b.matId !== 'string' || !b.matId) b.matId = null;
+    if (b.gradBoost == null) b.gradBoost = null;
+    else {
+      const gb = Number(b.gradBoost);
+      b.gradBoost = Number.isFinite(gb) ? clamp(gb, 0.25, 4, 1) : null;
+    }
     b.heightOffset = clamp(b.heightOffset, 0, 1, 0.2);
     b.fit = b.fit === 'fixed' ? 'fixed' : (b.fit === 'text' ? 'text' : (b.content ? 'fixed' : 'text'));
     b.legacy = b.legacy && typeof b.legacy === 'object' ? b.legacy : {};
@@ -657,10 +675,76 @@
     return box.material;
   }
 
+  /* ==================== 文本材质（v2：特征色径向渐变） ==================== */
+
+  /**
+   * 旧材质槽位（0..15，LUT 时代）→ 新 matId。
+   * 用途：旧快照迁移。0/7（跟随/平涂）→ null（纯色）。未知槽位 → null。
+   * @param {number} slot 旧槽位
+   * @returns {string|null}
+   */
+  function migrateMaterialSlot(slot) {
+    const n = Number(slot);
+    if (!Number.isFinite(n)) return null;
+    const MAP = {
+      1: 'brushed-copper',
+      2: 'brushed-silver',
+      3: 'gold-foil',
+      4: 'platinum',
+      5: 'diamond-facet',
+      6: 'lazer-holo',
+      9: 'wood-grain',
+    };
+    return Object.prototype.hasOwnProperty.call(MAP, n) ? MAP[n] : null;
+  }
+
+  /**
+   * 把「旧 material 槽位」迁移成新 matId（幂等，可反复调用）。
+   * 已有 matId 的框不动（新数据）。
+   * @param {object} box
+   * @returns {object} 同一个 box
+   */
+  function migrateBoxMaterial(box) {
+    if (!box) return box;
+    if (box.matId == null) {
+      /* materialFx='flat' 或 material=7 都是「纯色」 */
+      box.matId = (box.materialFx === 'flat') ? null : migrateMaterialSlot(box.material);
+      if (box.matId == null) box.matId = null;
+    }
+    return box;
+  }
+
+  /**
+   * 写入文本材质（**唯一入口**，2026-12-03 v2）。
+   *
+   * 为什么必须走它：clampBox 里 materialFx='flat' 会强制把 material 改回 7，
+   * 若直接赋新材质而别名还在，会被静默改回平涂（历史故障）。本函数先清别名再写。
+   *
+   * @param {object} box 文本框
+   * @param {string|null} id 材质 id；null = 纯色填充
+   * @returns {string|null} 实际生效的 matId（未知 id 回退 null）
+   */
+  function setTextMaterialId(box, id) {
+    if (!box) return null;
+    let next = null;
+    if (typeof id === 'string' && id) {
+      /* 有材质表时校验 id 合法；表未加载时先接受（后续 clamp 兜底） */
+      const idx = (NS.textMaterials && NS.textMaterials.indexOf)
+        ? NS.textMaterials.indexOf(id) : -1;
+      next = (idx >= 0 || !NS.textMaterials) ? id : null;
+    }
+    delete box.materialFx;
+    box.matId = next;
+    clampBox(box);
+    return box.matId;
+  }
+
   NS.textLayers = {
     defaultLayer, defaultBox, createPresets, serialize, deserialize, resolveAnchor,
     isDirtyShape, isDirtyBoxShape, boxShapeSig, layerShapeSig,
-    clampLayer, clampBox, setMaterialSlot, migrateV1toV2, migrateV2toV3, boxFromLayer,
+    clampLayer, clampBox, setMaterialSlot,
+    setTextMaterialId, migrateMaterialSlot, migrateBoxMaterial,
+    migrateV1toV2, migrateV2toV3, boxFromLayer,
     boxPresetForLayout, moveIdTo,
     SHAPE_KEYS, BOX_SHAPE_KEYS, CONTENT_MAX, LAYOUT_KINDS, BOX_MAX, LAYER_MAX, BASE,
   };

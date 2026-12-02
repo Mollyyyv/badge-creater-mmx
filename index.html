@@ -194,28 +194,11 @@ uniform float uBaseDebug;
  *   A = 是否存在文本（0/255）
  * 只用 1 个 sampler（不是 6 个）——WebGL1 纹理单元下限是 8，且 ANGLE 对 sampler 数组
  * 按循环变量索引很挑剔，合成成一张图同时避开两个坑。 */
-uniform sampler2D uTextTex;
-uniform float uTextTexSize;      /* 文本合成图实际边长（1024/2048/4096），用于法线差分步长 */
 /* 文本颜色复用已声明的 uAlbedoTex 采样器（文本 Pass 里不读图案 albedo），
  * 避免新增第 10 个纹理单元（WebGL1 历史的 9 单元上限）。 */
-uniform float uTextColorOn;
-uniform float uTextDistUv;       /* B 通道距离的归一化上限（默认 0.05，对应 12.8px@2048） */
-uniform float uTextHeightScale;  /* heightOffset(0..1) → px@2048 */
-uniform float uTextNormalKernel; /* 法线中心差分步长（px@文本图，默认 1.5） */
 /* 文本阴影（单层灰色复制偏移）：方向由 uLightDir 方位角派生；距离 = maxDist × cos(仰角) */
-uniform float uTextShadowOn;
-uniform float uTextShadowMaxDist;  /* 最大偏移距离 px@2048（仰角=0° 时），默认 48 */
-uniform float uTextShadowAlpha;    /* 0..0.8 */
-uniform vec3 uTextShadowColor;
-uniform vec2 uTextShadowOffset;    /* ±1 附加偏移（×偏移距离） */
-uniform float uTextOn;   // 1 = 合成图就绪（无文本层时 0，Pass 直接输出透明）
 /* 文本材质总开关（S2-5）：1 = 槽 0/1..6 走材质光照、7 = 平涂；0 = 全部按平涂（逃生阀） */
-uniform float uTextMatOn;
 /* 单框 GPU 预览（uPass = 3）：badgeUv → 框局部 UV 的逆仿射 */
-uniform mat3 uBoxInv;
-uniform float uBoxMat;      // 材质槽 0..6
-uniform float uBoxHeight;   // heightOffset 0..1
-uniform float uBoxPx;       // 框位图长边像素（梯度步长）
 
 /* 16bit 双通道距离解码（正值 = 徽章内部）。
  * 通道在 GPU 上是归一化值 0..1，还原字节值须 ×255：
@@ -628,131 +611,6 @@ vec3 shade(vec3 N, Mat mt) {
   return col;
 }
 
-/* 文本图集通道读取（2026-12-03 平面化后统一为「一次取齐」）：
- * 通道语义见 js/text-bake.js#compositeAtlas：
- *   R = 255（PMA 安全占位）  G = 覆盖度  B = 距离低 8 位  A = 0x80 | slot<<3
- *
- * 历史根因（保留说明，避免后人重蹈）：B 通道此前被写死 255，textDistAt 恒为
- * `(255*255+0.5)/127*0.05 ≈ 2.56`，高度场因此是一个常数、法线近乎全平 ——
- * 所谓「文本立体材质」从来没有真实起伏，立体感全靠 shade() 的环境反射。
- *
- * 同一 uv 下的覆盖度 / 距离 / 槽位**必须来自同一次采样**：分三次 texture2D 在部分驱动上
- * 不会被合并，白白多花采样预算。 */
-vec4 textTexel(vec2 uv) { return texture2D(uTextTex, uv); }
-float textDistOf(vec4 t) { return (t.b * 255.0 + 0.5) / 255.0 * uTextDistUv; }
-float textSlotOf(vec4 t) { return clamp(floor((floor(t.a * 255.0 + 0.5) - 128.0) / 8.0), 0.0, 15.0); }
-/* 单独读取入口（阴影拖影偏移采样用；它采的是**另一个 uv**，不能复用上面的 texel） */
-float textCoverAt(vec2 uv) { return texture2D(uTextTex, uv).g; }
-
-/* 文本材质解析（唯一选择点，主 Pass 与预览 Pass 共用）：
- *   slot 0 = 跟随图案层（matInherit，LUT s=7）；1..15 = 各材质槽；7 = 平涂（本函数不处理，由调用方分流）
- *   uTextColorOn 时用烘焙填充色覆盖基色（平涂由调用方用自己的基色，不走这里） */
-Mat textMatFor(float slot, vec4 C) {
-  /* GLSL ES 1.00 不允许 ?: 的操作数是结构体（真机报 '?:' : ternary operator is not
-   * allowed for structures），故用 if 分支；两个分支都调用返回 Mat 的函数。 */
-  Mat mt = matInherit();
-  if (slot >= 0.5) mt = matRegion(slot);
-  if (uTextColorOn > 0.5 && C.a > 0.5) mt.baseColor = C.rgb;
-  return mt;
-}
-
-/* ===== 文本平面配色（2026-12-03，方案 01 分册）=====
- *
- * 背景：文本层此前走「距离场 → 高度场 → 差分法线 → shade」，但图集里的距离只有 3 位
- * 且 B 通道被写死 255，导致高度场恒为常数、法线近乎全平 —— 既是「和图案层观感不一致」
- * 的根因，也是放大后栅格化的放大器。现改为纯 2D 平面配色：
- *
- *   ① 底色  = 沿字面横向 u01 的色带插值（材质是什么颜色）
- *   ② 高光泽 = 边带函数 × flatSheen（金属反光）
- *   ③ 颗粒  = 哈希噪声 × flatGrain（木纹 / 碎面 / 幻彩的细碎感）
- *
- * 色带存在 LUT 第 2 行（每槽 6 texel），不新增纹理单元 —— WebGL1 纹理单元已用到 10 个。 */
-
-/* 4 段折线插值（5 个色点）：GLSL ES 1.00 不能动态索引数组，用嵌套 mix + step 选中段。 */
-vec3 flatRamp(vec3 c0, vec3 c1, vec3 c2, vec3 c3, vec3 c4, float t) {
-  float x = clamp(t, 0.0, 1.0) * 4.0;
-  vec3 a = mix(c0, c1, clamp(x, 0.0, 1.0));
-  vec3 b = mix(c1, c2, clamp(x - 1.0, 0.0, 1.0));
-  vec3 c = mix(c2, c3, clamp(x - 2.0, 0.0, 1.0));
-  vec3 d = mix(c3, c4, clamp(x - 3.0, 0.0, 1.0));
-  float s1 = step(1.0, x), s2 = step(2.0, x), s3 = step(3.0, x);
-  return mix(mix(mix(a, b, s1), c, s2), d, s3);
-}
-
-/* 平面材质着色（文本层唯一入口，主 Pass 与预览 Pass 共用）：
- *   slot ：材质槽 0..15（7 = 平涂由调用方分流，不进本函数）
- *   u01  ：横向色带坐标（0..1，= 图集横坐标，材质不随拖动滑动）
- *   dPx  ：到字面边界的距离（px@2048），只用于边带宽度
- *   seed ：颗粒种子（用覆盖度，保证同一字像素稳定） */
-vec3 flatShade(float slot, float u01, float dPx, float seed, Mat mt) {
-  /* 取第 2 行的平面配色：槽 0 = 跟随（走 INHERIT 槽 7）；1..15 走各自槽。
-   * 注意：**不能**写成 `s > 8.5 → 7`，否则槽 9（木制）会被吞掉变成跟随。
-   * 只有越界或未定义的槽（> 15）才回落 INHERIT。 */
-  float s = clamp(slot, 0.0, 15.0);
-  if (s < 0.5) s = 7.0;
-  vec4 f0 = flatLutFetch(s, 0.0), f1 = flatLutFetch(s, 1.0), f2 = flatLutFetch(s, 2.0);
-  vec4 f3 = flatLutFetch(s, 3.0), f4 = flatLutFetch(s, 4.0);
-
-  /* uTextColorOn（烘焙填充色）时用其色相替换整条色带，保持明暗结构 */
-  vec3 c0 = f0.rgb, c1 = f1.rgb, c2 = f2.rgb, c3 = f3.rgb, c4 = f4.rgb;
-  if (uTextColorOn > 0.5) {
-    c0 = mix(c0, c0 * 0.6 + mt.baseColor * 0.4, 0.0);   /* 预留：不改色带结构 */
-  }
-
-  /* ① 底色 */
-  vec3 col = flatRamp(c0, c1, c2, c3, c4, u01);
-
-  /* ② 边带高光泽：越贴边越亮，极贴边一圈压暗（2D 版的"倒角"观感） */
-  float edgePx = max(f2.a * 255.0, 1.0);
-  float e01 = clamp(dPx / edgePx, 0.0, 1.0);
-  float rim = 1.0 - e01;
-  float sheen = f0.a;
-  float dark = 1.0 - smoothstep(0.0, 0.25, e01);
-  col *= (1.0 - dark * 0.18);
-  col += vec3(pow(rim, 1.6) * sheen * 0.55);
-
-  /* ③ 颗粒：flatGrain 为 0 时整块跳过（金属零开销） */
-  float grain = f3.a;
-  if (grain > 0.001) {
-    float aniso = f1.a;
-    /* aniso=0 → 横向拉丝；aniso=1 → 沿轮廓的细碎颗粒 */
-    vec2 gx = vec2(u01 * 64.0, seed * 4.0);
-    vec2 gy = vec2(u01 * 4.0, seed * 64.0);
-    float h = hash12(mix(gx, gy, aniso));
-    col += (h - 0.5) * grain * 0.12;
-  }
-
-  return clamp(col, 0.0, 1.9);
-}
-
-/* 文本着色（唯一入口，主 Pass 与预览 Pass 必须都走它，保证松手前后不跳变）：
- *   badgeUv：徽章 UV（保留形参，供未来透底/碎面等需要世界坐标的效果）
- *   luv    ：纹理采样 UV（主 Pass = 徽章 UV；预览 Pass = 框局部 UV）
- *   dPx    ：到字面边界的距离（px@2048）
- *   slot   ：材质槽；seed：颗粒种子
- *   uUnlit 时：基色 × 边带明暗（线稿预览，不输出色带与颗粒） */
-vec3 textShade(vec2 badgeUv, vec2 luv, float dPx, float slot, float seed, Mat mt) {
-  if (uUnlit > 0.5) {
-    return mt.baseColor * (0.84 + 0.16 * smoothstep(0.0, 6.0, dPx));
-  }
-  /* 横向色带坐标用心智稳定的图集横坐标：材质不随文字拖动而滑动 */
-  return flatShade(slot, luv.x, dPx, seed, mt);
-}
-
-/* 文本阴影（单层灰色复制偏移，2026-11-28 简化）：
- *   阴影 = 文本副本沿「光源对面」偏移一次采样得到的覆盖度。
- *   方位角定方向 dir = −normalize(uLightDir.xy)；仰角定距离 distPx = maxDist × cos(仰角)。
- *   cos(仰角) = length(uLightDir.xy)；顶光(仰角90°)→距离 0、贴地(仰角0°)→距离 = maxDist。 */
-float textShadowMask(vec2 uv) {
-  if (uTextShadowOn < 0.5) return 0.0;
-  vec2 h = uLightDir.xy;
-  float hl = length(h);                          /* = cos(仰角) */
-  vec2 dir = (hl < 1e-4) ? vec2(0.0, -1.0) : -h / hl;   /* 光源对面；顶光回退 (0,-1) */
-  float distUv = (uTextShadowMaxDist * hl) / 2048.0;    /* maxDist × cos(仰角) */
-  vec2 o = uTextShadowOffset * distUv;                  /* 手动微调 */
-  return texture2D(uTextTex, uv - dir * distUv + o).g * uTextShadowAlpha;
-}
-
 void main() {
   /* 相机：屏幕坐标 → 徽章 UV（正视图，仅缩放/平移） */
   vec2 badgeUv = (vTextureCoord - uViewOffset) / max(uViewScale, vec2(0.0001));
@@ -791,106 +649,6 @@ void main() {
       return;
     }
     gl_FragColor = vec4(col * alpha, alpha);
-    return;
-  }
-
-  /* ================= 单框 GPU 预览 Pass（uPass = 3） =================
-   * 拖拽活动框时：主 atlas 已剔除该框，这里用同一份片元源码单独画它。
-   * uBoxInv 把 badgeUv 逆变换到框局部 UV；纹理是框位图（R=A=遮罩）。
-   * 必须放在文本 Pass 之前，否则 uPass>1.5 会先返回。 */
-  if (uPass > 2.5) {
-    if (uTextOn < 0.5) { gl_FragColor = vec4(0.0); return; }
-    vec2 luv = (uBoxInv * vec3(badgeUv, 1.0)).xy;
-    if (luv.x < 0.0 || luv.x > 1.0 || luv.y < 0.0 || luv.y > 1.0) { gl_FragColor = vec4(0.0); return; }
-    /* 一次取齐：覆盖度 / 距离 / 槽位来自同一次采样 */
-    vec4 TX = textTexel(luv);
-    float a = TX.g;
-    float dPx = textDistOf(TX) * 2048.0;
-    /* 底板裁切（与文本 Pass 共用 sharedClipDist） */
-    if (sharedClipDist(badgeUv) <= -uAaPx) { gl_FragColor = vec4(0.0); return; }
-    vec4 C = texture2D(uAlbedoTex, luv);
-    float slot = clamp(uBoxMat, 0.0, 15.0);
-    if (uTextMatOn < 0.5) slot = 7.0;      /* 平涂逃生阀：与主 Pass 同一规则，松手不跳变 */
-    /* 字形外空像素：只输出拖影（与主 Pass 同式，G2 修复） */
-    if (a <= 0.004) {
-      float shadow = (uTextShadowOn > 0.5) ? textShadowMask(luv) : 0.0;
-      if (shadow <= 0.004) { gl_FragColor = vec4(0.0); return; }
-      vec3 shCol = mix(vec3(0.0), uTextShadowColor, 0.5);
-      gl_FragColor = vec4(shCol * shadow, shadow);
-      return;
-    }
-    /* 轮廓像素（F3）与主 Pass 同判：A=128 → 纯色轮廓 */
-    if (C.a > 0.3 && C.a < 0.7) {
-      vec3 ocol = C.rgb * (0.9 + 0.1 * smoothstep(0.0, 4.0, dPx));
-      gl_FragColor = vec4(ocol * a, a);
-      return;
-    }
-    if (slot > 6.5 && slot < 7.5) {
-      /* 平涂字形：拖影已落在身后空像素，字形本身只画平涂色 */
-      vec3 flatBase = (uTextColorOn > 0.5 && C.a > 0.5) ? C.rgb : vec3(0.6);
-      vec3 flatCol = flatBase * (0.78 + 0.22 * smoothstep(0.0, 0.08, textDistOf(TX)));
-      gl_FragColor = vec4(flatCol * a, a);
-      return;
-    }
-    /* 材质路径：平面配色（与主 Pass 同一入口 textShade → flatShade，松手不跳变） */
-    Mat mt = textMatFor(slot, C);
-    vec3 col = textShade(badgeUv, luv, dPx, slot, a, mt);
-    gl_FragColor = vec4(col * a, a);
-    return;
-  }
-
-  /* ================= 文本层 Pass（uPass = 2） =================
-   * 顺序：底板 → 图案 → 文本（文本始终压在图案之上）。
-   * 几何图：R/G/B 恒 255、B = 归一化距离、A 低 3 位 = 材质槽、bit7 = 有内容。
-   * 颜色图：RGB = 烘焙 fill/gradient/stroke 颜色。
-   * 采样（一次取齐 覆盖度/距离/槽位）→ 受底板裁切（遵循 uClipMode）
-   * → textMatFor(slot) + textShade → flatShade 平面配色 → 预乘 alpha 输出。 */
-  if (uPass > 1.5) {
-    if (uTextOn < 0.5) { gl_FragColor = vec4(0.0); return; }
-    /* 与图案/底板相同的两条边界（画布全域方案 D1）：
-     * ① 画布（纹理域）0..1 之外直接丢弃——atlas 只覆盖画布 0..1，越界采样会 CLAMP 拉成竖条；
-     *    这里的 0..1 是「视口/纹理域」，不是内容边界：文本内容由 atlas 全域烘焙，不再被它截断。
-     * ② 再受 sharedClipDist（底座裁切），与图案层同一函数、同一基准。不 clamp（会拉成竖条），也不外扩。 */
-    if (badgeUv.x < 0.0 || badgeUv.x > 1.0 || badgeUv.y < 0.0 || badgeUv.y > 1.0) {
-      gl_FragColor = vec4(0.0); return;
-    }
-    vec2 tc = badgeUv;
-    /* 一次取齐：覆盖度 / 距离 / 槽位来自同一次采样 */
-    vec4 TX = textTexel(tc);
-    float a = TX.g;
-    float dPx = textDistOf(TX) * 2048.0;
-    /* 底板裁切（与图案一致，遵循 uClipMode） */
-    if (sharedClipDist(badgeUv) <= -uAaPx) { gl_FragColor = vec4(0.0); return; }
-    vec4 C = texture2D(uAlbedoTex, tc);
-    /* 字形外空像素：只输出文本阴影（灰色复制偏移——画在字形外，不在此早退；
-     * 字形本身在后续分支绘制、不重复压暗）。 */
-    if (a <= 0.004) {
-      float shadow = (uTextShadowOn > 0.5) ? textShadowMask(tc) : 0.0;
-      if (shadow <= 0.004) { gl_FragColor = vec4(0.0); return; }
-      vec3 shCol = mix(vec3(0.0), uTextShadowColor, 0.5);
-      gl_FragColor = vec4(shCol * shadow, shadow);
-      return;
-    }
-    float slot = textSlotOf(TX);
-    if (uTextMatOn < 0.5) slot = 7.0;      /* 平涂逃生阀 */
-    /* 轮廓像素（F3）：颜色图 A=128 表示纯向外扩的底色圈，走纯色 + 轻微明暗，不参与材质 */
-    if (C.a > 0.3 && C.a < 0.7) {
-      vec3 ocol = C.rgb * (0.9 + 0.1 * smoothstep(0.0, 4.0, dPx));
-      gl_FragColor = vec4(ocol * a, a);
-      return;
-    }
-    if (slot > 6.5 && slot < 7.5) {
-      /* 平涂字形：拖影已落在身后的空像素，字形本身只画平涂色
-       * 注意判据是「恰好 7」而不是「≥6.5」：新增的槽 9（木制）必须走材质路径 */
-      vec3 flatBase = (uTextColorOn > 0.5 && C.a > 0.5) ? C.rgb : vec3(0.6);
-      vec3 flatCol = flatBase * (0.78 + 0.22 * smoothstep(0.0, 0.08, textDistOf(TX)));
-      gl_FragColor = vec4(flatCol * a, a);
-      return;
-    }
-    /* 材质路径：平面配色（不再求法线 / 不再采高度场） */
-    Mat mt = textMatFor(slot, C);
-    vec3 col = textShade(badgeUv, tc, dPx, slot, a, mt);
-    gl_FragColor = vec4(col * a, a);
     return;
   }
 
@@ -981,6 +739,140 @@ void main() {
   }
   /* 滤镜按预乘 alpha 合成：输出必须预乘，否则 alpha≈0 的边缘会把原色直接叠加成亮斑 */
   gl_FragColor = vec4(col * alpha, alpha);
+}
+</script>
+
+<!-- ============================================================
+     文本层独立片元（2026-12-03 v2：特征色径向渐变）
+
+     与图案/底板层**完全隔离**：不采样 SDF、不算高度、不求法线、不做光照，
+     也不采样任何材质贴图。立体感完全来自「5 个特征色按到笔画边界的距离插值」：
+       越靠笔画中轴 → 越亮（stops[4]）；越贴边 → 越暗（stops[0]）。
+
+     纹理单元：4 个（字形 / 颜色 / 每像素材质索引 / 特征色表），远低于 WebGL1 的 8 个下限。
+     而图案片元单独需要 8 个 —— 拆分前两者合一曾达到 9 个，超出下限。
+     ============================================================ -->
+<script type="x-shader/x-fragment" id="text-fragment-shader">
+precision mediump float;
+
+varying vec2 vTextureCoord;
+
+/* 字形图集：G = 覆盖度，B = 到字面边界的距离低 8 位，A = 标志位 */
+uniform sampler2D uTextTex;
+/* 颜色图：RGB = 轮廓色 / 纯色填充色，A = 255 字面 / 128 轮廓 / 0 空 */
+uniform sampler2D uTextColorTex;
+/* 每像素材质索引（0..N-1；255 = 纯色）。与字形图集同尺寸 */
+uniform sampler2D uTextMatIdTex;
+/* 特征色表：256×1，每材质 5 个 texel（RGB = 色值） */
+uniform sampler2D uColorLut;
+
+uniform float uTextOn;          /* 1 = 有文本 */
+uniform float uMatOn;           /* 1 = 启用渐变材质；0 = 全部纯色（逃生阀） */
+uniform float uStrokeHalfPx;    /* 典型笔画半宽 px@2048（来自位图距离 P90） */
+uniform float uGradStrength;    /* 立体强度 0.25..4 */
+uniform float uGradContrast;    /* 渐变对比 0.5..2 */
+uniform float uGradBias;        /* 亮区偏移 -0.5..0.5 */
+uniform float uTextDistUv;      /* 距离解码系数 */
+uniform float uAaPx;            /* 抗锯齿宽度（px） */
+
+/* 相机：屏幕坐标 → 徽章 UV */
+uniform vec2 uViewScale;
+uniform vec2 uViewOffset;
+
+/* 文本阴影（灰色复制偏移，与主 Pass 同式） */
+uniform float uTextShadowOn;
+uniform float uTextShadowMaxDist;
+uniform float uTextShadowAlpha;
+uniform vec3 uTextShadowColor;
+uniform vec2 uTextShadowOffset;
+uniform vec2 uLightDir2;        /* 阴影方向用的光向 xy（避免引用图案层的 uLightDir） */
+
+uniform float uUnlit;           /* 1 = 线稿预览，只出纯色 */
+
+/* 材质表每槽 texel 数（与 js/text-materials.js#STRIDE 一致） */
+const float MAT_STRIDE = 5.0;
+const float LUT_W = 256.0;
+/* 细笔画保护：半宽小于该值时直接回退纯色，避免整条笔画被涂成单一最亮色 */
+const float MIN_HALF_PX = 1.5;
+
+/* 取色表的第 i 个特征色（第 m 个材质） */
+vec3 featureColor(float m, float i) {
+  float idx = clamp(m, 0.0, 51.0) * MAT_STRIDE + clamp(i, 0.0, 4.0);
+  return texture2D(uColorLut, vec2((idx + 0.5) / LUT_W, 0.5)).rgb;
+}
+
+/* 5 点径向渐变（与 js/text-materials.js#ramp5Js 逐式对应）。
+ * 用 smoothstep 过渡：线性插值会在色点处出现可见折线，金属高光本应平滑衰减。 */
+vec3 ramp5(vec3 c0, vec3 c1, vec3 c2, vec3 c3, vec3 c4, float t) {
+  float x = clamp(t, 0.0, 1.0);
+  vec3 a = mix(c0, c1, smoothstep(0.00, 0.25, x));
+  vec3 b = mix(c1, c2, smoothstep(0.25, 0.50, x));
+  vec3 c = mix(c2, c3, smoothstep(0.50, 0.75, x));
+  vec3 d = mix(c3, c4, smoothstep(0.75, 1.00, x));
+  /* 选中 t 所在的段（GLSL ES 1.00 无动态数组下标，用 step 加权） */
+  float s1 = step(0.25, x), s2 = step(0.50, x), s3 = step(0.75, x);
+  return mix(mix(mix(a, b, s1), c, s2), d, s3);
+}
+
+/* 阴影：文本副本沿光源对面偏移一次采样得到的覆盖度 */
+float shadowMask(vec2 uv) {
+  if (uTextShadowOn < 0.5) return 0.0;
+  vec2 h = uLightDir2;
+  float hl = length(h);
+  vec2 dir = (hl < 1e-4) ? vec2(0.0, -1.0) : -h / max(hl, 1e-4);
+  float distUv = (uTextShadowMaxDist * hl) / 2048.0;
+  vec2 o = uTextShadowOffset * distUv;
+  return texture2D(uTextTex, uv - dir * distUv + o).g * uTextShadowAlpha;
+}
+
+void main() {
+  vec2 badgeUv = (vTextureCoord - uViewOffset) / max(uViewScale, vec2(0.0001));
+  if (uTextOn < 0.5) { gl_FragColor = vec4(0.0); return; }
+  if (badgeUv.x < 0.0 || badgeUv.x > 1.0 || badgeUv.y < 0.0 || badgeUv.y > 1.0) {
+    gl_FragColor = vec4(0.0); return;
+  }
+
+  /* 一次取齐：覆盖度 / 距离 / 材质索引都来自同一 uv */
+  vec4 TX = texture2D(uTextTex, badgeUv);
+  float a = TX.g;
+  float dPx = (TX.b * 255.0 + 0.5) / 255.0 * uTextDistUv * 2048.0;
+
+  /* 字形外：只画阴影 */
+  if (a <= 0.004) {
+    float sh = shadowMask(badgeUv);
+    if (sh <= 0.004) { gl_FragColor = vec4(0.0); return; }
+    vec3 shCol = mix(vec3(0.0), uTextShadowColor, 0.5);
+    gl_FragColor = vec4(shCol * sh, sh);
+    return;
+  }
+
+  vec4 C = texture2D(uTextColorTex, badgeUv);
+
+  /* 轮廓像素（颜色图 A=128）：纯色 + 轻微明暗 */
+  if (C.a > 0.3 && C.a < 0.7) {
+    vec3 ocol = C.rgb * (0.9 + 0.1 * smoothstep(0.0, 4.0, dPx));
+    gl_FragColor = vec4(ocol * a, a);
+    return;
+  }
+
+  vec3 col;
+  float matIdx = floor(texture2D(uTextMatIdTex, badgeUv).r * 255.0 + 0.5);
+  bool useMat = (uMatOn > 0.5) && (matIdx < 250.0) && (uUnlit < 0.5);
+
+  if (useMat && uStrokeHalfPx >= MIN_HALF_PX) {
+    /* 径向渐变：t=0 贴边（最暗）→ t=1 笔画中轴（最亮） */
+    float tRaw = dPx / max(uStrokeHalfPx, MIN_HALF_PX);
+    float t = tRaw * uGradStrength + uGradBias;
+    t = clamp((t - 0.5) * uGradContrast + 0.5, 0.0, 1.0);
+    col = ramp5(featureColor(matIdx, 0.0), featureColor(matIdx, 1.0),
+                featureColor(matIdx, 2.0), featureColor(matIdx, 3.0),
+                featureColor(matIdx, 4.0), t);
+  } else {
+    /* 纯色（无材质 / 逃生阀 / 线稿预览 / 细笔画保护） */
+    col = C.rgb;
+  }
+
+  gl_FragColor = vec4(col * a, a);
 }
 </script>
 </head>
@@ -1415,12 +1307,12 @@ void main() {
           </div>
           <div id="text-param-sliders"></div>
           <div class="ctrl-row">
-            <span class="lbl">材质槽</span>
+            <span class="lbl" title="文字材质：由材质图片提取的特征色做径向渐变，用颜色深浅表现立体感（与图案/底板的材质无关）">材质（渐变）</span>
             <select id="sel-text-material" style="flex:1"></select>
             <button type="button" class="btn" id="btn-text-mat-layer" title="把当前框材质同步到同层其余文本框">同层</button>
             <button type="button" class="btn" id="btn-text-mat-all" title="把当前框材质同步到全部文本层">全部</button>
           </div>
-          <label class="check-row"><input type="checkbox" id="chk-text-mat-on" checked> 材质光照（关闭 = 全部按平涂渲染）</label>
+          <label class="check-row"><input type="checkbox" id="chk-text-mat-on" checked> 启用材质渐变（关闭 = 按纯色渲染，保留轮廓与描边）</label>
           <div id="text-shadow-row" style="display:none">
             <div class="ctrl-row">
               <span class="lbl">平涂阴影</span>
@@ -1743,6 +1635,7 @@ window.__bootScriptError = (function () {
 <script src="js/text-layout.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/text-layout-v4.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/text-warp.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/text-materials.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/text-layers.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/text-commit.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/text-bake.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>

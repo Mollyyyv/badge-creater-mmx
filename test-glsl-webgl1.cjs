@@ -18,9 +18,13 @@ let pass = 0;
 const fails = [];
 function ok(cond, name) { if (cond) { pass++; return; } fails.push(name); console.error('  \u2717 ' + name); }
 
-function fragment() {
+/* 读指定 id 的片元；不给 id 时取第一个（图案层）。
+ * 注意不能写成 (?: id="x")? —— 可选组会匹配空串，结果永远抓到第一个片元。 */
+function fragment(id) {
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-  const tag = html.match(/<script type="x-shader\/x-fragment"[^>]*>/)[0];
+  const tag = id
+    ? html.match(new RegExp('<script type="x-shader/x-fragment" id="' + id + '"[^>]*>'))[0]
+    : html.match(/<script type="x-shader\/x-fragment"[^>]*>/)[0];
   const rest = html.slice(html.indexOf(tag) + tag.length);
   return rest.slice(0, rest.indexOf('</script>'));
 }
@@ -67,8 +71,11 @@ ok(badTernary.length === 0, '没有把结构体放进 ?: 的赋值（命中行 '
 
 /* ---------- 3. 手写的 mat2 转置代替 transpose ---------- */
 ok(/transpose/i.test(src.replace(/\/\*[\s\S]*?\*\//g, '')) === false, '片元里不再出现 transpose 字样（含注释外）');
-/* 旋转矩阵的正交旁支已随单层阴影一起移除；阴影只做单次采样偏移 */
-ok(/float textShadowMask\(vec2 uv\)/.test(code) && !/textShadowTrace|rot2/.test(code),
+/* 旋转矩阵的正交旁支已随单层阴影一起移除；阴影只做单次采样偏移。
+ * 2026-12-03 v2：阴影随文本 Pass 迁到独立片元（shadowMask），断言改查那一份。 */
+const tCode = fragment('text-fragment-shader')
+  .replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' ')).replace(/\/\/[^\n]*/g, '');
+ok(/float shadowMask\(vec2 uv\)/.test(tCode) && !/textShadowTrace|rot2/.test(tCode),
   '阴影为单层偏移（无锥形软化/矩阵旋转）');
 
 /* ---------- 4. 结构体选择的常见合法写法存在 ---------- */

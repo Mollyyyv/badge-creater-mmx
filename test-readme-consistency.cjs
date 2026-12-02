@@ -36,26 +36,34 @@ ok(/不做内容裁剪/.test(readme), 'README 说明 compositeAtlas 不做内容
 ok(!/Math\.min\(1,\s*Math\.max\(0/.test(bakeCode.slice(bakeCode.indexOf('function compositeAtlas'))),
   'compositeAtlas 内部没有 0..1 的 uv 夹取');
 
-/* ---------- 2. 文本材质：槽位语义与代码一致（2026-12-03 改为平面配色） ---------- */
-ok(/`0` = 跟随图案层/.test(readme), 'README 记录槽 0 = 跟随图案层');
-ok(/`7` = 无材质（平涂）/.test(readme), 'README 记录槽 7 = 平涂');
-ok(/`9` = 木制/.test(readme), 'README 记录槽 9 = 木制（新增）');
-ok(/flatShade/.test(readme), 'README 记录平面配色入口 flatShade');
-ok(/flatStops/.test(readme), 'README 记录平面配色字段 flatStops');
+/* ---------- 2. 文本材质：v2 语义与代码一致（2026-12-03 改为特征色径向渐变） ---------- */
+ok(/特征色径向渐变/.test(readme), 'README 记录 v2 = 特征色径向渐变');
+ok(/越靠边沿越深/.test(readme) && /越靠中轴越亮/.test(readme), 'README 记录「边沿深、中轴亮」的立体原理');
+ok(/TEXT_MATERIALS/.test(readme), 'README 记录材质表来源 TEXT_MATERIALS');
+ok(/ramp5|径向渐变/.test(readme), 'README 记录渐变实现');
+ok(/uStrokeHalfPx/.test(readme), 'README 记录笔画半宽 uStrokeHalfPx');
+ok(/setTextMaterialId/.test(readme), 'README 记录写入材质的唯一入口 setTextMaterialId');
+ok(/材质列表与图案层 \/ 底板分离/.test(readme) || /不共用图案层/.test(readme), 'README 说明文字材质与图案槽位分离');
 const html = read('index.html');
+/* 图案层材质解包仍按 5 texel + metalFill 签名 */
 ok(/Mat texelToMat\(vec4 a, vec4 b, vec4 c, vec4 d, vec4 e, float metalFill\)/.test(html),
   'index.html 内确有 texelToMat 实现（5 texel + metalFill 签名）');
-ok(/vec3 flatShade\(/.test(html), 'index.html 内确有 flatShade 实现');
-ok(/INHERIT/.test(read('js/regionize.js')), 'regionize 内有 INHERIT 槽（与 README 的 s=7 对应）');
+/* v2：flatShade 已整体删除，文本改用 ramp5 */
+ok(!/vec3 flatShade\(/.test(html), 'index.html 内 flatShade 已移除（v2 解耦）');
+ok(/vec3 ramp5\(/.test(html), 'index.html 内确有 ramp5 实现（文本片元）');
+ok(/INHERIT/.test(read('js/regionize.js')), 'regionize 内有 INHERIT 槽（图案层仍用 s=7）');
 ok(/LUT_FLAT_STRIDE/.test(read('js/regionize.js')) && /LUT_ROWS/.test(read('js/regionize.js')),
-  'regionize 内 LUT 已扩展（256×4 + 平面配色 stride）');
-ok(/uTextMatOn/.test(mainCode) && /uTextMatOn/.test(readme), 'README 的「材质光照」开关对应 uTextMatOn');
+  'regionize 内 LUT 已扩展（图案层 256×4 + 平面配色 stride）');
+/* v2：文本材质开关从 uTextMatOn 改为 uMatOn。
+ * uMatOn 由 js/shader.js#syncTextGradientUniforms 写入（main 只传 matOn 语义值），故查 shader。 */
+ok(/uMatOn/.test(read('js/shader.js')) && /uMatOn/.test(readme), 'README 的材质渐变开关对应 uMatOn');
+ok(!/uTextMatOn/.test(html), 'index.html 不再有 uTextMatOn（已改名 uMatOn）');
 
 /* ---------- 3. 平涂阴影（G3）：README 公式 = 代码公式 ---------- */
-ok(/lenPx = clamp\(L · sinθ \/ Lz, 0, 120\) = L \/ tanθ/.test(readme), 'README 记录 lenPx = L/tanθ 口径');
+ok(/maxDist × cos\(仰角\)/.test(readme), 'README 记录阴影距离口径 maxDist × cos(仰角)');
 ok(/光越斜影子越长/.test(readme), 'README 说明「光越斜影子越长」');
 ok(/顶光时收拢为 0/.test(readme), 'README 说明顶光时阴影为 0');
-ok(/direction|−normalize\(L\.xy\)/.test(readme), 'README 记录阴影方向 = −normalize(L.xy)');
+ok(/−normalize\(uLightDir2\)/.test(readme), 'README 记录阴影方向 = −normalize(uLightDir2)');
 ok(/maxDistCap: 120/.test(shadowCode), '代码 maxDistCap = 120');
 ok(/maxDistPx: 48/.test(shadowCode), '代码 maxDistPx = 48');
 ok(/grayDefault: \[0\.45, 0\.45, 0\.45\]/.test(shadowCode), '代码灰色默认 [0.45,0.45,0.45]');

@@ -29,9 +29,9 @@ ok(/textFilter/.test(fn), 'setTextRegionLut 同时写文本层 filter（textFilt
 ok(/previewFilter/.test(fn), 'setTextRegionLut 同时写单框预览 filter');
 ok(/uRegionLut/.test(fn), 'setTextRegionLut 写 uRegionLut');
 ok(/\[textFilter, previewFilter\]/.test(fn), 'LUT 下发到文本/预览 filter（图案槽走 setPatternItem）');
-/* 文本 filter 的 albedo 必须跟着颜色子图走 */
+/* 文本 filter 的颜色图字段：v2 由 uAlbedoTex 改为 uTextColorTex */
 const setText = rendSrc.slice(rendSrc.indexOf('function setTextTexture'), rendSrc.indexOf('function setTextTexture') + 3000);
-ok(/textFilter\.uniforms\.uAlbedoTex/.test(setText), 'setTextTexture 把颜色子图接到 textFilter.uAlbedoTex');
+ok(/textFilter\.uniforms\.uTextColorTex/.test(setText), 'setTextTexture 把颜色子图接到 textFilter.uTextColorTex');
 
 /* ---------- 动态：假 PIXI 真跑 ---------- */
 function makeFakePixi() {
@@ -71,27 +71,37 @@ function makeFakePixi() {
 
 function bootRenderer() {
   const { PIXI } = makeFakePixi();
-  /* 片元原文来自真实 index.html：shader.js 的 readFragmentSrc 会去找这个 <script> */
+  /* 片元原文来自真实 index.html：shader.js 的 readFragmentSrc / readTextFragmentSrc
+   * 会按 id 去找这两个 <script>。v2 文本 Pass 用独立片元（#text-fragment-shader），
+   * 假 document 两个都返回；少了文本那个，textFilter 建不出来，下面的纹理断言会
+   * 全部对着永远为 null 的基线 uniforms 空转。 */
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-  const tag = html.match(/<script type="x-shader\/x-fragment"[^>]*>/)[0];
-  const fragTag = html.slice(html.indexOf(tag), html.indexOf('</script>', html.indexOf(tag)));
-  const fragText = html.slice(html.indexOf(tag) + tag.length, html.indexOf('</script>', html.indexOf(tag)));
+  const fragTags = html.match(/<script type="x-shader\/x-fragment"[^>]*>/g) || [];
+  const srcById = {};
+  fragTags.forEach(open => {
+    const idm = open.match(/id="([^"]+)"/);
+    if (!idm) return;
+    const start = html.indexOf(open) + open.length;
+    srcById[idm[1]] = html.slice(start, html.indexOf('</script>', start));
+  });
+  const fragText = srcById['badge-fragment-shader'] || '';
+  const textFragText = srcById['text-fragment-shader'] || '';
+  if (!textFragText) throw new Error('index.html 缺少 #text-fragment-shader');
+  const getById = id => (srcById[id] ? { textContent: srcById[id], id } : null);
   const sandbox = {
     console: { log() {}, warn() {}, error() {}, info() {} },
     document: {
       querySelector(sel) {
-        if (typeof sel === 'string' && sel.indexOf('badge-fragment-shader') >= 0) {
-          return { textContent: fragText, id: 'badge-fragment-shader' };
+        if (typeof sel === 'string') {
+          const m = sel.match(/#([\w-]+)/);
+          if (m) return getById(m[1]);
         }
         return null;
       },
       createElement() {
         return { style: {}, getContext() { return { getExtension: () => null }; }, addEventListener() {}, removeEventListener() {} };
       },
-      getElementById(id) {
-        if (id === 'badge-fragment-shader') return { textContent: fragText, id };
-        return null;
-      },
+      getElementById(id) { return getById(id); },
       addEventListener() {}, removeEventListener() {},
       readyState: 'complete', documentElement: { style: {} }, body: {},
     },
@@ -107,10 +117,10 @@ function bootRenderer() {
   sandbox.window = sandbox;
   sandbox.self = sandbox;
   vm.createContext(sandbox);
-  ['js/shader.js', 'js/renderer.js', 'js/text-shadow.js'].forEach(f => {
+  ['js/shader.js', 'js/renderer.js', 'js/text-shadow.js', 'js/text-materials.js'].forEach(f => {
     vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), sandbox, { filename: f });
   });
-  void fragTag;
+  void fragText;
   return sandbox.Badge;
 }
 
@@ -137,8 +147,10 @@ Badge.renderer.setPatternItem(0, {
   lutOut: { pixels: lutPixels, res: 256, height: 2 },
 });
 Badge.renderer.setTextRegionLut({ pixels: lutPixels, res: 256, height: 2 });
+/* 2026-12-03 v2：文本 Pass 不再接 uRegionLut（材质 LUT 只属于图案层），
+ * 改为接 uColorLut（特征色表）。图案 Pass 仍必须拿到 LUT。 */
 ['uRegionLut'].forEach(k => {
-  [['图案', Badge.renderer.patternSlots[0].filter.uniforms], ['文本', tu], ['预览', qu]].forEach(([label, u]) => {
+  [['图案', Badge.renderer.patternSlots[0].filter.uniforms]].forEach(([label, u]) => {
     const t = u[k];
     ok(!!t && t !== PIXIWhite(u), 'setRegionTextures 后 ' + label + ' Pass 的 ' + k + ' 不再是 WHITE 占位');
     ok(!!t && t.pixels === lutPixels, label + ' Pass 的 ' + k + ' 指向刚上传的 LUT 纹理');
@@ -146,23 +158,32 @@ Badge.renderer.setTextRegionLut({ pixels: lutPixels, res: 256, height: 2 });
 });
 function PIXIWhite(u) { return u.uRegionLut && u.uRegionLut.__id === 'WHITE' ? u.uRegionLut : null; }
 
-/* ---------- 文本颜色子图 ---------- */
+/* ---------- v2：文本 Pass 的四张纹理必须真正接上（不得是 WHITE 占位） ---------- */
+/* 这是 v1「文本变白」故障的同型防线：任一纹理没接上，对应功能就会静默失效。 */
+if (Badge.renderer.setTextColorLut) {
+  Badge.renderer.setTextColorLut(Badge.textMaterials.colorLutPixels());
+}
+if (Badge.renderer.setTextMatIdTexture) {
+  Badge.renderer.setTextMatIdTexture({ pixels: new Uint8Array(8 * 8 * 4), res: 8 });
+}
 const geo = { pixels: new Uint8Array(8 * 8 * 4), res: 8 };
 const col = { pixels: new Uint8Array(8 * 8 * 4), w: 8, h: 8 };
 Badge.renderer.setTextTexture(Object.assign({}, geo, { color: col }));
-ok(tu.uAlbedoTex === Badge.renderer.textUniforms.uAlbedoTex, 'setTextTexture 后文本 albedo 可读写');
-ok(!!tu.uAlbedoTex && tu.uAlbedoTex !== null && tu.uAlbedoTex.__id !== 'WHITE', '文本 Pass 的 uAlbedoTex 已接到颜色子图');
-ok(tu.uTextTex && tu.uTextTex.__id !== 'WHITE', '文本 Pass 的 uTextTex 已接到几何图');
 
-/* ---------- 光照方向必须先归一化再进片元 ---------- */
+ok(/textFilter\.uniforms\.uTextColorTex\s*=/.test(rendSrc), 'setTextTexture 把颜色子图接到 textFilter.uTextColorTex');
+ok(/uTextMatIdTex/.test(rendSrc), 'renderer 绑定 uTextMatIdTex（每像素材质索引）');
+ok(/uColorLut/.test(rendSrc), 'renderer 绑定 uColorLut（特征色表）');
+['uTextTex', 'uTextColorTex', 'uTextMatIdTex', 'uColorLut'].forEach(k => {
+  const t = tu[k];
+  ok(!!t && t.__id !== 'WHITE', '文本 Pass 的 ' + k + ' 已接真实纹理（不是 WHITE 占位）');
+});
+
+/* ---------- 光照方向：文本用 uLightDir2（阴影方向），且跟随 provider ---------- */
 Badge.renderer.setLightProvider && Badge.renderer.setLightProvider(() => ({ lightDir: [0, 0.4, 0.9], fillDir: [0, -0.4, 0.5] }));
 Badge.renderer.syncFrameUniforms && Badge.renderer.syncFrameUniforms(1);
-const L = tu.uLightDir;
-const len = Math.hypot(L[0], L[1], L[2]);
-ok(Math.abs(len - 1) < 1e-6, '文本 Pass 的 uLightDir 已归一化（|L| = ' + len.toFixed(6) + '）');
-const expectedLen = 0.06;   /* sinTMin 下限：长度不会为 0 */
-ok(Badge.textShadow || true, 'textShadow 模块可加载（长度公式由 test-text-shadow 覆盖）');
-void expectedLen;
+const L2 = tu.uLightDir2;
+ok(Array.isArray(L2) && Math.abs(L2[0] - 0) < 1e-6 && Math.abs(L2[1] - 0.4) < 1e-6,
+  '文本 uLightDir2 跟随注入的光向（[0, 0.4]）');
 
 /* ---------- 导出侧同样必须下发 LUT 到文本 Pass ---------- */
 const expSrc = fs.readFileSync(path.join(ROOT, 'js/exporter.js'), 'utf8');
@@ -170,8 +191,12 @@ ok(/exportTextFilter\.uniforms\.uRegionLut\s*=\s*exportRegionLutTexture/.test(ex
   '导出侧 exportTextFilter 也拿到 uRegionLut');
 
 /* ---------- 单框预览 Pass 的颜色图 ---------- */
-ok(/previewFilter\.uniforms\.uAlbedoTex\s*=\s*textColorTexture/.test(rendSrc),
+/* v2：预览 Pass 也换成了文本独立片元（#text-fragment-shader），颜色图字段随之是
+ * uTextColorTex；旧字段 uAlbedoTex 属于图案层片元，预览不再采样它。 */
+ok(/previewFilter\.uniforms\.uTextColorTex\s*=\s*textColorTexture/.test(rendSrc),
   '单框预览 Pass 也接颜色子图（拖拽中不丢色）');
+ok(!/previewFilter\.uniforms\.uAlbedoTex\s*=/.test(rendSrc),
+  '单框预览 Pass 不再写图案层的 uAlbedoTex（v2 已解耦）');
 
 console.log('\n' + pass + ' 项通过，' + fails.length + ' 项失败');
 if (fails.length) process.exit(1);

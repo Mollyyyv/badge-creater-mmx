@@ -81,13 +81,17 @@ ok(near(a2.azimuth, 90) && near(a2.elevation, 0), '指针在右侧 → 方位 90
 const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
 const frag = html.match(/<script type="x-shader\/x-fragment" id="badge-fragment-shader">([\s\S]*?)<\/script>/)[1];
 const body = frag.replace(/\/\*[\s\S]*?\*\//g, ' ');
-ok(/float textShadowMask\(vec2 uv\)/.test(body), 'textShadowMask 单参函数存在');
-ok(/uTextShadowMaxDist \* hl/.test(body), '距离 = uTextShadowMaxDist × hl（cos 仰角）');
-ok(/-h \/ hl/.test(body), '方向 = −normalize(uLightDir.xy)');
-ok(/uv - dir \* distUv/.test(body), '单次采样 uv − dir·distUv');
-ok(/\.g \* uTextShadowAlpha/.test(body), '覆盖度读 G 通道 × alpha');
-ok(!/textShadowTrace/.test(body) && !/textShadowProj/.test(body), 'ray-march/textShadowProj 已移除');
-ok(!/uTextShadowLenMax/.test(frag) && !/uTextShadowBlur/.test(frag) && !/uTextShadowLightOn/.test(frag), '旧 uniform 已移除');
+/* 2026-12-03 v2：阴影实现随文本 Pass 迁到独立片元（shadowMask / uLightDir2） */
+const tFrag = html.match(/<script type="x-shader\/x-fragment" id="text-fragment-shader">([\s\S]*?)<\/script>/)[1];
+const tbody = tFrag.replace(/\/\*[\s\S]*?\*\//g, ' ');
+ok(/float shadowMask\(vec2 uv\)/.test(tbody), 'shadowMask 单参函数存在（文本片元内）');
+ok(/uTextShadowMaxDist \* hl/.test(tbody), '距离 = uTextShadowMaxDist × hl（cos 仰角）');
+ok(/-h \/ max\(hl, 1e-4\)/.test(tbody) || /-h \/ hl/.test(tbody), '方向 = −normalize(uLightDir2)');
+ok(/uv - dir \* distUv/.test(tbody), '单次采样 uv − dir·distUv');
+ok(/\.g \* uTextShadowAlpha/.test(tbody), '覆盖度读 G 通道 × alpha');
+ok(!/textShadowTrace/.test(tbody) && !/textShadowProj/.test(tbody), 'ray-march/textShadowProj 已移除');
+ok(!/uTextShadowLenMax/.test(tFrag) && !/uTextShadowBlur/.test(tFrag) && !/uTextShadowLightOn/.test(tFrag), '旧 uniform 已移除');
+void body;
 
 /* ---------- 6. shader.js：uniform 默认值 ---------- */
 const shaderSrc = fs.readFileSync(path.join(ROOT, 'js', 'shader.js'), 'utf8');

@@ -71,8 +71,10 @@
   /* 两套 uniform 预声明，保证 UniformGroup 同步签名稳定 */
   const uniforms = NS.shader.createUniforms();
   const baseUniforms = NS.shader.createUniforms();
-  const textUniforms = NS.shader.createUniforms();
-  const previewUniforms = NS.shader.createUniforms();
+  /* 文本层用**独立 uniform 组**（2026-12-03 v2）：与图案层的 uniform 空间完全分开，
+   * 改图案的浮雕/光照不会碰到文本；文本片元也无法引用图案层的字段。 */
+  const textUniforms = NS.shader.createTextUniforms();
+  const previewUniforms = NS.shader.createTextUniforms();
 
   /* ---------- 图案 sprite 池（多图案：每项独立 Filter + 独立纹理） ---------- */
   const SLOT_TEX_KEYS = ['sdfTexture', 'albedoTexture', 'paintTexture', 'idTexture', 'colorTexture', 'lutTexture'];
@@ -246,24 +248,36 @@
     const frag = NS.shader.stripPrecisionLine(NS.shader.readFragmentSrc());
     baseFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, baseUniforms);
     baseFilter.resolution = 0;
-    /* 文本 Pass 用同一份片元源码（uPass=2 分流），但它多一组文本采样逻辑。
+    /* 文本层使用**独立片元**（2026-12-03 v2 解耦）：
+     * 不采样 SDF、不算高度、不做光照，只做「特征色径向渐变 + 合成」。
+     * 独立后两层各管各的纹理单元（合一时代码声明了 9 个 sampler，超过 WebGL1 的下限 8）。
      * 单独 try/catch：即使它编译/链接失败，图案 + 底板仍可用，
      * 不能因为第三类图层让整个工作台变成空画布 */
+    let textFrag = null;
     try {
-      textFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, textUniforms);
-      textFilter.resolution = 0;
-    } catch (err) {
-      textFilter = null;
-      textPassError = err;
-      console.error('[徽章工作台] 文本层 Pass 初始化失败：', err);
-      if (NS.ui && NS.ui.appendLog) NS.ui.appendLog('文本层 Pass 初始化失败（图案/底板不受影响）：' + err.message);
+      textFrag = NS.shader.stripPrecisionLine(NS.shader.readTextFragmentSrc());
+    } catch (e) {
+      textFrag = null;
+      textPassError = e;
+      if (NS.ui && NS.ui.appendLog) NS.ui.appendLog('缺少文本片元（图案/底板不受影响）：' + e.message);
     }
-    try {
-      previewFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, previewUniforms);
-      previewFilter.resolution = 0;
-    } catch (err) {
-      previewFilter = null;
-      console.warn('[徽章工作台] 单框预览 Pass 初始化失败（退回 CPU 合成）：', err);
+    if (textFrag) {
+      try {
+        textFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, textFrag, textUniforms);
+        textFilter.resolution = 0;
+      } catch (err) {
+        textFilter = null;
+        textPassError = err;
+        console.error('[徽章工作台] 文本层 Pass 初始化失败：', err);
+        if (NS.ui && NS.ui.appendLog) NS.ui.appendLog('文本层 Pass 初始化失败（图案/底板不受影响）：' + err.message);
+      }
+      try {
+        previewFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, textFrag, previewUniforms);
+        previewFilter.resolution = 0;
+      } catch (err) {
+        previewFilter = null;
+        console.warn('[徽章工作台] 单框预览 Pass 初始化失败（退回 CPU 合成）：', err);
+      }
     }
 
     baseSprite = new PIXI.Sprite(PIXI.Texture.WHITE);
@@ -435,8 +449,22 @@
       if (u.uAaPx !== aaPx) u.uAaPx = aaPx;
       if (!sameVec2(u.uViewScale, vs)) u.uViewScale = vs;
       if (!sameVec2(u.uViewOffset, vo)) u.uViewOffset = vo;
-      if (lightProvider) NS.shader.frameUniforms(u, ctx);
+      if (lightProvider) {
+        NS.shader.frameUniforms(u, ctx);
+        /* 文本片元用的是 uLightDir2（阴影方向），不是图案层的 uLightDir。
+         * 两者必须同源，否则「拖光照文字阴影不跟着动」。 */
+        if (u.uLightDir2) {
+          const d = normalizeLight2(ctx.lightDir);
+          if (u.uLightDir2[0] !== d[0] || u.uLightDir2[1] !== d[1]) u.uLightDir2 = d;
+        }
+      }
     });
+  }
+
+  /* 取光向的 xy 分量（文本阴影只需要平面方向） */
+  function normalizeLight2(v) {
+    const x = Number(v && v[0]) || 0, y = Number(v && v[1]) || 0;
+    return [x, y];
   }
 
   /* 二元组近似相等（相机/光照方向都是 2 或 3 分量，用严格相等即可：
@@ -485,7 +513,11 @@
       u.uViewScale = view.scale;
       u.uViewOffset = view.offset;
       u.uAaPx = ctx.aaPx;
-      if (lightProvider) NS.shader.frameUniforms(u, ctx);
+      if (lightProvider) {
+        NS.shader.frameUniforms(u, ctx);
+        /* 文本片元的阴影方向用 uLightDir2（tick 同款），必须与图案层光向同源 */
+        if (u.uLightDir2) u.uLightDir2 = normalizeLight2(ctx.lightDir);
+      }
     });
     return ctx;
   }
@@ -558,9 +590,10 @@
     applyVisibility();
   }
 
-  /* 绑定文本层合成图与颜色图。
-   * 几何图：R=距离 / G=材质槽 / B=高度 / A=覆盖；颜色图：RGB=字面色。
-   * bytes 与上次相同则复用同一纹理；空则回落占位白纹理 + uTextOn=0。 */
+  /* 绑定文本层合成图与颜色图（2026-12-03 v2 独立片元）。
+   * 几何图：G=覆盖度 / B=距离 / A=标志；颜色图：RGB=轮廓色或纯色；
+   * 材质索引图：R=每像素材质槽；色表：特征色（由 setTextColorLut 单独绑定）。
+   * 空则回落占位白纹理 + uTextOn=0。 */
   function setTextTexture(out) {
     if (!out || !out.pixels) {
       if (textTexture && textTexture !== PIXI.Texture.WHITE) { textTexture.destroy(true); }
@@ -569,13 +602,11 @@
       textColorTexture = null;
       if (textFilter) {
         textFilter.uniforms.uTextTex = PIXI.Texture.WHITE;
-        textFilter.uniforms.uTextTexSize = 1024;
-        textFilter.uniforms.uAlbedoTex = PIXI.Texture.WHITE;
-        textFilter.uniforms.uTextColorOn = 0;
+        textFilter.uniforms.uTextColorTex = PIXI.Texture.WHITE;
+        textFilter.uniforms.uTextOn = 0;
       }
       if (previewFilter) {
-        previewFilter.uniforms.uAlbedoTex = PIXI.Texture.WHITE;
-        previewFilter.uniforms.uTextColorOn = 0;
+        previewFilter.uniforms.uTextColorTex = PIXI.Texture.WHITE;
       }
       applyVisibility();
       return;
@@ -584,7 +615,7 @@
     if (textTexture && textTexture !== PIXI.Texture.WHITE) textTexture.destroy(true);
     textTexture = PIXI.Texture.fromBuffer(out.pixels, out.res, out.res, {
       scaleMode: PIXI.SCALE_MODES.LINEAR,
-      /* 关 mipmap：G 通道存材质槽，mip 平均会把相邻材质混成错误槽 */
+      /* 关 mipmap：G/B/A 都是数据通道，mip 平均会把它们混成无意义的值 */
       mipmap: PIXI.MIPMAP_MODES.OFF,
       alphaMode: PIXI.ALPHA_MODES.NPM,
     });
@@ -599,17 +630,42 @@
     }
     if (textFilter) {
       textFilter.uniforms.uTextTex = textTexture;
-      textFilter.uniforms.uTextTexSize = out.res;
-      textFilter.uniforms.uAlbedoTex = textColorTexture || PIXI.Texture.WHITE;
-      textFilter.uniforms.uTextColorOn = textColorTexture ? 1 : 0;
+      textFilter.uniforms.uTextColorTex = textColorTexture || PIXI.Texture.WHITE;
+      textFilter.uniforms.uTextOn = 1;
     }
-    /* 单框预览 Pass 也用 uAlbedoTex 取框位图颜色：不同步的话，拖拽中的框会「丢颜色」
-     * （平涂变灰、轮廓变白），松手才恢复。两者都是同一张颜色子图，直接共用纹理。 */
+    /* 单框预览 Pass 也要颜色图：不同步的话，拖拽中的框会「丢颜色」 */
     if (previewFilter) {
-      previewFilter.uniforms.uAlbedoTex = textColorTexture || PIXI.Texture.WHITE;
-      previewFilter.uniforms.uTextColorOn = textColorTexture ? 1 : 0;
+      previewFilter.uniforms.uTextColorTex = textColorTexture || PIXI.Texture.WHITE;
     }
+    /* 材质索引图随主图集一起产出的，同步绑定 */
+    if (out.matId && out.matId.pixels) setTextMatIdTexture(out.matId);
     applyVisibility();
+  }
+
+  /* 绑定每像素材质索引图（与字形图集同尺寸；1 通道数据存在 R） */
+  let textMatIdTexture = null;
+  function setTextMatIdTexture(img) {
+    if (!img || !img.pixels) return;
+    if (textMatIdTexture && textMatIdTexture !== PIXI.Texture.WHITE) textMatIdTexture.destroy(true);
+    textMatIdTexture = PIXI.Texture.fromBuffer(img.pixels, img.res, img.res, {
+      scaleMode: PIXI.SCALE_MODES.NEAREST,   /* 索引必须精确，不能插值 */
+      mipmap: PIXI.MIPMAP_MODES.OFF,
+      alphaMode: PIXI.ALPHA_MODES.NPM,
+    });
+    [textFilter, previewFilter].filter(Boolean).forEach(f => { f.uniforms.uTextMatIdTex = textMatIdTexture; });
+  }
+
+  /* 绑定特征色表（256×1，每材质 5 个 texel）。只需在材质表变化时调用一次。 */
+  let textColorLutTexture = null;
+  function setTextColorLut(lut) {
+    if (!lut || !lut.pixels) return;
+    if (textColorLutTexture && textColorLutTexture !== PIXI.Texture.WHITE) textColorLutTexture.destroy(true);
+    textColorLutTexture = PIXI.Texture.fromBuffer(lut.pixels, lut.res, 1, {
+      scaleMode: PIXI.SCALE_MODES.NEAREST,
+      mipmap: PIXI.MIPMAP_MODES.OFF,
+      alphaMode: PIXI.ALPHA_MODES.NPM,
+    });
+    [textFilter, previewFilter].filter(Boolean).forEach(f => { f.uniforms.uColorLut = textColorLutTexture; });
   }
 
   /* ================= 单框拖拽预览（uPass = 3） ================= */
@@ -1144,6 +1200,19 @@
     lightProvider = typeof fn === 'function' ? fn : null;
   }
 
+  /**
+   * 当前生效的主光方向（renderer 内部 tick 用的同一个来源）。
+   * 供 main 在同步文本阴影方向时读取，保证「拖光照 → 文字阴影跟着动」。
+   * @returns {number[]|null} [x,y,z]，未注入 provider 时 null
+   */
+  function currentLightDir() {
+    if (!lightProvider) return null;
+    try {
+      const c = lightProvider();
+      return (c && Array.isArray(c.lightDir) && c.lightDir.length === 3) ? c.lightDir.slice() : null;
+    } catch (e) { return null; }
+  }
+
   /* uTime 是否对本帧渲染有影响（全息幻彩 / 光照动画）。
    * 未注入时返回 true（保守：每帧写），注入后可按需跳过，显著降低 uniform 重建次数。 */
   function setTimeNeedsProviderImpl(fn) {
@@ -1153,7 +1222,7 @@
   NS.renderer = {
     init, setSdf, setBaseSdf, setBaseInner, clearSdf, fit, zoomBy, updateAa, viewCenter,
     alignPatterns, setPatternItem, setTextRegionLut, setPatternVisible,
-    setTextTexture, setTextVisible, setPreviewAlpha,    readStats, diagnose, captureThumbnail, captureFrame, screenToSdfUv, setFillMode,
+    setTextTexture, setTextMatIdTexture, setTextColorLut, setTextVisible, setPreviewAlpha,    readStats, diagnose, captureThumbnail, captureFrame, screenToSdfUv, setFillMode,
     setLayerVisibility, extentOf, setLightProvider: setLightProviderImpl, buildFrameCtx, syncFrameUniforms,
     setTimeNeedsProvider: setTimeNeedsProviderImpl,
     frameTargets,
@@ -1186,5 +1255,6 @@
     set onLayerDrag(fn) { onLayerDrag = fn; },
     set extentProvider(fn) { extentProvider = fn; },
     setLightProvider(fn) { lightProvider = typeof fn === 'function' ? fn : null; },
+    currentLightDir,
   };
 })();

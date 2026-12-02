@@ -31,6 +31,49 @@ void main(void) {
     return (el.textContent || '').replace(/^\uFEFF/, '').trim();
   }
 
+  /**
+   * 读取**文本层独立片元**源码（2026-12-03 v2 解耦）。
+   *
+   * 文本层不再复用图案层的片元：它不采样 SDF、不算高度、不做光照，
+   * 只做「特征色径向渐变 + 合成」。独立源码也让两层的纹理单元各归各的
+   * （合一时代码声明了 9 个 sampler，超过 WebGL1 保证的 8 个）。
+   */
+  function readTextFragmentSrc() {
+    const el = document.getElementById('text-fragment-shader');
+    if (!el) throw new Error('缺少 <script type="x-shader/x-fragment" id="text-fragment-shader">');
+    return (el.textContent || '').replace(/^\uFEFF/, '').trim();
+  }
+
+  /**
+   * 文本层 uniform 组（与 #text-fragment-shader 的声明逐项对应）。
+   * 必须在创建 Filter 前一次性预声明全部键，保证 UniformGroup 同步签名稳定。
+   */
+  function createTextUniforms() {
+    return {
+      uTextTex: null,
+      uTextColorTex: null,
+      uTextMatIdTex: null,
+      uColorLut: null,
+      uTextOn: 0,
+      uMatOn: 1,
+      uStrokeHalfPx: 12,
+      uGradStrength: 1,
+      uGradContrast: 1,
+      uGradBias: 0,
+      uTextDistUv: 0.05,
+      uAaPx: 1.3,
+      uViewScale: [1, 1],
+      uViewOffset: [0, 0],
+      uTextShadowOn: 1,
+      uTextShadowMaxDist: 48,
+      uTextShadowAlpha: 0.55,
+      uTextShadowColor: [0.45, 0.45, 0.45],
+      uTextShadowOffset: [0, 0],
+      uLightDir2: [0, 0],
+      uUnlit: 0,
+    };
+  }
+
   /* 剥离首行 precision（PixiJS 会在编译时自动补一行，避免重复声明） */
   function stripPrecisionLine(src) {
     return src.replace(/^precision\s+[a-zA-Z]+\s+float\s*;\s*\r?\n/, '');
@@ -254,6 +297,7 @@ void main(void) {
     const br = (bt.rotation || 0) * Math.PI / 180;
     u.uBaseRot = [Math.cos(br), Math.sin(br)];
 
+
     u.uUnlit = st.unlit ? 1 : 0;
     u.uBaseDebug = st.baseDebug || 0;
 
@@ -465,5 +509,36 @@ void main(void) {
     }
   }
 
-  NS.shader = { VERTEX_SRC, readFragmentSrc, stripPrecisionLine, configurePixi, createUniforms, syncUniforms, frameUniforms, syncTextLayers, textMatUniforms, selfCheck };
+  /**
+   * 同步文本渐变参数（2026-12-03 v2，纯函数，可 Node 单测）。
+   *
+   * 这些是文本片元**全部**的可调参数：材质表里的 5 个特征色走纹理，
+   * 这里只下发「怎么把距离映射成渐变位置」以及逃生阀。
+   *
+   * @param {object} u 文本 uniform 对象
+   * @param {object} o { matOn, halfPx, strength, contrast, bias, unlit, shadow }
+   * @returns {object} 写入的键清单
+   */
+  function syncTextGradientUniforms(u, o) {
+    if (!u) return null;
+    const opt = o || {};
+    const num = (v, d) => (typeof v === 'number' && isFinite(v)) ? v : d;
+    /* 细笔画保护：半宽小于 1.5px 时片元会自行回退纯色（见 text-fragment-shader） */
+    u.uMatOn = opt.matOn === false ? 0 : 1;
+    u.uStrokeHalfPx = Math.max(1, num(opt.halfPx, 12));
+    u.uGradStrength = Math.min(4, Math.max(0.25, num(opt.strength, 1)));
+    u.uGradContrast = Math.min(2, Math.max(0.5, num(opt.contrast, 1)));
+    u.uGradBias = Math.min(0.5, Math.max(-0.5, num(opt.bias, 0)));
+    u.uUnlit = opt.unlit ? 1 : 0;
+    /* 阴影方向：从主光向派生（阴影落在光源对面） */
+    const ld = Array.isArray(opt.lightDir) ? opt.lightDir : [0, 0, 1];
+    u.uLightDir2 = [num(ld[0], 0), num(ld[1], 0)];
+    return {
+      uMatOn: u.uMatOn, uStrokeHalfPx: u.uStrokeHalfPx,
+      uGradStrength: u.uGradStrength, uGradContrast: u.uGradContrast,
+      uGradBias: u.uGradBias, uUnlit: u.uUnlit, uLightDir2: u.uLightDir2,
+    };
+  }
+
+  NS.shader = { VERTEX_SRC, readFragmentSrc, readTextFragmentSrc, createTextUniforms, syncTextGradientUniforms, stripPrecisionLine, configurePixi, createUniforms, syncUniforms, frameUniforms, syncTextLayers, textMatUniforms, selfCheck };
 })();

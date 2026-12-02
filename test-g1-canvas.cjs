@@ -34,9 +34,13 @@ ok(/r:.*res/.test(bake) || /'r:' \+ res/.test(bake), '合成签名包含分辨�
 
 /* ---------- ② 片元边界 ---------- */
 ok(/float sharedClipDist\(vec2 badgeUv\)/.test(body), 'sharedClipDist 单一实现');
-ok((body.match(/sharedClipDist\(badgeUv\) <= -uAaPx/g) || []).length >= 3, '文本/预览/图案三处都用 sharedClipDist');
-ok(/画布（纹理域）0\.\.1/.test(frag) || /画布（纹理域）/.test(frag), '文本 Pass 的 0..1 注释明确为「画布/纹理域」');
-ok(/if \(badgeUv\.x < 0\.0 \|\| badgeUv\.x > 1\.0 \|\| badgeUv\.y < 0\.0 \|\| badgeUv\.y > 1\.0\)/.test(body),
+/* 2026-12-03 v2：文本 Pass 拆成独立片元（#text-fragment-shader）。
+ * 裁切**只**作用于图案/底板层；文本层刻意不裁（用户决定：保持独立、不依赖底座 SDF），
+ * 但「画布 0..1 之外丢弃」这条必须保留，否则 CLAMP 会把图集拉成竖条。 */
+const tfrag = html.match(/<script type="x-shader\/x-fragment" id="text-fragment-shader">([\s\S]*?)<\/script>/)[1];
+const tbody = tfrag.replace(/\/\*[\s\S]*?\*\//g, ' ');
+ok(!/txClipDist|sharedClipDist/.test(tbody), '文本层不做底板裁切（独立管线）');
+ok(/badgeUv\.x < 0\.0 \|\| badgeUv\.x > 1\.0 \|\| badgeUv\.y < 0\.0 \|\| badgeUv\.y > 1\.0/.test(tbody),
   '文本 Pass 仍在画布外丢弃（防 CLAMP 拉成竖条）');
 
 /* ---------- ③ 取景并入文本 ---------- */

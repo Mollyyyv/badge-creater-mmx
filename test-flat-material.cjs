@@ -69,14 +69,19 @@ ok(out.pixels[0 * 4 + 3] === 0, '第 0 行 alpha 默认不被误置（除区域�
 const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
 const frag = html.match(/<script type="x-shader\/x-fragment" id="badge-fragment-shader">([\s\S]*?)<\/script>/)[1];
 const body = frag.replace(/\/\*[\s\S]*?\*\//g, ' ');
+/* 2026-12-03 v2：文本着色搬到独立片元。v1 的 flatShade/flatRamp（4 段折线）已被
+ * ramp5（5 点特征色渐变）取代，所以文本侧断言改查 tbody，并锁定新入口。 */
+const tFrag = html.match(/<script type="x-shader\/x-fragment" id="text-fragment-shader">([\s\S]*?)<\/script>/)[1];
+const tbody = tFrag.replace(/\/\*[\s\S]*?\*\//g, ' ');
 
-ok(/vec3\s+flatShade\s*\(/.test(body), '片元定义 flatShade');
-ok(/vec3\s+flatRamp\s*\(/.test(body), '片元定义 flatRamp（4 段折线插值）');
-ok(!/float\s+textHeightAt\s*\(/.test(body), 'textHeightAt 已删除（文本不再走伪高度场）');
-ok(!/float\s+boxHeightAt\s*\(/.test(body), 'boxHeightAt 已删除');
-ok(!/textHeightAt\s*\(\s*tc/.test(body), '主 Pass 不再做 textHeightAt 差分采样');
-ok(!/boxHeightAt\s*\(\s*luv/.test(body), '预览 Pass 不再做 boxHeightAt 差分采样');
-ok(/textShade\s*\([\s\S]{0,400}?flatShade\s*\(/.test(body), 'textShade 委托 flatShade');
+ok(/vec3\s+ramp5\s*\(/.test(tbody), '文本片元定义 ramp5（5 点径向渐变）');
+ok(/vec3\s+featureColor\s*\(/.test(tbody), '文本片元定义 featureColor（特征色查表）');
+ok(!/float\s+textHeightAt\s*\(/.test(tbody), 'textHeightAt 已删除（文本不再走伪高度场）');
+ok(!/float\s+boxHeightAt\s*\(/.test(tbody), 'boxHeightAt 已删除');
+ok(!/textHeightAt\s*\(\s*tc/.test(tbody), '文本 Pass 不再做 textHeightAt 差分采样');
+/* v1 的平面配色函数不应再出现在任何片元里：材质只剩「特征色渐变」一条路径 */
+ok(!/vec3\s+flatShade\s*\(/.test(body) && !/vec3\s+flatShade\s*\(/.test(tbody), 'v1 flatShade 已从两个片元中移除');
+ok(!/vec3\s+flatRamp\s*\(/.test(body) && !/vec3\s+flatRamp\s*\(/.test(tbody), 'v1 flatRamp 已从两个片元中移除');
 
 /* LUT 读取行坐标必须与 4 行布局一致（行中心 = (row + 0.5) / 4） */
 ok(/LUT_ROWS\s*=\s*4\.0/.test(body), '片元声明 LUT_ROWS = 4.0');
@@ -87,16 +92,17 @@ ok(/flatLutFetch\s*\([^)]*\)\s*\{[^}]*lutRowV\s*\(\s*2\.0\s*\)/.test(body), 'fla
 ok(!/0\.75\s*\)\s*;?\s*\}?\s*$/.test(body.split('\n').find(l => /matLutFetch/.test(l) && /texture2D/.test(l)) || ''),
   'matLutFetch 不再使用旧的 0.75 行坐标');
 
-/* 单次采样取齐：字面分支内 texture2D(uTextTex 只出现 1 次 */
-const faceMatch = body.match(/if \(uPass > 1\.5\)[\s\S]*?gl_FragColor = vec4\(col \* a, a\);/);
-ok(!!faceMatch, '找到文本主 Pass 字面分支');
-if (faceMatch) {
-  const n = (faceMatch[0].match(/texture2D\(\s*uTextTex/g) || []).length;
-  ok(n <= 1, `文本主 Pass 每像素只采样 uTextTex 1 次（实际 ${n}）`);
+/* 单次采样取齐：文本片元里 texture2D(uTextTex 只出现一次（主采样）+ 阴影一次 */
+{
+  const n = (tbody.match(/texture2D\(\s*uTextTex/g) || []).length;
+  ok(n <= 2, `文本片元每像素采样 uTextTex ≤2 次（主采样 + 阴影拖影；实际 ${n}）`);
+  const mainSamples = (tbody.match(/vec4 TX = texture2D\(uTextTex/g) || []).length;
+  ok(mainSamples === 1, '覆盖度/距离/材质索引来自同一次主采样（实际 ' + mainSamples + '）');
 }
 
-/* ---------- 4. 两 Pass 共用入口 ---------- */
-ok((body.match(/textShade\s*\(/g) || []).length >= 3, 'textShade 定义 1 次 + 主 Pass / 预览 Pass 各调用（≥3）');
+/* ---------- 4. 单一质量入口：材质色只剩 ramp5 ---------- */
+ok((tbody.match(/ramp5\s*\(/g) || []).length >= 1, '文本 Pass 调用 ramp5 出材质色');
+ok(!/textMatFor\s*\(/.test(tbody) && !/textShade\s*\(/.test(tbody), '不再借道图案层材质入口（textMatFor/textShade）');
 
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

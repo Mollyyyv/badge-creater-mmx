@@ -145,12 +145,17 @@ for (const slot of [1, 3, 6, 7]) {
   ok(!/matLutFetch\(7\.0, 4\.0\), 0\.0/.test(src), 'INHERIT 槽不再硬编码 0.0');
 }
 
-/* ---------- ② textShadowMask 方向/距离 → JS 对拍 ---------- */
+/* ---------- ② shadowMask 方向/距离 → JS 对拍 ----------
+ * 2026-12-03 v2：文本阴影实现搬到独立片元 #text-fragment-shader（名字 shadowMask），
+ * 公式不变，光向改用 uLightDir2。对拍逻辑照旧，只是读的那份源码换了。 */
 (0, eval)(fs.readFileSync(path.join(ROOT, 'js', 'text-shadow.js'), 'utf8'));
 const TS = global.window.Badge.textShadow;
-ok(/float textShadowMask\(vec2 uv\)/.test(body), 'textShadowMask 单函数');
-ok(/uTextShadowMaxDist \* hl/.test(body) && /-h \/ hl/.test(body), '距离 = maxDist×hl、方向 = −h/hl');
-ok(/uv - dir \* distUv/.test(body), '单次采样 uv − dir·distUv');
+const tFrag = (html.match(/<script type="x-shader\/x-fragment" id="text-fragment-shader">([\s\S]*?)<\/script>/) || [])[1] || '';
+const tbody = tFrag.replace(/\/\*[\s\S]*?\*\//g, ' ');
+ok(/float shadowMask\(vec2 uv\)/.test(tbody), 'shadowMask 单函数（文本片元内）');
+ok(/uTextShadowMaxDist \* hl/.test(tbody), '距离 = maxDist×hl');
+ok(/-h \/ max\(hl, 1e-4\)/.test(tbody) || /-h \/ hl/.test(tbody), '方向 = −h/hl');
+ok(/uv - dir \* distUv/.test(tbody), '单次采样 uv − dir·distUv');
 /* 数值对拍：JS project 与 GLSL 公式（−h/hl，distUv = maxDist×hl/2048） */
 const cases = [
   [0, 0, 1],

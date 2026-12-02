@@ -136,7 +136,8 @@ ok(!!tu, '文本 Pass uniforms 可取');
 ok(typeof tu.uTextShadowMaxDist === 'number', 'uTextShadowMaxDist 存在（值 ' + tu.uTextShadowMaxDist + '）');
 ok(tu.uTextShadowAlpha !== 0.55 || tu.uTextShadowOn === 1, 'uTextShadowAlpha/On 已写入');
 ok(tu.uTextShadowColor && tu.uTextShadowColor.length === 3, 'uTextShadowColor 已写入');
-ok(tu.uTextMatOn === 1, 'uTextMatOn 默认 1（材质光照开启）');
+/* 2026-12-03 v2：文本用独立片元，材质开关字段由 uTextMatOn 改为 uMatOn */
+ok(tu.uMatOn === 1, 'uMatOn 默认 1（渐变材质开启）');
 
 /* ---------- 2. 改阴影参数 → uniform 变化 ---------- */
 const before = tu.uTextShadowMaxDist;
@@ -153,15 +154,15 @@ ok(tu.uTextShadowOn === 1, 'textShadowOn=true → uTextShadowOn = 1');
 const ctx1 = B.litDebug.lightProviderCtx();
 B.renderer.setLightProvider(() => ({ lightDir: [1, 0, 0.2], fillDir: [0, 0, 1] }));
 B.debug.syncFrameUniforms();
-ok(Math.abs(tu.uLightDir[0] - 1) < 0.02, '拖光照后文本 uLightDir 跟随（x = ' + tu.uLightDir[0].toFixed(3) + '）');
+ok(Math.abs(tu.uLightDir2[0] - 1) < 0.02, '拖光照后文本 uLightDir2 跟随（x = ' + tu.uLightDir2[0].toFixed(3) + '）');
 B.renderer.setLightProvider(() => ctx1);
 B.debug.syncFrameUniforms();
 
-/* ---------- 4. 材质开关 → uTextMatOn ---------- */
+/* ---------- 4. 材质开关 → uMatOn ---------- */
 B.applyParam('textMatOn', false);
-ok(tu.uTextMatOn === 0, 'textMatOn=false → uTextMatOn = 0（全平涂）');
+ok(tu.uMatOn === 0, 'textMatOn=false → uMatOn = 0（全纯色）');
 B.applyParam('textMatOn', true);
-ok(tu.uTextMatOn === 1, 'textMatOn=true → uTextMatOn = 1');
+ok(tu.uMatOn === 1, 'textMatOn=true → uMatOn = 1');
 
 /* ---------- 5. 文本图层已建立、atlas 已烘出 ---------- */
 ok(Array.isArray(B.debug.state.textLayers), 'textLayers 是数组');

@@ -618,9 +618,17 @@
     const orientSel = $('sel-text-orient');
     if (orientSel && document.activeElement !== orientSel) orientSel.value = lay.orientation || 'out';
     $('sel-text-overflow').value = bx.overflow || 'shrink';
-    $('sel-text-material').value = String(bx.material || 0);
+    /* v2：文字材质回显 matId（无材质 = ''）。旧数据没有 matId 时退回槽位→matId 的迁移映射，
+     * 保证打开旧工程时下拉显示的是真正在渲染的那个材质。 */
+    if ($('sel-text-material')) {
+      let id = bx.matId || null;
+      if (!id && NS.textLayers && NS.textLayers.migrateMaterialSlot) {
+        id = NS.textLayers.migrateMaterialSlot(bx.material);
+      }
+      $('sel-text-material').value = id || '';
+    }
     if ($('chk-text-mat-on')) $('chk-text-mat-on').checked = state.textMatOn !== false;
-    updateTextShadowRow(bx.material || 0);
+    updateTextShadowRow(bx.matId ? 1 : (bx.material || 0));
     const fontSel = $('sel-text-font');
     if (fontSel) {
       const want = bx.font || 'sans-serif';
@@ -963,6 +971,10 @@
     $('sel-text-ring-dir').addEventListener('change', e => setLay({ direction: e.target.value }));
     $('sel-text-ring-spread').addEventListener('change', e => setLay({ spread: e.target.value }));
     $('sel-text-material').addEventListener('change', e => {
+      /* v2：值是 matId 字符串（'' = 无材质）。改 matId 不重烘字形，
+       * 只影响片元的特征色查表 ⇒ 走轻量 uniform 路径，由 main 负责下发。 */
+      if (handlers.onTextMaterialId) { handlers.onTextMaterialId(e.target.value || null); return; }
+      /* 旧路径兜底：没有新回调时退回槽位写法（保持面板可用，不至于点了没反应） */
       setP('material', +e.target.value);
       updateTextShadowRow(+e.target.value);
     });
@@ -1073,23 +1085,23 @@
     if ($('text-outline-color')) $('text-outline-color').addEventListener('input', e => setP('outline', { color: e.target.value }));
     $('text-autoshrink').addEventListener('change', e => setP('autoShrink', { on: e.target.checked }));
 
-    /* 模板按钮未初始化前，层列表为空 */
+    /* 模板按钮未初始化前，层列表为空。
+     *
+     * 文字材质（2026-12-03 v2）：选项来自 NS.textMaterials（材质图片提取的特征色），
+     * 值为 matId 字符串，与图案层 / 底板的 NS.materials.SLOT_OF 是**两套独立**的表
+     * —— 文字不再借道材质 LUT，所以这里不出现「跟随全局」，也不出现槽位数字。 */
     const matSel = $('sel-text-material');
-    const inherit = el('option');
-    inherit.value = '0';
-    inherit.textContent = '跟随全局（inherit）';
-    matSel.appendChild(inherit);
-    /* 槽位一律来自 SLOT_OF（唯一真源）：新增材质只能追加，且不占用保留槽 7/8 */
-    NS.materials.KEYS.forEach(k => {
+    const mats = (NS.textMaterials && NS.textMaterials.TEXT_MATERIALS) || [];
+    const noneOpt = el('option');
+    noneOpt.value = '';
+    noneOpt.textContent = '无材质（纯色）';
+    matSel.appendChild(noneOpt);
+    mats.forEach(m => {
       const o = el('option');
-      o.value = String(NS.materials.SLOT_OF[k]);
-      o.textContent = NS.materials.PRESETS[k].name;
+      o.value = m.id;
+      o.textContent = m.name;
       matSel.appendChild(o);
     });
-    const flatOpt = el('option');
-    flatOpt.value = '7';
-    flatOpt.textContent = '无材质（平涂）';
-    matSel.appendChild(flatOpt);
 
     /* 参数滑块 */
     const pWrap = $('text-param-sliders');

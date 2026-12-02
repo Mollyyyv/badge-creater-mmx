@@ -116,8 +116,16 @@ const frag = html.match(/<script type="x-shader\/x-fragment" id="badge-fragment-
 const body = frag.replace(/\/\*[\s\S]*?\*\//g, ' ');
 ok((body.match(/Mat texelToMat\(/g) || []).length === 1, 'texelToMat 只定义一次');
 ok(/Mat matInherit\(\)/.test(body) && /matLutFetch\(7\.0/.test(body), 'matInherit 读 LUT 第 7 槽');
-ok((body.match(/textShade\(/g) || []).length >= 3, 'textShade 定义 1 次 + 两 Pass 各调用（≥3）');
-ok(/uTextMatOn/.test(frag), '片元使用 uTextMatOn');
+/* 2026-12-03 v2：文本不再借道图案层材质 LUT（textShade 已随统一片元删除），
+ * 改用「材质索引 + 特征色表 + ramp5 渐变」。下面锁定新链路。 */
+const tFrag = html.match(/<script type="x-shader\/x-fragment" id="text-fragment-shader">([\s\S]*?)<\/script>/)[1];
+const tbody = tFrag.replace(/\/\*[\s\S]*?\*\//g, ' ');
+ok((tbody.match(/vec3 ramp5\(/g) || []).length === 1, 'ramp5 在文本片元中只定义一次');
+ok((tbody.match(/vec3 featureColor\(/g) || []).length === 1, 'featureColor 只定义一次（色表唯一入口）');
+ok(/uMatOn/.test(tFrag), '文本片元使用 uMatOn（材质渐变总开关）');
+ok(/uColorLut/.test(tFrag) && /uTextMatIdTex/.test(tFrag), '文本片元查特征色表 + 材质索引');
+ok(!/Mat texelToMat\(/.test(tbody) && !/matLutFetch/.test(tbody), '文本片元不读图案层材质 LUT');
+void body;
 ok(/function setTextRegionLut\(lutOut\) \{[\s\S]*?if \(!lutOut \|\| !lutOut\.pixels\) return;/.test(fs.readFileSync(path.join(ROOT, 'js', 'renderer.js'), 'utf8')),
   'uRegionLut 只在有新纹理时赋值、绝不回落 WHITE');
 ok(!/uRegionLut = exportRegionLutTexture \|\| PIXI\.Texture\.WHITE/.test(fs.readFileSync(path.join(ROOT, 'js', 'exporter.js'), 'utf8')),

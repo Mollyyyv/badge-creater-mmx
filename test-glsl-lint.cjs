@@ -23,7 +23,16 @@ let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) pass++; else { fail++; console.error('  ✗', m); } };
 
 const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-const src = html.match(/<script type="x-shader\/x-fragment" id="badge-fragment-shader">([\s\S]*?)<\/script>/)[1];
+
+/* 两个片元都要 lint：图案层（badge）与文本层（text，2026-12-03 v2 解耦后独立）。
+ * 两者符号表互不相干，逐个跑一遍最准确；这里用循环把同一套检查跑两次。 */
+const SHADER_IDS = ['badge-fragment-shader', 'text-fragment-shader'];
+const SHADER_LABELS = { 'badge-fragment-shader': '图案片元', 'text-fragment-shader': '文本片元' };
+
+/* ===== 对每个片元跑一遍相同的检查 ===== */
+for (const SHADER_ID of SHADER_IDS) {
+const SHADER_LABEL = SHADER_LABELS[SHADER_ID];
+const src = html.match(new RegExp('<script type="x-shader/x-fragment" id="' + SHADER_ID + '">([\\s\\S]*?)<\\/script>'))[1];
 
 /* 去掉注释，保留换行以便报行号 */
 const noComment = src.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '));
@@ -56,7 +65,8 @@ while ((m = funcRe.exec(noComment))) {
   definedFuncs.add(m[1]);
   if (m[3] === '{') funcParams.push({ name: m[1], params: m[2] });
 }
-ok(definedFuncs.size > 30, `收集到 ${definedFuncs.size} 个函数定义/声明`);
+ok(definedFuncs.size >= (SHADER_ID === 'badge-fragment-shader' ? 30 : 3),
+  `[${SHADER_LABEL}] 收集到 ${definedFuncs.size} 个函数定义/声明`);
 
 /* struct 定义 */
 const structDefs = {};
@@ -184,7 +194,7 @@ function extractFunctions(s) {
 /* struct 定义体不能当函数体扫描，先剔除 */
 let bodySrc = noComment.replace(/struct\s+[A-Za-z_]\w*\s*\{[\s\S]*?\}\s*;/g, mm => mm.replace(/[^\n]/g, ' '));
 const funcs = extractFunctions(bodySrc);
-ok(funcs.length > 30, `提取到 ${funcs.length} 个函数体`);
+ok(funcs.length >= (SHADER_ID === 'badge-fragment-shader' ? 30 : 3), `[${SHADER_LABEL}] 提取到 ${funcs.length} 个函数体`);
 
 /* 全局函数名（定义 + 前向声明）；main 只在函数体内被隐式调用 */
 const allDeclaredFuncs = new Set();
@@ -193,6 +203,8 @@ for (const mm of bodySrc.matchAll(new RegExp(`\\b(?:${TYPES.join('|')})\\s+([A-Z
 }
 
 for (const f of funcs) checkFunction(f.name, f.body);
+
+} /* end for SHADER_ID */
 
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

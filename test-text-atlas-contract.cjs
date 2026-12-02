@@ -120,12 +120,19 @@ ok(atC.color.pixels[ci] === 200 && atC.color.pixels[ci + 1] === 120 && atC.color
 ok(atC.color.pixels[ci + 3] === 255, '颜色子图 A = 255（字面）');
 
 /* ---------- 4. GLSL 解包与上面的 JS 公式一致 ---------- */
-const tag = html.match(/<script type="x-shader\/x-fragment"[^>]*>/)[0];
+/* 2026-12-03 v2：文本 Pass 是独立片元，必须读 #text-fragment-shader，
+ * 而不是 html 里的第一个片元（那是图案层）。 */
+const tag = html.match(/<script type="x-shader\/x-fragment" id="text-fragment-shader"[^>]*>/)[0];
 const frag = html.slice(html.indexOf(tag) + tag.length, html.indexOf('</script>', html.indexOf(tag)));
-/* 2026-12-03：通道读取合并为「一次取齐」——textTexel() 取 vec4，再由 textDistOf/textSlotOf 解 */
-ok(/vec4 textTexel\(vec2 uv\) \{ return texture2D\(uTextTex, uv\); \}/.test(frag), 'GLSL textTexel 一次取齐');
-ok(/float textDistOf\(vec4 t\) \{[^}]*t\.b\s*\*\s*255\.0/.test(frag), 'GLSL textDistOf 从 B 通道读距离');
-ok(/float textSlotOf\(vec4 t\) \{[^}]*128\.0\)\s*\/\s*8\.0/.test(frag), 'GLSL textSlotOf 用 (byte−128)/8 解槽位（支持 0..15）');
+/* 2026-12-03 v2：文本 Pass 迁到独立片元，通道解码从 textTexel/textDistOf/textSlotOf
+ * 三个辅助函数内联进了 main()。这里校验等价的三件事：
+ *   ① 一次 texture2D(uTextTex) 取齐（覆盖度在 G、距离在 B）；
+ *   ② 距离解码走 B 通道 × 255；
+ *   ③ 材质索引改由**单独**的 uTextMatIdTex 提供（A 通道只留「有内容」标志，不再夹带槽位）。 */
+ok(/vec4 TX = texture2D\(uTextTex, badgeUv\)/.test(frag), 'GLSL 一次取齐（vec4 TX）');
+ok(/TX\.b\s*\*\s*255\.0/.test(frag), 'GLSL 从 B 通道解码距离');
+ok(/texture2D\(uTextMatIdTex,\s*badgeUv\)/.test(frag), 'GLSL 材质索引来自 uTextMatIdTex（A 通道不再夹带槽位）');
+ok(!/textSlotOf|textDistOf|textTexel/.test(frag), 'v1 的 textTexel/textDistOf/textSlotOf 已删除');
 ok(!/float textHeightAt|float boxHeightAt/.test(frag), '文本伪高度场函数已删除');
 ok(!/\.g\s*\*\s*255\.0\s*\+\s*0\.5\),\s*0\.0,\s*7\.0/.test(frag), '片元不再从旧 G 通道读槽位');
 
