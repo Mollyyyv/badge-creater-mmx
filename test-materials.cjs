@@ -28,15 +28,21 @@ const close = (a, b, tol) => Math.abs(a - b) <= tol;
 
 /* ---------- 1. 字段齐全 ---------- */
 const FIELDS = M.FIELDS || [];
-ok(Array.isArray(M.FIELDS) && FIELDS.length === 20, `FIELDS 导出且为 20 项（实际 ${FIELDS.length}）`);
+/* 2026-12-03：追加 5 个平面配色字段（flatStops/flatSheen/flatAniso/flatEdgePx/flatGrain），20 → 25 */
+ok(Array.isArray(M.FIELDS) && FIELDS.length === 25, `FIELDS 导出且为 25 项（实际 ${FIELDS.length}）`);
 const REQUIRED = ['name', 'baseColor', 'ambient', 'diffuse', 'specular', 'shininess', 'metallic',
   'roughness', 'ior', 'hologram', 'hueShiftSpeed', 'hologramStrength', 'desc',
   'envStrength', 'facetScale', 'facetTilt', 'sparkle', 'dispersion', 'transmission'];
 for (const k of REQUIRED) ok(FIELDS.includes(k), `FIELDS 含 ${k}`);
+for (const k of ['flatStops', 'flatSheen', 'flatAniso', 'flatEdgePx', 'flatGrain']) {
+  ok(FIELDS.includes(k), `FIELDS 含平面配色字段 ${k}`);
+}
 
 /* ---------- 2. 槽序冻结 ---------- */
+/* 前 6 项顺序冻结（既有快照的材质 id 依赖它）；2026-12-03 末尾追加 wood */
 const KEYS = ['copper', 'silver', 'gold', 'platinum', 'diamond', 'hologram'];
-ok(JSON.stringify(M.KEYS) === JSON.stringify(KEYS), `KEYS 槽序冻结 = ${KEYS.join(',')}`);
+ok(JSON.stringify(M.KEYS.slice(0, 6)) === JSON.stringify(KEYS), `KEYS 前 6 项槽序冻结 = ${KEYS.join(',')}`);
+ok(M.KEYS.length === 7 && M.KEYS[6] === 'wood', `KEYS 末尾追加 wood（实际 ${M.KEYS.join(',')}）`);
 
 /* ---------- 3. 范围 ---------- */
 const RANGE = M.RANGE || {};
@@ -96,8 +102,9 @@ ok(RZ.LUT_STRIDE === STRIDE, `regionize.LUT_STRIDE === ${STRIDE}（实际 ${RZ.L
 /* liveMat 必填（文本槽 0 = 跟随图案层，INHERIT 写进 s=7），这里用 gold 预设代表「当前全局材质」 */
 const LIVE = M.sanitize(Object.assign({}, M.PRESETS[M.KEYS[0]], { key: M.KEYS[0] }));
 const out = RZ.regionLutPixels(null, LIVE);
-ok(out && out.res === 256 && out.height === 2, 'regionLutPixels 返回 256×2');
-ok(out && out.pixels.length === 256 * 2 * 4, 'LUT 像素字节数 = 2048');
+/* 2026-12-03：LUT 由 256×2 扩到 256×4（第 2 行存平面配色，见方案 01 分册 §4） */
+ok(out && out.res === 256 && out.height === 4, 'regionLutPixels 返回 256×4');
+ok(out && out.pixels.length === 256 * 4 * 4, 'LUT 像素字节数 = 4096');
 ok(typeof RZ.LUT_INHERIT_SLOT === 'number' && RZ.LUT_INHERIT_SLOT === 7, 'INHERIT 槽位 = 7');
 
 /* 独立解码：严格按 03-lut-contract.md 第 2 章重写，不复用打包逻辑 */

@@ -384,24 +384,36 @@
   }
 
   /* 合并 LUT 纹理（WebGL1 禁止动态索引 uniform 数组，改用 texture2D 动态 UV）：
-   * 256×2 RGBA8，第 0 行 = 区域 id → 高度偏移（px@2048，0..40 直接存字节）；
-   * 第 1 行 = 材质预设，槽 s=1..6 为六种预设，**s=7 为 INHERIT（该图案的 effective 材质 liveMat）**，
-   *          **s=8 为 COLORIZE（自动配色跟随材质，uColorizeOn 为 1 时使用）**，
-   * 每槽占 LUT_STRIDE(5) 个 texel [s*5 .. s*5+4]：
-   *   +0 = (baseR, baseG, baseB, ambient*255)
-   *   +1 = (diffuse*255, specular*255, metallic*255, roughness*255)
-   *   +2 = (shininess, ior/2.55*255, hueShiftSpeed/2*255, hologramStrength*255)
-   *   +3 = (envStrength/2*255, sparkle*255, dispersion/2*255, transmission*255)
-   *   +4 = (facetScale, facetTilt*255, 预留 0, 预留 0)
-   * 打包与片元 texelToMat 的乘数必须成对修改（test-materials.cjs / test-text-material.cjs 守护）。 */
+   * **256×4** RGBA8（2026-12-03 由 256×2 扩展，见方案 01 分册 §4 方案 A3）：
+   *   第 0 行 = 区域 id → 高度偏移（px@2048，0..40 直接存字节）
+   *   第 1 行 = 材质预设，槽 s=1..9 为各质感预设，**s=7 为 INHERIT（该图案的 effective 材质 liveMat）**，
+   *            **s=8 为 COLORIZE（自动配色跟随材质，uColorizeOn 为 1 时使用）**
+   *            每槽占 LUT_STRIDE(5) 个 texel [s*5 .. s*5+4]：
+   *              +0 = (baseR, baseG, baseB, ambient*255)
+   *              +1 = (diffuse*255, specular*255, metallic*255, roughness*255)
+   *              +2 = (shininess, ior/2.55*255, hueShiftSpeed/2*255, hologramStrength*255)
+   *              +3 = (envStrength/2*255, sparkle*255, dispersion/2*255, transmission*255)
+   *              +4 = (facetScale, facetTilt*255, 预留 0, 预留 0)
+   *   第 2 行 = **平面配色**（文本层用），每槽占 LUT_FLAT_STRIDE(6) 个 texel [s*6 .. s*6+5]：
+   *              +0 = (C0.rgb, flatSheen*255)   +1 = (C1.rgb, flatAniso*255)
+   *              +2 = (C2.rgb, flatEdgePx)      +3 = (C3.rgb, flatGrain*255)
+   *              +4 = (C4.rgb, 预留 0)          +5 = 预留
+   *   第 3 行 = 预留（保持 0）
+   * 打包与片元 texelToMat / flatLutFetch 的乘数必须成对修改（test-material-lut / test-flat-material 守护）。
+   *
+   * 为什么加行而不是加纹理：纹理单元已用到 10 个（WebGL1 只保证 8），再加采样器会让低端设备链接失败；
+   * 256×4 只多占 2 KB 显存，采样次数不变。 */
   const LUT_STRIDE = 5;
   const LUT_INHERIT_SLOT = 7;
   /* 槽 8 起点 texel = 40，末端 = 44 < 256（不越界）；槽 1..7 的写入值逐字节不变 */
   const LUT_COLORIZE_SLOT = 8;
+  const LUT_ROWS = 4;
+  const LUT_FLAT_STRIDE = 6;
 
-  /* 把一份材质写进 LUT 的某个槽（打包是唯一真源，解包在片元 texelToMat） */
+  /* 把一份材质写进 LUT 第 1 行的某个槽（打包是唯一真源，解包在片元 texelToMat）。
+   * 行偏移 = 第 1 行 × 行宽：LUT 扩到 4 行后这里仍必须指向第 1 行，不能跟着 H 变。 */
   function writeLutSlot(px, s, m) {
-    const b = 256 * 4 + (s * LUT_STRIDE) * 4;
+    const b = (256 * 1 + s * LUT_STRIDE) * 4;
     px[b] = m.baseColor[0]; px[b + 1] = m.baseColor[1]; px[b + 2] = m.baseColor[2]; px[b + 3] = Math.round(m.ambient * 255);
     px[b + 4] = Math.round(m.diffuse * 255); px[b + 5] = Math.round(m.specular * 255);
     px[b + 6] = Math.round(m.metallic * 255); px[b + 7] = Math.round(m.roughness * 255);
@@ -418,6 +430,25 @@
     /* b+18 / b+19 预留：保持 0 */
   }
 
+  const u8 = v => Math.max(0, Math.min(255, Math.round(v)));
+
+  /* 把一份材质的**平面配色**写进 LUT 第 2 行的某个槽（解包在片元 flatLutFetch）。
+   * 5 个色点固定打包，不足 5 个时末尾重复最后一点（片元 flatRamp 按 4 段读取，不会越界）。 */
+  function writeFlatSlot(px, s, m) {
+    const b = (256 * 2 + s * LUT_FLAT_STRIDE) * 4;
+    const stops = (m && Array.isArray(m.flatStops) && m.flatStops.length) ? m.flatStops : [];
+    const pick = i => (stops[Math.min(i, stops.length - 1)] || { rgb: [0, 0, 0] }).rgb;
+    const scal = [u8((m.flatSheen || 0) * 255), u8((m.flatAniso || 0) * 255),
+      u8(m.flatEdgePx || 24), u8((m.flatGrain || 0) * 255), 0];
+    for (let i = 0; i < 5; i++) {
+      const rgb = pick(i);
+      const o = b + i * 4;
+      px[o] = u8(rgb[0] * 255); px[o + 1] = u8(rgb[1] * 255); px[o + 2] = u8(rgb[2] * 255);
+      px[o + 3] = scal[i];
+    }
+    /* +5 预留保持 0 */
+  }
+
   /**
    * @param rg         区域图（可 null）
    * @param liveMat    INHERIT 槽 7 的材质：逐图案作用域后传入该图案的 effective 材质
@@ -428,27 +459,41 @@
     if (!liveMat || !Array.isArray(liveMat.baseColor)) {
       throw new TypeError('regionLutPixels: liveMat 必填（文本材质槽 0 = 跟随图案层，需要实时材质）');
     }
-    const W = 256, H = 2, px = new Uint8Array(W * H * 4);
-    /* 默认全 0（含 alpha）：LUT 第 1 行是数据行，alpha=255 会被解包当成传输率/holo 等垃圾值。
+    const W = 256, H = LUT_ROWS, px = new Uint8Array(W * H * 4);
+    /* 默认全 0（含 alpha）：LUT 第 1/2 行是数据行，alpha=255 会被解包当成传输率/holo 等垃圾值。
      * 预留 texel 必须保持 0（test-materials / test-text-material 守护）。 */
     if (rg) for (const r of rg.regions) if (r.id >= 0 && r.id < W) {
       px[r.id * 4] = Math.max(0, Math.min(255, Math.round(r.heightOffset)));
       px[r.id * 4 + 3] = 255;   /* 第 0 行 alpha 无意义，保持不透明便于调试 */
     }
     const KEYS = NS.materials.KEYS;
-    for (let i = 0; i < KEYS.length; i++) {
-      writeLutSlot(px, i + 1, NS.materials.PRESETS[KEYS[i]]);
+    /* 槽位一律从 SLOT_OF 取（唯一真源）：新增材质只能追加，且不得占用保留槽 7/8。
+     * 若新增材质按下标硬编码 i+1，第 7 个材质会写到槽 7（INHERIT），
+     * 「文本跟随图案层」就会被木制覆盖 —— 这里显式断言拦住。 */
+    const SLOT_OF = NS.materials.SLOT_OF || {};
+    for (const k of KEYS) {
+      const slot = SLOT_OF[k];
+      if (!(slot >= 1 && slot < 256)) throw new TypeError('regionLutPixels: KEYS 中的 ' + k + ' 缺少合法 SLOT_OF 槽位');
+      if (slot === LUT_INHERIT_SLOT || slot === LUT_COLORIZE_SLOT) {
+        throw new RangeError('regionLutPixels: 材质 ' + k + ' 的槽位 ' + slot + ' 与保留槽（INHERIT/COLORIZE）冲突');
+      }
+      writeLutSlot(px, slot, NS.materials.PRESETS[k]);
+      writeFlatSlot(px, slot, NS.materials.PRESETS[k]);
     }
     /* INHERIT：该图案的 effective 材质（整体态 = state.mat，与改动前一致） */
     writeLutSlot(px, LUT_INHERIT_SLOT, liveMat);
+    writeFlatSlot(px, LUT_INHERIT_SLOT, liveMat);
     /* COLORIZE（槽 8）：自动配色跟随材质时用 */
-    writeLutSlot(px, LUT_COLORIZE_SLOT, colorizeMat || liveMat);
+    const cm = colorizeMat || liveMat;
+    writeLutSlot(px, LUT_COLORIZE_SLOT, cm);
+    writeFlatSlot(px, LUT_COLORIZE_SLOT, cm);
     return { pixels: px, res: W, height: H };
   }
 
   NS.regionize = {
     build, regionAt, idPixels, colorOverridePixels, regionLutPixels,
     RES, MIN_AREA, MAX_COLORS, LUT_STRIDE, LUT_INHERIT_SLOT, LUT_COLORIZE_SLOT,
+    LUT_ROWS, LUT_FLAT_STRIDE,
     _test: { quantize, components, kindOf, parentOf, regionAt, idPixels, colorOverridePixels, regionLutPixels, writeLutSlot },
   };
 })();

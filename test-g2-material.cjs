@@ -53,7 +53,7 @@ ok(!/uRegionLut = regionLutTexture \|\| PIXI\.Texture\.WHITE/.test(renderer) &&
 
 /* ---------- ③ 着色单点 ---------- */
 ok(/Mat textMatFor\(float slot, vec4 C\)/.test(body), 'textMatFor 单点');
-ok(/vec3 textShade\(vec2 badgeUv, vec2 luv, float dPx, vec3 N, Mat mt\)/.test(body), 'textShade 单点');
+ok(/vec3 textShade\(vec2 badgeUv, vec2 luv, float dPx, float slot, float seed, Mat mt\)/.test(body), 'textShade 单点（2026-12-03 平面配色签名）');
 const shadeCalls = (body.match(/textShade\(/g) || []).length;
 ok(shadeCalls >= 3, 'textShade 定义 1 次 + 两 Pass 各调用（≥3，实际 ' + shadeCalls + '）');
 ok((body.match(/textMatFor\(/g) || []).length >= 3, 'textMatFor 被两 Pass 使用');

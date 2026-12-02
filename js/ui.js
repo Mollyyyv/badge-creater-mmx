@@ -1079,9 +1079,10 @@
     inherit.value = '0';
     inherit.textContent = '跟随全局（inherit）';
     matSel.appendChild(inherit);
-    NS.materials.KEYS.forEach((k, i) => {
+    /* 槽位一律来自 SLOT_OF（唯一真源）：新增材质只能追加，且不占用保留槽 7/8 */
+    NS.materials.KEYS.forEach(k => {
       const o = el('option');
-      o.value = String(i + 1);
+      o.value = String(NS.materials.SLOT_OF[k]);
       o.textContent = NS.materials.PRESETS[k].name;
       matSel.appendChild(o);
     });
@@ -2771,9 +2772,9 @@
     regionInheritOpt.value = '0';
     regionInheritOpt.textContent = '跟随全局（inherit）';
     selRegionMat.appendChild(regionInheritOpt);
-    NS.materials.KEYS.forEach((k, i) => {
+    NS.materials.KEYS.forEach(k => {
       const o = el('option');
-      o.value = String(i + 1);
+      o.value = String(NS.materials.SLOT_OF[k]);
       o.textContent = NS.materials.PRESETS[k].name;
       selRegionMat.appendChild(o);
     });
@@ -2829,9 +2830,9 @@
     batchInheritOpt.value = '0';
     batchInheritOpt.textContent = '跟随全局（inherit）';
     selRegionBatchMat.appendChild(batchInheritOpt);
-    NS.materials.KEYS.forEach((k, i) => {
+    NS.materials.KEYS.forEach(k => {
       const o = el('option');
-      o.value = String(i + 1);
+      o.value = String(NS.materials.SLOT_OF[k]);
       o.textContent = NS.materials.PRESETS[k].name;
       selRegionBatchMat.appendChild(o);
     });

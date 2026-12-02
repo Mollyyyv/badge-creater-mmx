@@ -703,10 +703,36 @@
     return 4096;
   }
 
+  /**
+   * 当前视图的「设备像素密度」= 画布在屏幕上的每 UV 设备像素 / 2048。
+   *
+   * 抗栅格化的核心量：图集是「每 UV 多少像素」的采样源，屏幕是「每 UV 多少设备像素」
+   * 的显示面。图集密度低于屏幕密度时，放大就是在放大像素。
+   *
+   *   D = renderer.getViewMetrics().D（1 UV 对应多少 CSS px，已含 baseFit × zoom）
+   *   dpr = min(devicePixelRatio, 2)（与 Pixi 渲染分辨率同口径）
+   *   viewDensity = D × dpr / 2048
+   *
+   * 取不到渲染器时退回 0（→ 档位 1，即旧行为），保证冷启动不抛错。
+   */
+  function currentViewDensity() {
+    try {
+      const m = NS.renderer && NS.renderer.getViewMetrics && NS.renderer.getViewMetrics();
+      const D = m && Number(m.D);
+      if (!(D > 0)) return 0;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      return D * dpr / 2048;
+    } catch (e) { return 0; }
+  }
+
   function currentAtlasRes() {
     const boxes = state.textLayers.flatMap(l => (l && l.boxes) || []);
     const fn = NS.textAtlas && NS.textAtlas.resolveTextAtlasRes;
-    return fn ? fn(boxes, atlasMaxTextureSize()) : TEXT_ATLAS_FALLBACK;
+    if (!fn) return TEXT_ATLAS_FALLBACK;
+    return fn(boxes, atlasMaxTextureSize(), {
+      viewDensity: currentViewDensity(),
+      dpr: Math.min(window.devicePixelRatio || 1, 2),
+    });
   }
 
   /* 分辨率跨档时重烘全部框；最多迭代 2 次（bake 可能改 fit 后的 rect）。 */
@@ -720,6 +746,30 @@
       for (const l of state.textLayers) for (const b of (l.boxes || [])) refreshBox(l, b, true);
     }
     if (changed) state.textAtlas = null;
+  }
+
+  /**
+   * 相机缩放/视口变化后的图集清晰度复核（防抖 250ms，2026-12-03 抗栅格化）。
+   *
+   * 为什么不直接重烘：onViewChange 在滚轮/拖拽缩放的每一帧都会触发，而一次 1024²
+   * 重烘的 P95 已达 120ms —— 不防抖会直接拖垮交互。ensureAtlasRes 内部只在
+   * 「档位真正变化」时才重烘，所以这里合并调用即可。
+   */
+  let atlasResTimer = 0;
+  function scheduleAtlasResCheck() {
+    if (atlasResTimer) clearTimeout(atlasResTimer);
+    atlasResTimer = setTimeout(() => {
+      atlasResTimer = 0;
+      const before = state.textAtlasRes;
+      try {
+        ensureAtlasRes();
+        if (state.textAtlasRes !== before) {
+          syncTextPass();          /* 分辨率变了 → 重合成 + 重传纹理 */
+        }
+      } catch (e) {
+        console.warn('[文本图集] 分辨率复核失败：', e);
+      }
+    }, 250);
   }
 
   function findTextLayer(id) {
@@ -894,7 +944,8 @@
     if (!src) return 0;
     const b0 = (src.boxes || []).find(b => b.id === boxId) || (src.boxes || [])[0];
     if (!b0) return 0;
-    const mat = Math.round(Math.max(0, Math.min(7, Number(b0.material) || 0)));
+    const maxSlot = ((NS.materials && NS.materials.TOTAL_SLOTS) || 16) - 1;
+    const mat = Math.round(Math.max(0, Math.min(maxSlot, Number(b0.material) || 0)));
     const fx = b0.materialFx === 'flat' ? 'flat' : undefined;
     let n = 0;
     const targets = scope === 'all' ? (layers || []) : [src];
@@ -903,9 +954,8 @@
       for (const box of (l.boxes || [])) {
         if (l === src && box === b0) continue;
         if (box.material === mat && box.materialFx === fx) continue;
-        box.material = mat;
-        if (fx) box.materialFx = fx; else delete box.materialFx;
-        NS.textLayers.clampBox(box);
+        /* 走唯一入口：会先清 materialFx 再写槽，避免被平涂别名改回 7 */
+        NS.textLayers.setMaterialSlot(box, mat);
         n++;
       }
     }
@@ -919,6 +969,8 @@
     if (!n) return 0;
     for (const lay of state.textLayers) syncLayerMirror(lay);
     state.textAtlas = null;
+    /* 材质走 LUT：同步后必须重传，否则新槽位取到的是 WHITE 占位纹理 → 文字变白 */
+    applyRegionTextures();
     syncTextPass();
     sync();
     NS.ui.updateTextPanel();
@@ -1556,6 +1608,31 @@
     return firstBox(l);
   }
 
+  /**
+   * 文本材质提示（唯一入口）：把槽位翻译成用户看得懂的名字再弹 toast。
+   * @param {number} slot 实际生效的材质槽
+   * @param {boolean} ok 是否与用户所选一致（false 时给错误样式并说明）
+   * @param {number} [count] 多选批量时受影响的框数
+   */
+  function toastMaterialSlot(slot, ok, count) {
+    if (!NS.ui || !NS.ui.toast) return;
+    const n = Number(slot) || 0;
+    let name;
+    if (n === 0) name = '跟随图案层';
+    else if (n === 7) name = '无材质（平涂）';
+    else {
+      const keys = NS.materials.KEYS || [];
+      const k = keys.find(key => NS.materials.SLOT_OF && NS.materials.SLOT_OF[key] === n);
+      name = k ? NS.materials.PRESETS[k].name : ('材质 ' + n);
+    }
+    if (!ok) {
+      NS.ui.toast('材质切换失败：实际生效为「' + name + '」', true);
+      return;
+    }
+    const suffix = count > 1 ? '（' + count + ' 个文本框）' : '';
+    NS.ui.toast('文本材质已切换为「' + name + '」' + suffix);
+  }
+
   function setTextParam(id, key, val) {
     const l = findTextLayer(id);
     if (!l) return null;
@@ -1565,14 +1642,22 @@
 
     /* 多选批量材质：P0-8 只做材质槽，避免把单框分支复制成多套 */
     if (key === 'material' && selIds.length > 1) {
+      const want = Number(val) || 0;
+      let applied = 0, same = true;
       for (const box of l.boxes) {
-        if (selIds.includes(box.id)) { box.material = Number(val) || 0; NS.textLayers.clampBox(box); }
+        if (!selIds.includes(box.id)) continue;
+        const got = NS.textLayers.setMaterialSlot(box, want);
+        if (got !== want) same = false;
+        applied++;
       }
       syncLayerMirror(l);
       state.textAtlas = null;
+      /* 批量切材质同样要重传 LUT（见下方单框分支的同款说明） */
+      applyRegionTextures();
       syncTextPass();
       sync();
       NS.ui.updateTextPanel();
+      toastMaterialSlot(want, same, applied);
       return l;
     }
 
@@ -1586,7 +1671,15 @@
     else if (key === 'rectY') { b.rect.y = Number(val); level = 'transform'; }
     else if (key === 'rectW') { b.rect.w = Number(val); b.fit = 'fixed'; level = 'shape'; }
     else if (key === 'rectH') { b.rect.h = Number(val); b.fit = 'fixed'; level = 'shape'; }
-    else if (key === 'material') { b.material = Number(val) || 0; level = 'transform'; }
+    else if (key === 'material') {
+      /* 材质切换：写入后比对实际槽位，按结果给文字提示。
+       * 教训：曾因 materialFx 残留把材质改回 7（平涂），表现为「选择后无反应」；
+       * 所以提示必须以**实际写入结果**为准，而不是以用户选项为准。 */
+      const want = Number(val) || 0;
+      const got = NS.textLayers.setMaterialSlot(b, want);
+      level = 'transform';
+      toastMaterialSlot(got, got === want);
+    }
     else if (key === 'heightOffset') { b.heightOffset = Number(val); level = 'transform'; }
     else if (key === 'rotation') { b.rotation = Number(val) || 0; level = 'transform'; }
     else if (key === 'anchor') {
@@ -1653,6 +1746,9 @@
     syncLayerMirror(l);
     if (level === 'shape') refreshBox(l, b, false);
     else if (level === 'transform') { state.textAtlas = null; }
+    /* 材质/高度走 LUT：切换材质必须重传文本 LUT（uRegionLut 的默认值是 WHITE 占位纹理，
+     * 不上传的话 flatLutFetch 取到的色带全是白色 —— 表现为「除平涂外材质都变白」）。 */
+    if (key === 'material' || key === 'materialFx' || key === 'heightOffset') applyRegionTextures();
     syncTextPass();
     sync();
     NS.ui.updateTextPanel();
@@ -1764,7 +1860,8 @@
     b.rect.x += dx / d;
     b.rect.y += dy / d;
     NS.textLayers.clampBox(b);
-    if (NS.textExtent) NS.textExtent.clampToCanvas(b.rect, b.rotation);
+    /* 可移动范围与图案层一致（±DRAG_LIMIT_UV），不再是画布 0..1（2026-12-03） */
+    if (NS.textExtent) NS.textExtent.clampToDragBounds(b.rect, b.rotation);
     b.legacy = b.legacy || {};
     b.legacy.anchor = { mode: 'percent', x: b.rect.x + b.rect.w / 2, y: b.rect.y + b.rect.h / 2 };
     syncLayerMirror(l);
@@ -2016,7 +2113,7 @@
         b.rect.x += dxPx / d;
         b.rect.y += dyPx / d;
         NS.textLayers.clampBox(b);
-        if (NS.textExtent) NS.textExtent.clampToCanvas(b.rect, b.rotation);
+        if (NS.textExtent) NS.textExtent.clampToDragBounds(b.rect, b.rotation);
         b.legacy = b.legacy || {};
         b.legacy.anchor = { mode: 'percent', x: b.rect.x + b.rect.w / 2, y: b.rect.y + b.rect.h / 2 };
       }
@@ -2090,7 +2187,7 @@
         cur.rect = TG.rotateRectAround(base.rect, center, delta);
         cur.rotation = TG.normalizeDeg((base.rotation || 0) + delta);
         NS.textLayers.clampBox(cur);
-        if (NS.textExtent) NS.textExtent.clampToCanvas(cur.rect, cur.rotation);
+        if (NS.textExtent) NS.textExtent.clampToDragBounds(cur.rect, cur.rotation);
       }
       syncLayerMirror(l);
       state.textAtlas = null;
@@ -2120,6 +2217,7 @@
     }
     if (patch.delta) {
       const dx = patch.delta.dx || 0, dy = patch.delta.dy || 0;
+      const moved = [];
       for (const id of boxGesture.ids) {
         const cur = l.boxes.find(o => o.id === id);
         const base = boxGesture.beforeBoxes[id];
@@ -2127,7 +2225,11 @@
         cur.rect.x = base.rect.x + dx;
         cur.rect.y = base.rect.y + dy;
         NS.textLayers.clampBox(cur);
-        if (NS.textExtent) NS.textExtent.clampToCanvas(cur.rect, cur.rotation);
+        moved.push(cur);
+      }
+      /* 组拖拽必须**统一平移**：逐框独立钳制会把组挤变形（2026-12-03） */
+      if (NS.textExtent) NS.textExtent.clampGroupToDragBounds(moved);
+      for (const cur of moved) {
         cur.legacy = cur.legacy || {};
         cur.legacy.anchor = { mode: 'percent', x: cur.rect.x + cur.rect.w / 2, y: cur.rect.y + cur.rect.h / 2 };
       }
@@ -2140,7 +2242,7 @@
       if (patch.stretchY != null) b.stretchY = patch.stretchY;
       if (patch.layout) b.layout = Object.assign({}, b.layout || {}, patch.layout);
       NS.textLayers.clampBox(b);
-      if (NS.textExtent) NS.textExtent.clampToCanvas(b.rect, b.rotation);
+      if (NS.textExtent) NS.textExtent.clampToDragBounds(b.rect, b.rotation);
     }
     syncLayerMirror(l);
     if (previewKey === boxKey(l.id, b.id)) {
@@ -2358,6 +2460,8 @@
     if (state.layerMode === 'text' && zoomTextLayer(f)) return;
     const uv = NS.renderer.screenToSdfUv(clientX, clientY);
     if (!uv) return;
+    /* 可移动半幅与文本层同源（2026-12-03，G4） */
+    const LIM2 = (NS.textExtent && NS.textExtent.DRAG_LIMIT_PX2048) || 2048;
     if (state.layerMode === 'group') {
       const a = groupAnchor();
       const ax = (a.x - 0.5) * 2048, ay = (a.y - 0.5) * 2048;
@@ -2365,8 +2469,8 @@
         const s1 = Math.min(4, Math.max(0.2, t.scale * f));
         const k = s1 / t.scale;
         /* 锚点保持不动：off' = a − k·(a − off) */
-        t.x = Math.max(-2048, Math.min(2048, ax - k * (ax - t.x)));
-        t.y = Math.max(-2048, Math.min(2048, ay - k * (ay - t.y)));
+        t.x = Math.max(-LIM2, Math.min(LIM2, ax - k * (ax - t.x)));
+        t.y = Math.max(-LIM2, Math.min(LIM2, ay - k * (ay - t.y)));
         t.scale = s1;
       }
     } else {
@@ -2375,8 +2479,8 @@
         const s1 = Math.min(4, Math.max(0.2, t.scale * f));
         if (s1 === t.scale) continue;
         const k = s1 / t.scale;
-        t.x = Math.max(-2048, Math.min(2048, ax - k * (ax - t.x)));
-        t.y = Math.max(-2048, Math.min(2048, ay - k * (ay - t.y)));
+        t.x = Math.max(-LIM2, Math.min(LIM2, ax - k * (ax - t.x)));
+        t.y = Math.max(-LIM2, Math.min(LIM2, ay - k * (ay - t.y)));
         t.scale = s1;
       }
     }
@@ -2398,9 +2502,11 @@
     const d = NS.renderer.pixelSize || 1;
     const dux = dx / d;
     const duy = dy / d;
+    /* 图案/底板可移动半幅：与文本层共用同一常量（2026-12-03，G4 边界统一） */
+    const LIM = (NS.textExtent && NS.textExtent.DRAG_LIMIT_PX2048) || 2048;
     for (const t of layerTargets()) {
-      t.x = Math.max(-2048, Math.min(2048, t.x + dux * 2048));
-      t.y = Math.max(-2048, Math.min(2048, t.y + duy * 2048));
+      t.x = Math.max(-LIM, Math.min(LIM, t.x + dux * LIM));
+      t.y = Math.max(-LIM, Math.min(LIM, t.y + duy * LIM));
     }
     sync();
     NS.ui.updateTransforms();
@@ -3953,9 +4059,15 @@
       return;
     }
     rendererReady = true;
+    /* 文本 LUT 必须在渲染器创建后立刻上传一次：textFilter 的 uRegionLut 初始值是
+     * PIXI.Texture.WHITE 占位纹理，若不上传，flatLutFetch 取到的色带全是白色 ——
+     * 表现为「除平涂外所有文本材质都变白」（2026-12-03 修复）。 */
+    try { applyRegionTextures(); } catch (e) { console.warn('[文本 LUT] 初始化上传失败：', e); }
     // 视图缩放变化时重算边缘抗锯齿宽度（sync 含底座 uniform）
     NS.renderer.onViewChange = () => {
       sync();
+      /* 缩放跨档时抬升图集分辨率（抗栅格化，防抖 250ms，2026-12-03） */
+      scheduleAtlasResCheck();
     };
     // 画布取点分流（填色/区域选中）+ 悬浮高亮
     NS.renderer.onPick = handlers.onCanvasPick;
@@ -3982,6 +4094,8 @@
     initShortcuts();
     NS.ui.resetAll();
     addPattern(NS.sampleSvg, '内置示例.svg', 'local-upload');
+    /* 图案就绪后再对齐一次 LUT（INHERIT 槽 = 当前图案材质，文本「跟随」依赖它） */
+    try { applyRegionTextures(); } catch (e) { console.warn('[文本 LUT] 首帧上传失败：', e); }
   }
 
   // 全局脚本错误报告（帮助诊断，避免静默失败）

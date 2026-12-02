@@ -301,6 +301,11 @@ void main(void) {
     const mode = la.enabled ? Math.min(1, Math.max(0, thin * la.boost)) : 0;
     u.uLineMode = mode;
     u.uSlopeCap = 8 + (0.22 + 0.5 * la.relief - 8) * mode;
+    /* uLineMetalFill 是**所有**材质通路的唯一斜面补光来源：
+     * 标量通路 matShape()、LUT 槽 0（matInherit）、LUT 槽 1..6（matRegion）都读它。
+     * 禁止在任何调用点硬编码 metalFill 常数 —— 漏掉它会让金属材质
+     * （kd = diffuse×(1−metallic) = 0）只剩环境色，表现为「材质效果没了」。
+     * 唯一的例外是配色槽 matColorize()：它承载颜色而非材质，固定传 0.0。 */
     u.uLineMetalFill = 0.28 * mode;
   }
 

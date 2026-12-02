@@ -127,6 +127,24 @@ for (const slot of [1, 3, 6, 7]) {
   ok(ga.metalFill === 0, `texelToMat 槽 ${slot}：metalFill 由调用方给（0，不做线稿补光）`);
 }
 
+/* ---------- ② matInherit 的 metalFill 必须与 matRegion 同源 ----------
+ * 故障史：matInherit() 曾把 metalFill 写死为 0.0，而图案层与文本层的默认材质都走它，
+ * 金属材质 kd = diffuse×(1−metallic) 为 0 时漫反射消失，再少掉斜面补光就只剩环境色。 */
+{
+  const src = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const fn = name => {
+    const i = src.indexOf('Mat ' + name + '(');
+    if (i < 0) return '';
+    const j = src.indexOf('\n}', i);
+    return j < 0 ? '' : src.slice(i, j);
+  };
+  const inherit = fn('matInherit'), region = fn('matRegion'), colorize = fn('matColorize');
+  ok(/uLineMetalFill\s*\)/.test(inherit), 'matInherit 的 metalFill = uLineMetalFill（不是常数）');
+  ok(/uLineMetalFill\s*\)/.test(region), 'matRegion 的 metalFill = uLineMetalFill');
+  ok(/,\s*0\.0\s*\)/.test(colorize.replace(/\s+/g, ' ')), 'matColorize 的 metalFill 仍为 0.0（配色槽豁免）');
+  ok(!/matLutFetch\(7\.0, 4\.0\), 0\.0/.test(src), 'INHERIT 槽不再硬编码 0.0');
+}
+
 /* ---------- ② textShadowMask 方向/距离 → JS 对拍 ---------- */
 (0, eval)(fs.readFileSync(path.join(ROOT, 'js', 'text-shadow.js'), 'utf8'));
 const TS = global.window.Badge.textShadow;
@@ -179,13 +197,16 @@ ok(ctorArgs[0] === 'a.rgb' && ctorArgs[1] === 'a.a' && ctorArgs[2] === 'b.x' && 
   '结构体前四参：baseColor/ambient/diffuse/specular');
 ok(ctorArgs[7] === 'c.y * 2.55', '第 8 参 ior = c.y×2.55（与打包 /2.55×255 成对）');
 ok(ctorArgs[11] === 'metalFill', '第 12 参 metalFill 由调用方显式给出');
-ok(ctorArgs[16] === 'e.x' && ctorArgs[17] === 'e.y', '末两参 facetScale/facetTilt = e.x/e.y');
+/* facetScale 在 writeLutSlot 里存的是 round(v) 整数（原量，与 shininess 同款），
+ * 而 matLutFetch 返回归一化值 → 解码必须 ×255 还原；漏乘会让 72 读回成 0.28（碎面失效）。 */
+ok(ctorArgs[16] === 'e.x * 255.0' && ctorArgs[17] === 'e.y', '末两参 facetScale= e.x×255 / facetTilt= e.y');
 
 /* ---------- ④ 常量成对（文本级） ---------- */
 ok(/c\.y \* 2\.55/.test(texelBody), 'texelToMat：ior 乘数 2.55 与打包 ior/2.55×255 成对');
 ok(/c\.z \* 2\.0/.test(texelBody) && /d\.x \* 2\.0/.test(texelBody) && /d\.z \* 2\.0/.test(texelBody),
   'texelToMat：hueSpeed/envStrength/dispersion 乘数 2.0 与打包 /2×255 成对');
-ok(/e\.x, e\.y\)/.test(texelBody) && !/e\.x \* 255\.0/.test(texelBody), 'texelToMat：facetScale 直接取（不再 ×255）');
+ok(/e\.x \* 255\.0/.test(texelBody) && /e\.y\)/.test(texelBody),
+  'texelToMat：facetScale 乘数 255 与打包 round(v) 成对（facetTilt 值域 0..1，不还原）');
 
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

@@ -391,7 +391,14 @@
           return (gl && gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 4096;
         } catch (e) { return 4096; }
       })();
-      const textRes = (res >= 2048 && maxTex >= 4096) ? 4096 : res;
+      /* 文本图集分辨率与预览走同一套策略（2026-12-03 抗栅格化）：
+       * 导出 res 就是「每 UV 多少像素」的目标密度，故 viewDensity = res / 2048。
+       * 结果仍受 MAX_TEXTURE_SIZE 与 4096 硬上限约束。 */
+      const boxes = (state.textLayers || []).flatMap(l => (l && l.boxes) || []);
+      const resolveRes = NS.textAtlas && NS.textAtlas.resolveTextAtlasRes;
+      const textRes = resolveRes
+        ? resolveRes(boxes, maxTex, { viewDensity: res / 2048, dpr: 1 })
+        : ((res >= 2048 && maxTex >= 4096) ? 4096 : res);
       const boxBaked = {};
       const textLayers = (state.textLayers || []).filter(l => l && l.visible !== false);
       for (const l of textLayers) {

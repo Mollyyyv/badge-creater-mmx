@@ -95,5 +95,44 @@ ok(Number.isFinite(v4.x0) && Number.isFinite(v4.x1), 'viewRect scale=0 不产生
 ok(E.DEFAULTS && E.DEFAULTS.maxAreaRatio === 4, 'DEFAULTS.maxAreaRatio = 4（Q7）');
 ok(E.DEFAULTS && E.DEFAULTS.pad === 0, 'DEFAULTS.pad = 0');
 
+/* ---------- 6. clampToDragBounds（2026-12-03：与图案层统一） ---------- */
+ok(E.DRAG_LIMIT_PX2048 === 2048, 'DRAG_LIMIT_PX2048 = 2048（与 main.dragLayers 同源）');
+ok(E.DRAG_LIMIT_UV === 1, 'DRAG_LIMIT_UV = 1（= 2048 / 2048）');
+ok(typeof E.clampToDragBounds === 'function', 'clampToDragBounds 已导出');
+
+const ctr = r => r.x + r.w / 2;
+function cd(rect, rot, lim) {
+  const r = { ...rect };
+  E.clampToDragBounds(r, rot, lim);
+  return r;
+}
+/* 中心在 (0.5, 0.5)：不动 */
+const c1 = cd({ x: 0.4, y: 0.44, w: 0.2, h: 0.12 }, 0);
+ok(near(c1.x, 0.4, 1e-12) && near(c1.y, 0.44, 1e-12), '中心 0.5 → 不动');
+/* 中心 2.0 → 钳到 1.5（0.5 + limit 1.0） */
+const c2 = cd({ x: 1.9, y: 0.5, w: 0.2, h: 0.2 }, 0);
+ok(near(ctr(c2), 1.5, 1e-9), `中心 2.0 → 1.5（实际 ${ctr(c2).toFixed(6)}）`);
+/* 中心 -1.0 → 钳到 -0.5 */
+const c3 = cd({ x: -1.1, y: 0.5, w: 0.2, h: 0.2 }, 0);
+ok(near(ctr(c3), -0.5, 1e-9), `中心 -1.0 → -0.5（实际 ${ctr(c3).toFixed(6)}）`);
+/* 旋转不影响位置边界：任意角度结果严格相等 */
+const base = { x: 1.9, y: -0.9, w: 0.2, h: 0.3 };
+const d0 = cd(base, 0), d17 = cd(base, 17), d45 = cd(base, 45), d90 = cd(base, 90), d133 = cd(base, 133);
+ok(d0.x === d17.x && d0.x === d45.x && d0.x === d90.x && d0.x === d133.x &&
+   d0.y === d17.y && d0.y === d45.y && d0.y === d90.y && d0.y === d133.y,
+  '位移量与旋转角无关（0/17/45/90/133 严格相等）');
+/* 超大框：中心仍在界内即可，不强制收缩 */
+const big = cd({ x: -1.8, y: -1.8, w: 4, h: 4 }, 0);
+ok(big.w === 4 && big.h === 4, '超大框宽高不被改动');
+ok(near(ctr(big), 0.2, 1e-9), `超大框中心钳到 0.2（实际 ${ctr(big).toFixed(6)}）`);
+/* 自定义 limitUv */
+const c6 = cd({ x: 2.9, y: 0.5, w: 0.2, h: 0.2 }, 0, 0.5);
+ok(near(ctr(c6), 1.0, 1e-9), 'limitUv = 0.5 时中心钳到 1.0');
+/* 与图案层口径一致：main.dragLayers 是 ±2048px = ±1.0 UV */
+ok(near(E.DRAG_LIMIT_PX2048 / 2048, E.DRAG_LIMIT_UV, 1e-12), 'DRAG_LIMIT_UV === DRAG_LIMIT_PX2048 / 2048');
+/* 返回值就是入参对象（原地修改契约） */
+const inPlace = { x: 5, y: 5, w: 0.2, h: 0.2 };
+ok(E.clampToDragBounds(inPlace, 0) === inPlace, 'clampToDragBounds 原地修改并返回同一对象');
+
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

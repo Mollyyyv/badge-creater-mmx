@@ -36,7 +36,7 @@ ok(threw, 'regionLutPixels(null) 缺 liveMat 抛 TypeError');
 /* ---------- 2. s=7 INHERIT 槽写入 liveMat ---------- */
 const live = M.sanitize(Object.assign({}, M.PRESETS.copper, { key: 'copper' }));
 const out = RZ.regionLutPixels(null, live);
-ok(out && out.res === 256 && out.height === 2, 'LUT 仍为 256×2');
+ok(out && out.res === 256 && out.height === 4, 'LUT 为 256×4（2026-12-03 扩行：第 2 行存平面配色）');
 const base = W * 4 + (7 * STRIDE) * 4;
 const g = (i) => out.pixels[base + i];
 ok(Array.prototype.slice.call(out.pixels, base, base + 4).join(',') === [live.baseColor[0], live.baseColor[1], live.baseColor[2], Math.round(live.ambient * 255)].join(','),

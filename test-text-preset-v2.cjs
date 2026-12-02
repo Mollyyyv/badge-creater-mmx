@@ -72,11 +72,11 @@ ok(layer.type === 'text' && layer.boxes.length === 2, 'presetToLayer 生成文�
 ok(layer.boxes[0].id === 'b1' && layer.boxes[1].id === 'b2', '框 id 依次 b1/b2');
 ok(layer.boxes.every(b => b.rect && b.rect.w > 0 && b.rect.h > 0), '框 rect 合法');
 ok(layer.content === '设计之选' && layer.material === 7, '层镜像字段取首框（content/material）');
-/* 非法值被 clamp：材质 99 → 7；字号 999 → 400 */
+/* 非法值被 clamp：材质 99 → 15（2026-12-03 上限由 7 提升到 15）；字号 999 → 400 */
 const bad = JSON.parse(JSON.stringify(byId('preset-v2-title-arch')));
 bad.boxes[0].material = 99; bad.boxes[0].fontSize = 999;
 const badLayer = F.presetToLayer(bad, 't8', 10);
-ok(badLayer.boxes[0].material === 7 && badLayer.boxes[0].fontSize === 400, '预设非法值经 clampBox 收敛');
+ok(badLayer.boxes[0].material === 15 && badLayer.boxes[0].fontSize === 400, '预设非法值经 clampBox 收敛');
 /* 预设对象不被修改（纯函数） */
 const before = JSON.stringify(byId('preset-v2-min-flat'));
 F.presetToLayer(byId('preset-v2-min-flat'), 't9', 10);

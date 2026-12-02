@@ -54,22 +54,44 @@ function fakeMask(w, h, alpha) {
 }
 
 /* 片元公式（index.html#textDistAt / textSlotAt），逐字转写 */
-const textDistAt = (rgb, a, uTextDistUv) => ((rgb[2] / 255 * 255 + 0.5) / 127) * uTextDistUv;
-const textSlotAt = a => Math.floor(a * 255 / 8) - Math.floor(a * 255 / 64) * 8;
+const textDistAt = (rgb, a, uTextDistUv) => ((rgb[2] / 255 * 255 + 0.5) / 255) * uTextDistUv;
+/* 2026-12-03：槽位从 A 字节的 bit3..bit6 解（0..15），bit7 为"有内容"标志 */
+const textSlotAt = a => Math.floor((Math.floor(a * 255 + 0.5) - 128) / 8);
 
-[0, 1, 2, 3, 4, 5, 6, 7].forEach(slot => {
+/* 槽位 0..15 全量往返（A = 0x80 | slot<<3，不再夹带距离高 3 位） */
+for (let slot = 0; slot <= 15; slot++) {
   const b = { id: 'b', z: 0, visible: true, rotation: 0, material: slot, rect: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 } };
   const l = { id: 't', type: 'text', visible: true, z: 10, opacity: 1, boxes: [b] };
   const at = T.compositeAtlas([l], { b: fakeMask(32, 32, 255) }, 128);
   const c = Math.round(0.15 * 128);
   const i = (c * 128 + c) * 4;
   const px = at.pixels.slice(i, i + 4);
-  ok(px[0] === 255 && px[1] === 255 && px[2] === 255,
-    `槽位 ${slot}：R/G/B 全 255（PMA 恒等，实际 ${Array.from(px.slice(0, 3)).join(',')}）`);
+  ok(px[0] === 255 && px[2] === 255,
+    `槽位 ${slot}：R/B 为 255（PMA 恒等，实际 ${Array.from([px[0], px[2]]).join(',')}）`);
   ok(textSlotAt(px[3] / 255) === slot, `槽位 ${slot}：A 解包回来的槽位一致（实际 ${textSlotAt(px[3] / 255)}）`);
   const d = textDistAt(px, px[3] / 255, 0.05);
   ok(d > 0, `槽位 ${slot}：距离 > 0（实际 ${d.toFixed(4)}，为 0 说明法线全平/阴影无长度）`);
-});
+}
+
+/* B 通道必须写入真实距离（2026-12-03 修复：此前写死 255，textDistAt 恒为 2.56） */
+{
+  const W = 32, H = 32;
+  /* 造一张 R = 距离、A = 覆盖 的位图（R 递增，用来验证 B 透传原值） */
+  const p = new Uint8ClampedArray(W * H * 4);
+  for (let k = 0; k < W * H; k++) { p[k * 4] = k % 256; p[k * 4 + 3] = 200; }
+  const b = { id: 'b', z: 0, visible: true, rotation: 0, material: 1, rect: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 } };
+  const at = T.compositeAtlas(
+    [{ id: 't', type: 'text', visible: true, z: 10, opacity: 1, boxes: [b] }],
+    { b: { pixels: p, w: W, h: H } }, 128);
+  const c = Math.round(0.15 * 128);
+  const i = (c * 128 + c) * 4;
+  /* atlas 像素 (c,c) 反推源位图坐标：box 覆盖 rect(0.1..0.3) 的 1/5 → 源位图 32×32 的采样点 */
+  const su = Math.min(W - 1, Math.floor(((c + 0.5) / 128 - 0.1) / 0.2 * W));
+  const sv = Math.min(H - 1, Math.floor(((c + 0.5) / 128 - 0.1) / 0.2 * H));
+  const wantDist = (sv * W + su) % 256;
+  ok(at.pixels[i + 2] !== 255, `B 通道不再是写死的 255（实际 ${at.pixels[i + 2]}）`);
+  ok(at.pixels[i + 2] === wantDist, `B 通道等于源位图的距离（实际出发 ${at.pixels[i + 2]}，期望 ${wantDist}）`);
+}
 
 /* 槽位 0（跟随图案层）与槽位 7（平涂）必须能区分 */
 const mk = m => {
@@ -100,8 +122,11 @@ ok(atC.color.pixels[ci + 3] === 255, '颜色子图 A = 255（字面）');
 /* ---------- 4. GLSL 解包与上面的 JS 公式一致 ---------- */
 const tag = html.match(/<script type="x-shader\/x-fragment"[^>]*>/)[0];
 const frag = html.slice(html.indexOf(tag) + tag.length, html.indexOf('</script>', html.indexOf(tag)));
-ok(/float textDistAt\(vec2 uv\)\s*\{[^}]*\.b\s*\*\s*255\.0/.test(frag), 'GLSL textDistAt 从 B 通道读距离');
-ok(/float textSlotAt\(vec2 uv\)\s*\{[^}]*a\s*\*\s*255\.0\s*\/\s*8\.0/.test(frag), 'GLSL textSlotAt 从 A 通道按 >>3 & 7 取槽位');
+/* 2026-12-03：通道读取合并为「一次取齐」——textTexel() 取 vec4，再由 textDistOf/textSlotOf 解 */
+ok(/vec4 textTexel\(vec2 uv\) \{ return texture2D\(uTextTex, uv\); \}/.test(frag), 'GLSL textTexel 一次取齐');
+ok(/float textDistOf\(vec4 t\) \{[^}]*t\.b\s*\*\s*255\.0/.test(frag), 'GLSL textDistOf 从 B 通道读距离');
+ok(/float textSlotOf\(vec4 t\) \{[^}]*128\.0\)\s*\/\s*8\.0/.test(frag), 'GLSL textSlotOf 用 (byte−128)/8 解槽位（支持 0..15）');
+ok(!/float textHeightAt|float boxHeightAt/.test(frag), '文本伪高度场函数已删除');
 ok(!/\.g\s*\*\s*255\.0\s*\+\s*0\.5\),\s*0\.0,\s*7\.0/.test(frag), '片元不再从旧 G 通道读槽位');
 
 console.log('\n' + pass + ' 项通过，' + fails.length + ' 项失败');

@@ -90,8 +90,12 @@ ok(!/clamp\(textAtlasUv/.test(body), '文本不 clamp（clamp 会拉成竖条）
 ok(/uPass > 1\.5[\s\S]{0,600}badgeUv\.x < 0\.0 \|\| badgeUv\.x > 1\.0/.test(body), '文本 Pass 与图案一致在 badge 0..1 外丢弃');
 ok(!/TEXT_PAD_UV|uvToAtlas/.test(body), '无外扩/留边残留');
 ok(/uniform\s+float\s+uTextTexSize/.test(src), '文本分辨率 uniform uTextTexSize 已声明');
-ok(/uniform\s+float\s+uTextNormalKernel/.test(src) && /uTextNormalKernel\s*\/\s*max\(uTextTexSize/.test(body), '文本法线核可配（uTextNormalKernel）');
-ok(/uTextTexSize/.test(body) && /slot\s*>=\s*6\.5/.test(body), '文本步长 + 平涂分支存在');
+/* 2026-12-03 平面化：文本不再走「高度场差分求法线」，uTextNormalKernel 仅保留 uniform（不再消费） */
+ok(/uniform\s+float\s+uTextNormalKernel/.test(src), 'uTextNormalKernel 仍在 uniform 表（兼容旧快照 / 既有测试）');
+ok(!/uTextNormalKernel\s*\/\s*max\(uTextTexSize/.test(body), '文本 Pass 不再用法线核做差分（改平面配色）');
+ok(/flatShade\s*\(/.test(body) && /flatRamp\s*\(/.test(body), '文本改走 flatShade / flatRamp 平面配色');
+/* 平涂分支判据必须是"恰好 7"：用 >=6.5 会把新增的槽 9（木制）误判成平涂 */
+ok(/slot\s*>\s*6\.5\s*&&\s*slot\s*<\s*7\.5/.test(body), '平涂分支判据为 slot ∈ (6.5, 7.5)（不吞掉槽 9）');
 ok(/uniform\s+float\s+uTextShadowOn/.test(src), 'uTextShadowOn 已声明');
 /* 单层阴影：最大偏移距离 + alpha + 颜色 + 偏移（旧 LenMax/LenScale/Blur/LightOn 已删除） */
 ok(/uniform\s+float\s+uTextShadowMaxDist/.test(src), 'uTextShadowMaxDist 已声明');
@@ -101,7 +105,7 @@ ok(!/uniform\s+float\s+uTextShadowLen\s*;/.test(src) && !/uniform\s+float\s+uTex
 ok(!/uTextShadowLenMax/.test(src) && !/uTextShadowBlur/.test(src) && !/uTextShadowLightOn/.test(src), '旧纵深 uniform 已删除');
 ok(/uniform\s+float\s+uTextShadowAlpha/.test(src), 'uTextShadowAlpha 已声明');
 ok(/uniform\s+vec3\s+uTextShadowColor/.test(src), 'uTextShadowColor 已声明');
-ok(/slot\s*>=\s*6\.5/.test(body), '文本 Pass 存在平涂无材质分支');
+ok(/slot\s*>\s*6\.5\s*&&\s*slot\s*<\s*7\.5/.test(body), '文本 Pass 存在平涂无材质分支（且不吞掉槽 9）');
 ok(/textShade\(/.test(body) && /textMatFor\(/.test(body), '文本 Pass 走 textShade/textMatFor（六材质 + inherit）');
 ok(/float textShadowMask\(vec2 uv\)/.test(body) && /-h \/ hl/.test(body), '单层阴影 textShadowMask（方向由主光派生）');
 ok(/uTextShadowMaxDist \* hl/.test(body), '距离 = maxDist × cos(仰角)');

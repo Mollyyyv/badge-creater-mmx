@@ -53,7 +53,14 @@ ok(Math.abs(bad.rect.w - 8 / 2048) < 1e-9 && Math.abs(bad.rect.h - 3) < 1e-9,
 ok(Math.abs(bad.rotation - 180) < 1e-9, 'rotation 归一化到 (-180,180]');
 ok(bad.scale === 10 && bad.fontSize === 400, 'scale/fontSize clamp');
 ok(bad.letterSpacing === -20 && Math.abs(bad.lineHeight - 2.4) < 1e-9, '字距/行高 clamp');
-ok(bad.material === 7 && bad.heightOffset === 1, '材质槽钳 0..7 / 高度 clamp');
+/* 2026-12-03：材质槽上限由 7 提升到 15（图集 A 通道 4 位；新增木制槽 9） */
+ok(bad.material === 15 && bad.heightOffset === 1, '材质槽钳 0..15 / 高度 clamp');
+{
+  const woodBox = L.defaultBox('b9');
+  woodBox.material = 9;
+  L.clampBox(woodBox);
+  ok(woodBox.material === 9, '木制槽 9 不被钳成 7（平涂）');
+}
 ok(Array.from(bad.content).length === 200, '内容截断到 200 码点');
 ok(bad.layout.kind === 'straight', '非法 kind 回退 straight');
 ok(bad.layout.curvature === 100 && bad.layout.flowAngle === 60 && bad.layout.glyphSkew === 45,

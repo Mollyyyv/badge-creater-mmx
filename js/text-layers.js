@@ -449,7 +449,9 @@
     if (typeof l.weight !== 'string' || !l.weight) l.weight = 'normal';
     if (typeof l.name !== 'string') l.name = '文本图层';
     if (!['straight', 'archUp', 'archDown', 'ring', 'diagonal'].includes(l.layoutMode)) l.layoutMode = 'straight';
-    l.material = Math.round(clamp(l.material, 0, 7, 0));
+    /* 材质槽 0..TOTAL_SLOTS-1（2026-12-03：新增木制槽 9） */
+    l.material = Math.round(clamp(l.material, 0,
+      (NS.materials && NS.materials.TOTAL_SLOTS ? NS.materials.TOTAL_SLOTS : 16) - 1, 0));
 
     /* v3 框：最多 12 个，逐个夹紧；id 去重 */
     if (!Array.isArray(l.boxes)) l.boxes = [];
@@ -555,10 +557,16 @@
       b.fill = { type: 'solid', color: hex(f.color, '#ffcc66') };
     }
 
-    b.material = Math.round(clamp(b.material, 0, 7, 0));
-    /* 平涂声明式别名（方案 3.3）：materialFx='flat' ⇔ material=7，幂等 */
+    /* 材质槽 0..TOTAL_SLOTS-1（2026-12-03：新增木制槽 9）。
+     * 上限 15 由图集 A 通道的 4 位决定；materials 尚未加载时退回 16，不能让 clampBox 抛错。 */
+    const maxSlot = (NS.materials && NS.materials.TOTAL_SLOTS ? NS.materials.TOTAL_SLOTS : 16) - 1;
+    /* 平涂别名与槽位双向同步（方案 3.3）：
+     *   materialFx='flat' ⇒ material=7；material=7 ⇒ materialFx='flat'。
+     * 注意：**写入材质时必须走 setMaterialSlot()**，它会在换成非 7 的槽时清掉别名；
+     * 若直接 `b.material = n` 而别名还在，这里会把人改回 7 —— 表现为「选了材质没反应」。 */
     if (b.materialFx === 'flat') b.material = 7;
-    else if (b.material === 7) b.materialFx = 'flat';
+    else b.material = Math.round(clamp(b.material, 0, maxSlot, 0));
+    if (b.material === 7) b.materialFx = 'flat';
     else delete b.materialFx;
     b.heightOffset = clamp(b.heightOffset, 0, 1, 0.2);
     b.fit = b.fit === 'fixed' ? 'fixed' : (b.fit === 'text' ? 'text' : (b.content ? 'fixed' : 'text'));
@@ -627,10 +635,32 @@
     return (l && l.boxes ? l.boxes : []).map(boxShapeSig).join('|');
   }
 
+  /**
+   * 写入材质槽（**唯一入口**，2026-12-03）。
+   *
+   * 为什么不能直接 `box.material = n`：clampBox 里 materialFx 与 material 是双向同步的，
+   * 若此前选过「无材质（平涂）」留下 materialFx='flat'，那么直接赋任意槽位都会被
+   * clampBox 改回 7 —— 用户看到的就是「选了材质没反应」。本函数先清别名再写槽，杜绝该情况。
+   *
+   * @param {object} box 文本框
+   * @param {number} slot 目标材质槽（0 = 跟随，1..6/9 = 预设，7 = 平涂）
+   * @returns {number} 实际写入并 clamp 后的槽位
+   */
+  function setMaterialSlot(box, slot) {
+    if (!box) return 0;
+    const maxSlot = (NS.materials && NS.materials.TOTAL_SLOTS ? NS.materials.TOTAL_SLOTS : 16) - 1;
+    const n = Math.round(Math.min(maxSlot, Math.max(0, Number(slot) || 0)));
+    /* 先清别名，再写槽：顺序不能反，否则 clampBox 会以别名为准 */
+    delete box.materialFx;
+    box.material = n;
+    clampBox(box);
+    return box.material;
+  }
+
   NS.textLayers = {
     defaultLayer, defaultBox, createPresets, serialize, deserialize, resolveAnchor,
     isDirtyShape, isDirtyBoxShape, boxShapeSig, layerShapeSig,
-    clampLayer, clampBox, migrateV1toV2, migrateV2toV3, boxFromLayer,
+    clampLayer, clampBox, setMaterialSlot, migrateV1toV2, migrateV2toV3, boxFromLayer,
     boxPresetForLayout, moveIdTo,
     SHAPE_KEYS, BOX_SHAPE_KEYS, CONTENT_MAX, LAYOUT_KINDS, BOX_MAX, LAYER_MAX, BASE,
   };

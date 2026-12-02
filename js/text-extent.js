@@ -100,6 +100,8 @@
   /**
    * 把框的旋转 AABB 钳到画布 0..1（±pad）。越界量回写到未旋转 rect 的 x/y（原地改并返回）。
    * 框 AABB 大于画布时对齐左/上边（不强制收缩，避免破坏大框语义）。
+   * @deprecated 2026-12-03 起文本可移动范围改为「与图案层一致」，请用 clampToDragBounds。
+   *   本函数保留只是为了兼容既有测试与历史快照；新代码禁止调用。
    * @param {object} rect {x,y,w,h}
    * @param {number} rotation 度
    * @param {number} pad 容差（默认 0）
@@ -122,5 +124,67 @@
     return rect;
   }
 
-  NS.textExtent = { contentExtent, unionAll, overlaps, viewRect, boxRect, clampToCanvas, DEFAULTS };
+  /* 图案层的可移动半幅（main.dragLayers 用它钳 transform）。文本与图案共用这一个常量。 */
+  const DRAG_LIMIT_PX2048 = 2048;
+  const DRAG_LIMIT_UV = DRAG_LIMIT_PX2048 / 2048;   /* = 1.0 */
+
+  /**
+   * 把文本框可移动位置钳到「与图案层相同」的范围（2026-12-03，G4）。
+   *
+   * 判据是框中心落在 [0.5 ± limitUv] 内，而不是 AABB 的四条边：
+   * 图案层的钳制对象是 transform.x/y（即图案中心）；若文本按 AABB 边钳制，
+   * 大框会比小框更早被拦住，手感就不一致了。
+   *
+   * 旋转不影响位置边界：boxRect 的中心来自未旋转 rect（cx = x + w/2），
+   * 旋转只改变 AABB 的半宽半高。因此这里不需要三角函数。
+   *
+   * @param {{x:number,y:number,w:number,h:number}} rect 未旋转的框矩形（UV）
+   * @param {number} rotation 旋转角（度）—— 保留形参以对齐既有调用点签名，不影响结果
+   * @param {number} [limitUv] 可移动半幅（UV），默认 DRAG_LIMIT_UV
+   * @returns {object} 原地修改后的 rect
+   */
+  function clampToDragBounds(rect, rotation, limitUv) {
+    if (!rect) return rect;
+    const L = isNum(limitUv) && limitUv >= 0 ? limitUv : DRAG_LIMIT_UV;
+    const w = Number(rect.w) || 0, h = Number(rect.h) || 0;
+    const cx = (Number(rect.x) || 0) + w / 2;
+    const cy = (Number(rect.y) || 0) + h / 2;
+    const nx = Math.min(0.5 + L, Math.max(0.5 - L, cx));
+    const ny = Math.min(0.5 + L, Math.max(0.5 - L, cy));
+    rect.x += nx - cx;
+    rect.y += ny - cy;
+    return rect;
+  }
+
+  /**
+   * 组拖拽：把一组框**按组统一平移**钳到可移动范围内（2026-12-03）。
+   * 逐框独立钳制会把组挤变形，故取组内所有框的最大越界量，统一施加同一位移。
+   * @param {{rect:object}[]} boxes 框数组（每个元素需有 .rect）
+   * @param {number} [limitUv]
+   * @returns {number} 实际施加的统一位移量 {dx, dy}
+   */
+  function clampGroupToDragBounds(boxes, limitUv) {
+    const L = isNum(limitUv) && limitUv >= 0 ? limitUv : DRAG_LIMIT_UV;
+    const list = (boxes || []).filter(b => b && b.rect);
+    if (!list.length) return { dx: 0, dy: 0 };
+    let dx = 0, dy = 0;
+    for (const b of list) {
+      const r = b.rect;
+      const w = Number(r.w) || 0, h = Number(r.h) || 0;
+      const cx = (Number(r.x) || 0) + w / 2;
+      const cy = (Number(r.y) || 0) + h / 2;
+      if (cx > 0.5 + L) dx = Math.min(dx, 0.5 + L - cx);
+      else if (cx < 0.5 - L) dx = Math.max(dx, 0.5 - L - cx);
+      if (cy > 0.5 + L) dy = Math.min(dy, 0.5 + L - cy);
+      else if (cy < 0.5 - L) dy = Math.max(dy, 0.5 - L - cy);
+    }
+    if (dx || dy) for (const b of list) { b.rect.x += dx; b.rect.y += dy; }
+    return { dx, dy };
+  }
+
+  NS.textExtent = {
+    contentExtent, unionAll, overlaps, viewRect, boxRect, clampToCanvas,
+    DRAG_LIMIT_PX2048, DRAG_LIMIT_UV, clampToDragBounds, clampGroupToDragBounds,
+    DEFAULTS,
+  };
 })();

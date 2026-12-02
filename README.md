@@ -48,7 +48,12 @@
   - 点方案卡 = 一次填满全部可填区域，**一次点击 = 一步撤销**；亮度走向（均衡 / 更浅 / 更深）、同步全局材质可即时切换。`sig` 前缀 `c3` 作为失效判据（旧 `c1`/`c2` 会提示「需重新套用」）。
 
 - **五种布局**：直排 / 上弧线 / 下弧线 / 整圈环字 / 斜排；弧形与环字支持正向 / 反向（`orientation out/in`）、可视化弧度/半径/起点控制点；直排/斜排支持走势角 ±60° 与字体倾斜 ±45°；
-- **文本材质（与图案层同源）**：槽 0=跟随图案层当前材质（LUT 的 `s=7` INHERIT 槽实时写入 `state.mat`），1..6=铜/银/金/铂/钻/全息（片元用 `texelToMat()` 解包同一张 `uRegionLut`，走与图案层**同一个** `textShade()`），**7=无材质（平涂）**。切换全局材质文本会同步变化，不再出现「一选材质就全息幻彩」；侧栏还有「同层 / 全部」一键把文本材质对齐到图案层，以及 `材质光照` 开关（`uTextMatOn=0` 时全部按平涂出基色+倒角）。
+- **文本材质（平面配色，2026-12-03）**：文本层**不再走立体光照**（旧的「距离场 → 高度场 → 差分法线」整条路径已删除——图集距离只有 3 位且 B 通道被写死 255，高度场恒为常数，这正是「文本与图案观感不一致」的根因）。现在由 `flatShade()` 做纯 2D 配色：**横向色带插值 + 边带高光泽 + 颗粒**。
+  - 槽位：`0` = 跟随图案层（实时读 LUT 的 INHERIT 槽）、`1..6` = 铜/银/金/铂/钻石/全息幻彩、**`7` = 无材质（平涂）**、**`9` = 木制（新增）**、`8` = 自动配色（COLORIZE）。前 6 项顺序冻结，新增材质只能追加（`NS.materials.SLOT_OF` 是唯一真源）。
+  - 材质定义：`js/materials.js#PRESETS` 的 `flatStops`（5 个色点）/ `flatSheen`（高光泽）/ `flatAniso`（各向异性）/ `flatEdgePx`（边带宽）/ `flatGrain`（颗粒）。铂金/木制/全息/钻石的色值取自 `图片/材质/*.png` 的逐像素分位数实测。
+  - 色带存在 `uRegionLut` 的**第 2 行**（LUT 由 256×2 扩到 256×4），不新增纹理单元（WebGL1 纹理单元已用到 10 个）。
+  - **材质光照**开关对应 `uTextMatOn`：置 0 时全部按平涂出基色（逃生阀，与槽 7 同效）。
+  - **写入材质必须走 `NS.textLayers.setMaterialSlot(box, slot)`**（唯一入口）：它会先清除 `materialFx='flat'` 再写槽位，切换后弹 toast 显示实际生效的材质名。若直接 `box.material = n`，一旦此前选过「平涂」，`clampBox` 会按别名把槽位改回 7 —— 表现为「选了材质没反应」。
 - **平涂阴影随光照伸/缩**：平面斜投影拖影，长度 `lenPx = clamp(L · sinθ / Lz, 0, 120) = L / tanθ`（θ = 光线与底板夹角）——**光越斜影子越长，顶光时收拢为 0**，方向 = `−normalize(L.xy)`（随方位角旋转）；`blur` 大时叠加 ±15° 的两条采样做软化；字号越大上限越高（`uTextShadowLenScale`）。参数：`textShadow = {on, maxLenRatio, blur, alpha, color, offsetX, offsetY}`，旧 `len/soft` 快照读取时自动换算。
 - **文本边界（画布全域）**：文本 atlas 覆盖**整个画布 0..1**，`compositeAtlas` 只按像素越界裁剪、不做内容裁剪；文本框可以跨越画布边缘（跨边部分照常渲染，只是画布外不可见）。视口丢失时画布右下角出现「定位到文字」胶囊，`fit` 取景自动并入文本包围盒。
 - **框随文字**：`fit='text'` 默认，字号/内容/布局变化后自动更新包围盒；手动缩放后仍保持 `fit='text'`（不把框当裁剪边界），固定框越界也会自动切回；
@@ -86,6 +91,20 @@ node test-anim-export.cjs     # 光照动画帧参数 + WebM 导出降级
 node test-glsl-semantics.cjs  # 把片元里的 texelToMat / textShadowProj 转译执行后与 JS 对拍
 node test-docs-consistency.cjs # 文档与代码常量公式口径一致
 node test-g1-canvas.cjs && node test-g2-material.cjs && node test-g3-shadow.cjs  # 按需求目标分组的不变量护栏
+```
+
+文本平面材质专项（2026-12-03）：
+
+```bash
+node test-materials-extra.cjs    # 七材质 flat* 字段 / SLOT_OF 槽位表 / sanitize 规范化
+node test-flat-material.cjs      # LUT 256×4 第 2 行色带 + 片元静态契约（无高度差分）
+node test-flat-shade-exec.cjs    # 把平元 flatShade 转译执行，七材质两两可区分（真实 LUT 数据）
+node test-text-slot-range.cjs    # 材质槽 0..15（木制 9 不被钳成平涂 7）
+node test-text-material-select.cjs # 材质下拉「选择后必须生效」+ 切换后弹文字提示
+node test-text-material-uptake.cjs # 材质取色链路端到端：7 材质各自取到色带、不变白
+node test-text-bounds-wiring.cjs # 文本可移动边界与图案层统一（clampToDragBounds）
+node test-glsl-lint.cjs          # 片元静态校验：括号/未定义函数/未声明标识符/struct 构造参数
+node test-text-atlas.cjs         # 图集分辨率按设备像素密度分档（抗栅格化）
 ```
 
 像素回归（需真实浏览器，脚本自启 headless Edge/Chrome）：

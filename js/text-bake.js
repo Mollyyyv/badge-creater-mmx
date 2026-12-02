@@ -620,7 +620,8 @@
         opts._bigSkipped.push(b.id);
         continue;
       }
-      const slot = Math.round(Math.max(0, Math.min(7, b.material || 0)));
+      /* 槽位 0..15（A 的 bit3..bit6）；超过 15 会让 bit7 的"有内容"标志与槽位重叠 */
+      const slot = Math.round(Math.max(0, Math.min(15, b.material || 0)));
       /* 高度偏移（b.heightOffset）不再进 atlas：B 通道已被距离占用，
        * WebGL1 没有 HALF_FLOAT 也没有第二个 free 通道。高度由 uniform 近似（见 textHeightAt）。 */
       let sa0 = (l.opacity == null ? 1 : Math.max(0, Math.min(1, l.opacity)));
@@ -646,23 +647,25 @@
           if (px < 0 || py < 0 || px >= res || py >= res) continue;
           const sa = a / 255 * sa0;
           const idx = py * res + px;
-          /* Atlas 通道语义（S2-5 修正）：R/G/B 全部写 255 当 **alpha**，距离与材质槽放在 B/A。
+          /* Atlas 通道语义（2026-12-03 重定义，与片元 textDistAt/textCoverAt/textSlotAt 成对）：
            *
-           * 原因：文本 atlas 作为 `uTextTex` 用的是 LINEAR 过滤，PixiJS 的纹理上传会预先乘 alpha。
-           * 只要 RGB 里有 0（旧的 R=距离、G=槽位都是 0），PMA 之后 RGB 就变成 0，
-           * 片元读到的距离恒为 0、槽位恒为 0 —— 于是「材质永远是平涂、阴影永远没有长度」。
-           * 把 R/G/B 填成 255 后 PMA 恒等（color×1），距离和槽位可以原样存活。
-           * WebGL1 没有 HALF_FLOAT，16bit 槽位塞不进 8bit，故距离用 B、槽位用 A 的低 3 位。 */
+           *   R = 255                         PMA 安全占位（不承载语义）
+           *   G = cov                         覆盖度（Canvas2D alpha，含抗锯齿）
+           *   B = dist8                       到字面边界的归一化距离低 8 位（0..255）
+           *   A = 0x80 | (slot << 3)          有内容标志 + 材质槽位 0..15
+           *
+           * 历史教训（为什么 RGB 不能有 0）：uTextTex 用 LINEAR 过滤，PixiJS 上传会按 alpha 预乘，
+           * RGB 里只要出现 0，PMA 之后片元读到的就是 0。故 R 恒填 255；B/G 承载真实数据。
+           *
+           * 为什么 A 不再夹带距离高 3 位：旧布局 `0x80 | slot<<3 | (d8 & 7)` 会让槽位被低 3 位污染
+           * （槽位被多算 1），且 3 位只能表达 0..7 —— 新增的「木制」槽 9 会直接失效。
+           * B 通道已给满 8 位（256 级），足够边带计算，高 3 位让位给槽位（0..15）。 */
           if (out32) {
-            const d8 = P[so] & 0xff;          /* R = 距离（0..255，本轮阴影不消费距离） */
+            const d8 = P[so] & 0xff;          /* R = 距离（0..255） */
             const cov = P[so + 3] & 0xff;     /* A = 覆盖度（Canvas2D alpha，含抗锯齿） */
-            /* atlas 通道契约（写入侧，与片元 textDistAt/textCoverAt/textSlotAt 成对）：
-             *   字节0 R = 255                        （PMA 安全占位，不承载语义）
-             *   字节1 G = cov（覆盖度）               ← 阴影拖影采样与 textCoverAt 读它
-             *   字节2 B = 255                        （距离暂未写入，属问题①材质修复范围）
-             *   字节3 A = 0x80(有内容) | slot<<3 | (d8 & 0x07)（材质槽 + 距离低 3 位）
-             * 小端 u32：低字节 = 第一个字节。 */
-            out32[idx] = 0x00ff00ff | ((cov & 0xff) << 8) | ((0x80 | (slot << 3) | (d8 & 0x07)) << 24);
+            /* 小端 u32 布局：字节0=R=0xFF，字节1=G=cov，字节2=B=dist8，字节3=A。
+             * 故常量 = 0x0000FF（只置 R 字节）+ cov<<8（G）+ dist8<<16（B）。 */
+            out32[idx] = 0x000000ff | (cov << 8) | (d8 << 16) | ((0x80 | (slot << 3)) << 24);
             alphaCount++;   /* 有效像素计数（覆盖度在 G，A 已被槽位/标志占用） */
             if (colorOut) {
               /* 小端：字节 0,1,2,3 = R,G,B,A。out32 的低字节是第一个字节，
@@ -673,8 +676,8 @@
           } else {
             const o = idx * 4;
             if (out[o + 3] === 0) alphaCount++;
-            out[o] = 255; out[o + 1] = P[so + 3] & 0xff; out[o + 2] = 255;   /* R=255 · G=覆盖度 · B=255 */
-            out[o + 3] = 0x80 | (slot << 3) | (P[so] & 0x07);                /* 与 u32 分支逐位同义 */
+            out[o] = 255; out[o + 1] = P[so + 3] & 0xff; out[o + 2] = P[so] & 0xff;  /* R=255 · G=覆盖度 · B=距离 */
+            out[o + 3] = 0x80 | (slot << 3);                                     /* 与 u32 分支逐位同义 */
             if (colorOut) {
               if (C) {
                 colorOut[o] = C[so]; colorOut[o + 1] = C[so + 1]; colorOut[o + 2] = C[so + 2]; colorOut[o + 3] = 255;

@@ -36,14 +36,19 @@ ok(/不做内容裁剪/.test(readme), 'README 说明 compositeAtlas 不做内容
 ok(!/Math\.min\(1,\s*Math\.max\(0/.test(bakeCode.slice(bakeCode.indexOf('function compositeAtlas'))),
   'compositeAtlas 内部没有 0..1 的 uv 夹取');
 
-/* ---------- 2. 文本材质（G2）：槽位语义与代码一致 ---------- */
-ok(/槽 0=跟随图案层当前材质/.test(readme), 'README 记录槽 0 = 跟随图案层');
-ok(/7=无材质（平涂）/.test(readme), 'README 记录槽 7 = 平涂');
-ok(/texelToMat\(\)/.test(readme), 'README 记录 texelToMat 解包');
+/* ---------- 2. 文本材质：槽位语义与代码一致（2026-12-03 改为平面配色） ---------- */
+ok(/`0` = 跟随图案层/.test(readme), 'README 记录槽 0 = 跟随图案层');
+ok(/`7` = 无材质（平涂）/.test(readme), 'README 记录槽 7 = 平涂');
+ok(/`9` = 木制/.test(readme), 'README 记录槽 9 = 木制（新增）');
+ok(/flatShade/.test(readme), 'README 记录平面配色入口 flatShade');
+ok(/flatStops/.test(readme), 'README 记录平面配色字段 flatStops');
 const html = read('index.html');
 ok(/Mat texelToMat\(vec4 a, vec4 b, vec4 c, vec4 d, vec4 e, float metalFill\)/.test(html),
-  'index.html 内确有 texelToMat 实现（5 texel + metalFill 签名，与 README 一致）');
+  'index.html 内确有 texelToMat 实现（5 texel + metalFill 签名）');
+ok(/vec3 flatShade\(/.test(html), 'index.html 内确有 flatShade 实现');
 ok(/INHERIT/.test(read('js/regionize.js')), 'regionize 内有 INHERIT 槽（与 README 的 s=7 对应）');
+ok(/LUT_FLAT_STRIDE/.test(read('js/regionize.js')) && /LUT_ROWS/.test(read('js/regionize.js')),
+  'regionize 内 LUT 已扩展（256×4 + 平面配色 stride）');
 ok(/uTextMatOn/.test(mainCode) && /uTextMatOn/.test(readme), 'README 的「材质光照」开关对应 uTextMatOn');
 
 /* ---------- 3. 平涂阴影（G3）：README 公式 = 代码公式 ---------- */
