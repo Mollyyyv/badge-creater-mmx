@@ -459,6 +459,27 @@
         }
       }
     });
+    /* 相机变了 → 通知外部（参数浮窗要重新贴到框旁边）。
+     * 节流 60ms：拖动/缩放时每帧都变，逐帧重排 DOM 会掉帧；60ms 肉眼是跟手的。
+     * 只在**真的变了**时通知，静止画面不产生任何开销。 */
+    if (!sameVec2(prevViewScale, vs)) {
+      prevViewScale = vs.slice();
+      notifyCameraChange();
+    }
+  }
+
+  /* 相机变化回调（供参数浮窗定位）。节流实现，失败不影响渲染。 */
+  let prevViewScale = null;
+  let cameraCb = null;
+  let cameraTimer = null;
+  function setCameraChangeCallback(fn) { cameraCb = typeof fn === 'function' ? fn : null; }
+  function notifyCameraChange() {
+    if (!cameraCb) return;
+    if (cameraTimer) return;                 /* 已在节流窗口内 */
+    cameraTimer = setTimeout(() => {
+      cameraTimer = null;
+      try { cameraCb(); } catch (e) { /* 浮窗失败不能影响渲染 */ }
+    }, 60);
   }
 
   /* 取光向的 xy 分量（文本阴影只需要平面方向） */
@@ -1229,6 +1250,7 @@
     setLayerAlpha, captureLayerThumbnail, capturePatternThumbnail,
     isolateLayer, renderLayerToCanvas,
     setPreviewBox, updatePreviewBox, clearPreview, getViewMetrics, getViewUniforms,
+    setCameraChangeCallback,
     get patternSlots() { return patternSlots; },
     get app() { return app; },
     get wrapEl() { return wrapEl; },

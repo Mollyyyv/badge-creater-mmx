@@ -297,6 +297,88 @@ body {
 }
 .canvas-wrap canvas { position: absolute; inset: 0; display: block; }
 
+/* ---------- 每个文本框的参数悬浮窗（2026-12-03 二期） ----------
+ * 整块「文本框属性」都搬到这里：选中某个框时出现属于它的完整参数面板。
+ * 层级取舍：画布内容 < 浮窗(1) < 选区框(2)。
+ * 浮窗在选区框下方，这样贴着框的时候，框的选中边线不会被浮窗盖住。 */
+/* ---------- 每个文本框的参数悬浮窗（2026-12-03 三期：白底 + 可拖动） ----------
+ * 目标是"看起来就是侧栏那面板浮在画布上"：
+ *   · 容器用侧栏同一套 token（--panel / --border / --text / --shadow-pop）；
+ *   · 作用域内**不再覆盖** .lbl / select / input / .btn / .check-row 的配色，
+ *     让它们回落到 L634-654 的全局基础样式 → 与侧栏逐像素同源；
+ *   · 只保留布局规则与两条"必然需要"的宽度例外（见下方注释）。
+ * 层级：画布内容 < 浮窗(1) < 选区框(2)，贴框时选中边线不被浮窗盖住。 */
+.float-layer { position: absolute; inset: 0; z-index: 1; pointer-events: none; overflow: visible; }
+.text-float-panel {
+  position: absolute; width: 300px; max-height: calc(100% - 24px);
+  background: var(--panel); color: var(--text);
+  border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: var(--shadow-pop);
+  pointer-events: auto; z-index: 1;
+  font-size: 12.5px; line-height: 1.5;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.text-float-panel[hidden] { display: none; }
+
+/* 标题栏 = 拖动把手 */
+.text-float-panel .tfp-head {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  cursor: grab; user-select: none; touch-action: none;
+}
+.text-float-panel .tfp-head:active { cursor: grabbing; }
+.text-float-panel .tfp-title {
+  font-weight: 600; font-size: 13px; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.text-float-panel .tfp-close {
+  flex: 0 0 auto; width: 20px; height: 20px; padding: 0; line-height: 1;
+  border: none; border-radius: 6px; cursor: pointer;
+  background: transparent; color: var(--muted); font-size: 14px;
+}
+.text-float-panel .tfp-close:hover { background: var(--bg); color: var(--text); }
+
+/* 内容区固定在顶部，不随参数滚动消失 */
+.text-float-panel .tfp-content {
+  flex: 0 0 auto; padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-2);
+}
+.text-float-panel .tfp-content textarea { width: 100%; min-height: 52px; resize: vertical; }
+
+/* 参数区可滚动；滚动条收窄以免占宽 */
+.text-float-panel .tfp-body {
+  flex: 1 1 auto; overflow-y: auto; overflow-x: hidden;
+  padding: 8px 10px; scrollbar-width: thin;
+}
+.text-float-panel .tfp-body::-webkit-scrollbar { width: 6px; }
+.text-float-panel .tfp-body::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 3px; }
+
+/* ---- 布局例外 1：窄容器换行 ----
+ * 浮窗 300px、侧栏 340px，双标签行在浮窗里必须允许换行。 */
+.text-float-panel .ctrl-row { flex-wrap: wrap; }
+
+/* ---- 宽度例外（必然需要，不是可选微调）----
+ * 全局 .ctrl-row .lbl 固定 width:78px（为 340px 侧栏设计）。实测 280px 浮窗时
+ * 「位置 X/Y」需 320px、「旋转+字号」需 308px，内容宽仅 260px → 溢出 48–60px。
+ * 这里把标签宽度交还内容、数字框按 flex 均分。 */
+.text-float-panel .ctrl-row .lbl { width: auto; flex: 0 0 auto; min-width: 44px; }
+.text-float-panel .ctrl-row .num { flex: 1 1 0; min-width: 48px; }
+
+/* 框操作按钮区：与参数区分隔 */
+.text-float-panel .tfp-actions {
+  margin-top: 8px; padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+/* 开关类布局（配色仍走全局 .check-row / .chk-inline） */
+.text-float-panel .tfp-actions .btn-row { flex-wrap: wrap; }
+
+/* 布局快捷片（配色走全局 .layout-chip / .seg button；此处只保证换行） */
+.text-float-panel .layout-chips { flex-wrap: wrap; }
+
 /* ---------- 选框覆盖层（P0-7） ---------- */
 .sel-overlay { position: absolute; inset: 0; z-index: 2; pointer-events: none; overflow: visible; }
 .pattern-sel-box { position: absolute; border: 1.5px dashed var(--accent); border-radius: 2px; pointer-events: none; display: none; }

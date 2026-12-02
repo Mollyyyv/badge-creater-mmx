@@ -56,8 +56,10 @@ for (const m of MATS) {
   ok(!ids.has(m.id), `id 唯一：${m.id}`);
   ids.add(m.id);
   ok(typeof m.name === 'string' && m.name.length > 0, `${m.id} 有 name`);
-  ok(Array.isArray(m.stops) && m.stops.length === 5, `${m.id} 有 5 个特征色（实际 ${m.stops && m.stops.length}）`);
-  if (!Array.isArray(m.stops) || m.stops.length !== 5) continue;
+  /* 2026-12-03 二期：色数可变 —— 钻石/幻彩 9 色，其余 5 色。 */
+  ok(Array.isArray(m.stops) && (m.stops.length === 5 || m.stops.length === 9),
+    `${m.id} 有 5 或 9 个特征色（实际 ${m.stops && m.stops.length}）`);
+  if (!Array.isArray(m.stops) || (m.stops.length !== 5 && m.stops.length !== 9)) continue;
   let inRange = true;
   for (const s of m.stops) {
     if (!Array.isArray(s) || s.length !== 3) inRange = false;
@@ -124,15 +126,25 @@ ok(typeof TM.colorLutPixels === 'function', '导出 colorLutPixels');
 if (typeof TM.colorLutPixels === 'function') {
   const lut = TM.colorLutPixels();
   ok(lut && lut.pixels && lut.pixels.length === 256 * 4, `色表 256×1 RGBA（实际 ${lut && lut.pixels && lut.pixels.length}）`);
-  ok(lut.stride === 5, `每材质 stride = 5（实际 ${lut.stride}）`);
+  ok(lut.stride === 9, `每材质 stride = 9（实际 ${lut.stride}）`);
+  ok(TM.STRIDE === 9, `导出常量 STRIDE = 9（实际 ${TM.STRIDE}）`);
   const P = lut.pixels;
   MATS.forEach((m, mi) => {
-    if (mi >= 51) return;   /* 256/5 = 51 槽上限 */
-    for (let i = 0; i < 5; i++) {
-      const o = (mi * 5 + i) * 4;
-      const want = m.stops[i].map(v => Math.round(v * 255));
-      ok(P[o] === want[0] && P[o + 1] === want[1] && P[o + 2] === want[2],
-        `${m.id} C${i} 打包正确（期望 ${want.join(',')}，实际 ${P[o]},${P[o + 1]},${P[o + 2]}）`);
+    if (mi >= 28) return;   /* 256/9 = 28 槽上限 */
+    /* 打包的是**重采样后的 9 个等距点**（toNine），不是原始 stops：
+     * 5 色材质会在这里被拉成 9 点，所以期望值要用 toNine 比对。 */
+    const nine = TM.toNine(m.stops);
+    for (let i = 0; i < 9; i++) {
+      const o = (mi * 9 + i) * 4;
+      const want = nine[i].map(v => Math.round(v * 255));
+      const near1 = Math.abs(P[o] - want[0]) <= 1 && Math.abs(P[o + 1] - want[1]) <= 1 &&
+        Math.abs(P[o + 2] - want[2]) <= 1;
+      ok(near1, `${m.id} C${i} 打包正确（期望 ${want.join(',')}，实际 ${P[o]},${P[o + 1]},${P[o + 2]}）`);
+    }
+    /* 关键：5 色材质打包后**末尾 4 个 texel 不能与第 5 个相同**（那正是「复制末色」的塌陷特征） */
+    if (m.stops.length === 5) {
+      const at = (k) => { const o = (mi * 9 + k) * 4; return [P[o], P[o + 1], P[o + 2]].join(','); };
+      ok(at(8) !== at(4), `${m.id} 重采样后第 9 个 texel ≠ 第 5 个（不是复制末色）`);
     }
   });
 }

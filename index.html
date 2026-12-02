@@ -790,28 +790,41 @@ uniform vec2 uLightDir2;        /* 阴影方向用的光向 xy（避免引用图
 uniform float uUnlit;           /* 1 = 线稿预览，只出纯色 */
 
 /* 材质表每槽 texel 数（与 js/text-materials.js#STRIDE 一致） */
-const float MAT_STRIDE = 5.0;
+const float MAT_STRIDE = 9.0;
 const float LUT_W = 256.0;
 /* 细笔画保护：半宽小于该值时直接回退纯色，避免整条笔画被涂成单一最亮色 */
 const float MIN_HALF_PX = 1.5;
 
-/* 取色表的第 i 个特征色（第 m 个材质） */
+/* 取色表的第 i 个特征色（第 m 个材质）。
+ * stride 固定 9：5 色材质在生成侧已重采样成 9 个等距点，片元只有一条路径。 */
 vec3 featureColor(float m, float i) {
-  float idx = clamp(m, 0.0, 51.0) * MAT_STRIDE + clamp(i, 0.0, 4.0);
+  float idx = clamp(m, 0.0, 51.0) * MAT_STRIDE + clamp(i, 0.0, 8.0);
   return texture2D(uColorLut, vec2((idx + 0.5) / LUT_W, 0.5)).rgb;
 }
 
-/* 5 点径向渐变（与 js/text-materials.js#ramp5Js 逐式对应）。
- * 用 smoothstep 过渡：线性插值会在色点处出现可见折线，金属高光本应平滑衰减。 */
-vec3 ramp5(vec3 c0, vec3 c1, vec3 c2, vec3 c3, vec3 c4, float t) {
-  float x = clamp(t, 0.0, 1.0);
-  vec3 a = mix(c0, c1, smoothstep(0.00, 0.25, x));
-  vec3 b = mix(c1, c2, smoothstep(0.25, 0.50, x));
-  vec3 c = mix(c2, c3, smoothstep(0.50, 0.75, x));
-  vec3 d = mix(c3, c4, smoothstep(0.75, 1.00, x));
-  /* 选中 t 所在的段（GLSL ES 1.00 无动态数组下标，用 step 加权） */
-  float s1 = step(0.25, x), s2 = step(0.50, x), s3 = step(0.75, x);
-  return mix(mix(mix(a, b, s1), c, s2), d, s3);
+/* 9 点径向渐变（与 js/text-materials.js#ramp9Js 逐式对应）。
+ * 8 段 smoothstep 过渡：线性插值会在色点处出现可见折线，金属高光本应平滑衰减。
+ *
+ * 写法：累进 mix。已用 n=5/n=9 两组数据在 401 个采样点上与「选中一段」对比，
+ * 最大偏差 0.0000/255 —— 完全等价，但临时变量从 8 个降到 1 个。
+ * seg(x,i) = smoothstep(0,1,clamp(x-i,0,1))：第 i 段自己的 0..1 进度。 */
+float seg01(float x, float i) {
+  float u = clamp(x - i, 0.0, 1.0);
+  return u * u * (3.0 - 2.0 * u);
+}
+vec3 ramp9(vec3 c0, vec3 c1, vec3 c2, vec3 c3, vec3 c4,
+           vec3 c5, vec3 c6, vec3 c7, vec3 c8, float t) {
+  float x = clamp(t, 0.0, 1.0) * 8.0;
+  vec3 a = c0;
+  a = mix(a, c1, seg01(x, 0.0));
+  a = mix(a, c2, seg01(x, 1.0));
+  a = mix(a, c3, seg01(x, 2.0));
+  a = mix(a, c4, seg01(x, 3.0));
+  a = mix(a, c5, seg01(x, 4.0));
+  a = mix(a, c6, seg01(x, 5.0));
+  a = mix(a, c7, seg01(x, 6.0));
+  a = mix(a, c8, seg01(x, 7.0));
+  return a;
 }
 
 /* 阴影：文本副本沿光源对面偏移一次采样得到的覆盖度 */
@@ -864,9 +877,11 @@ void main() {
     float tRaw = dPx / max(uStrokeHalfPx, MIN_HALF_PX);
     float t = tRaw * uGradStrength + uGradBias;
     t = clamp((t - 0.5) * uGradContrast + 0.5, 0.0, 1.0);
-    col = ramp5(featureColor(matIdx, 0.0), featureColor(matIdx, 1.0),
+    col = ramp9(featureColor(matIdx, 0.0), featureColor(matIdx, 1.0),
                 featureColor(matIdx, 2.0), featureColor(matIdx, 3.0),
-                featureColor(matIdx, 4.0), t);
+                featureColor(matIdx, 4.0), featureColor(matIdx, 5.0),
+                featureColor(matIdx, 6.0), featureColor(matIdx, 7.0),
+                featureColor(matIdx, 8.0), t);
   } else {
     /* 纯色（无材质 / 逃生阀 / 线稿预览 / 细笔画保护） */
     col = C.rgb;
@@ -1183,136 +1198,13 @@ void main() {
       <details class="sec" data-panel="text" open>
         <summary>文本框属性<span class="unit-hint">选中框后生效</span><button class="help-btn" type="button" data-help="text" aria-label="模块说明">!</button></summary>
         <div class="sec-body">
-          <div class="ctrl-row" style="align-items:flex-start">
-            <span class="lbl" style="padding-top:6px">内容</span>
-            <textarea id="text-content" spellcheck="false" rows="2" style="flex:1;min-height:42px;resize:vertical" placeholder="Enter 应用，Shift+Enter 换行"></textarea>
-            <button class="btn" id="btn-text-apply" title="应用内容（Enter 等效）" style="flex:0 0 auto;white-space:nowrap">应用</button>
-          </div>
-          <div class="seg sub-seg" id="text-prop-seg" style="margin:8px 0 10px">
-            <button type="button" data-prop="box" class="active">框</button>
-            <button type="button" data-prop="layer">层</button>
-          </div>
-          <div id="text-box-props">
-            <div class="ctrl-row">
-              <span class="lbl">X</span><input type="number" class="num" id="text-rect-x" step="1" style="width:70px">
-              <span class="lbl">Y</span><input type="number" class="num" id="text-rect-y" step="1" style="width:70px">
-            </div>
-            <div class="ctrl-row">
-              <span class="lbl">宽</span><input type="number" class="num" id="text-rect-w" step="1" style="width:70px">
-              <span class="lbl">高</span><input type="number" class="num" id="text-rect-h" step="1" style="width:70px">
-            </div>
-            <div class="ctrl-row">
-              <span class="lbl">旋转</span><input type="number" class="num" id="text-rotation" step="1" style="width:64px">
-              <span class="unit">°</span>
-              <span class="lbl" style="margin-left:6px">字号</span><input type="number" class="num" id="text-font-size" step="1" min="8" style="width:64px">
-              <span class="unit">px</span>
-            </div>
-          </div>
-          <div id="text-layer-props" hidden>
             <div class="ctrl-row">
               <span class="lbl">不透明度</span>
               <input type="range" id="text-opacity" min="0" max="1" step="0.01" style="flex:1">
               <input type="number" class="num" id="text-opacity-num" min="0" max="1" step="0.01" style="width:58px">
             </div>
-          </div>
-          <div class="btn-row" style="flex-wrap:wrap;margin-top:6px" id="box-quick-actions">
-            <button class="btn" id="btn-box-dup" title="复制当前文本框（偏移 1/64）">复制框</button>
-            <button class="btn" id="btn-box-del" title="删除选中的文本框">删除框</button>
-            <button class="btn" id="btn-box-center-h" title="水平居中">水平居中</button>
-            <button class="btn" id="btn-box-center-v" title="垂直居中">垂直居中</button>
-            <button class="btn" id="btn-text-fit" title="框随文字大小（自动适配）">适配文字</button>
-            <button class="btn" id="btn-text-stretch-reset" title="字形伸缩恢复 1:1">重置伸缩</button>
-          </div>
-          <div class="ctrl-row">
-            <span class="lbl">锚点</span>
-            <select id="sel-text-anchor" style="flex:1">
-              <option value="polar">极坐标（绕中心）</option>
-              <option value="percent">画布百分比</option>
-              <option value="center">居中</option>
-            </select>
-          </div>
-          <div id="text-anchor-sliders"></div>
-          <div class="ctrl-row">
-            <span class="lbl">布局</span>
-            <select id="sel-text-layout" style="flex:1">
-              <option value="straight">直排</option>
-              <option value="archUp">上弧线</option>
-              <option value="archDown">下弧线</option>
-              <option value="ring">整圈环字</option>
-              <option value="diagonal">斜排</option>
-            </select>
-          </div>
-          <div class="layout-chips" id="layout-chips" role="radiogroup" aria-label="布局快捷选择">
-            <button type="button" class="layout-chip" data-kind="straight">直排</button>
-            <button type="button" class="layout-chip" data-kind="archUp">上弧线</button>
-            <button type="button" class="layout-chip" data-kind="archDown">下弧线</button>
-            <button type="button" class="layout-chip" data-kind="ring">整圈环字</button>
-            <button type="button" class="layout-chip" data-kind="diagonal">斜排</button>
-          </div>
-          <div class="ctrl-row" id="text-warp-row" hidden>
-            <span class="lbl">弧度</span>
-            <input type="range" id="text-warp-strength" min="0" max="100" step="1" style="flex:1">
-            <input type="number" class="num" id="text-warp-strength-num" min="0" max="100" step="1" style="width:56px">
-          </div>
-          <div class="ctrl-row" id="text-ring-row" hidden>
-            <span class="lbl">半径</span>
-            <input type="range" id="text-ring-radius" min="5" max="49" step="1" style="flex:1">
-            <input type="number" class="num" id="text-ring-radius-num" min="5" max="49" step="1" style="width:56px">
-          </div>
-          <div class="ctrl-row" id="text-ring-start-row" hidden>
-            <span class="lbl">起点角</span>
-            <input type="range" id="text-ring-start" min="-180" max="180" step="1" style="flex:1">
-            <input type="number" class="num" id="text-ring-start-num" min="-180" max="180" step="1" style="width:56px">
-          </div>
-          <div class="ctrl-row" id="text-ring-dir-row" hidden>
-            <span class="lbl">方向</span>
-            <select id="sel-text-ring-dir" style="flex:1">
-              <option value="cw">顺时针</option>
-              <option value="ccw">逆时针</option>
-            </select>
-            <select id="sel-text-ring-spread" style="flex:1">
-              <option value="full">整圈铺满</option>
-              <option value="natural">自然字距</option>
-            </select>
-          </div>
-          <div class="ctrl-row" id="text-flow-row" hidden>
-            <span class="lbl">走势角</span>
-            <input type="range" id="text-flow-angle" min="-60" max="60" step="1" style="flex:1">
-            <input type="number" class="num" id="text-flow-angle-num" min="-60" max="60" step="1" style="width:56px">
-          </div>
-          <div class="ctrl-row" id="text-skew-row" hidden>
-            <span class="lbl">字体倾斜</span>
-            <input type="range" id="text-glyph-skew" min="-45" max="45" step="1" style="flex:1">
-            <input type="number" class="num" id="text-glyph-skew-num" min="-45" max="45" step="1" style="width:56px">
-          </div>
-          <div class="ctrl-row" id="text-orient-row" hidden>
-            <span class="lbl">朝向</span>
-            <div class="seg" id="text-orient-chips" role="radiogroup" aria-label="字体朝向">
-              <button type="button" data-orient="out">正向</button>
-              <button type="button" data-orient="in">反向</button>
-            </div>
-            <select id="sel-text-orient" hidden>
-              <option value="out">正向</option>
-              <option value="in">反向</option>
-            </select>
-          </div>
-          <div class="ctrl-row">
-            <span class="lbl">溢出</span>
-            <select id="sel-text-overflow" style="flex:1">
-              <option value="shrink">缩字号</option>
-              <option value="wrap">换行（单行缩字号）</option>
-              <option value="allow">允许溢出</option>
-              <option value="clip">截断越界字</option>
-            </select>
-          </div>
-          <div id="text-param-sliders"></div>
-          <div class="ctrl-row">
-            <span class="lbl" title="文字材质：由材质图片提取的特征色做径向渐变，用颜色深浅表现立体感（与图案/底板的材质无关）">材质（渐变）</span>
-            <select id="sel-text-material" style="flex:1"></select>
-            <button type="button" class="btn" id="btn-text-mat-layer" title="把当前框材质同步到同层其余文本框">同层</button>
-            <button type="button" class="btn" id="btn-text-mat-all" title="把当前框材质同步到全部文本层">全部</button>
-          </div>
           <label class="check-row"><input type="checkbox" id="chk-text-mat-on" checked> 启用材质渐变（关闭 = 按纯色渲染，保留轮廓与描边）</label>
+          <div class="fill-hint" style="margin-top:8px">下面两项是<strong>所有文字共用</strong>的全局设置；单个文本框的参数请选中它后在画布上的浮窗里调。</div>
           <div id="text-shadow-row" style="display:none">
             <div class="ctrl-row">
               <span class="lbl">平涂阴影</span>
@@ -1346,48 +1238,6 @@ void main() {
               <span class="lb-hint" id="text-shadow-readout" style="font-size:11px">阴影方向跟随主光；长度随仰角变化（越斜越长）</span>
             </div>
           </div>
-          <div class="ctrl-row">
-            <span class="lbl">字体</span>
-            <select id="sel-text-font" style="flex:1"></select>
-          </div>
-          <div class="ctrl-row">
-            <span class="lbl">字重</span>
-            <select id="sel-text-weight" style="flex:1">
-              <option value="normal">常规</option>
-              <option value="bold">粗体</option>
-              <option value="900">超粗</option>
-            </select>
-          </div>
-          <div class="ctrl-row">
-            <span class="lbl">填充</span>
-            <select id="sel-text-filltype" style="flex:1">
-              <option value="solid">单色</option>
-              <option value="gradient">渐变</option>
-            </select>
-          </div>
-          <div class="ctrl-row">
-            <span class="lbl">填充色</span>
-            <input type="color" id="text-fill-color">
-            <input type="text" class="hex-input" id="text-fill-val" maxlength="7" spellcheck="false">
-          </div>
-          <div class="ctrl-row" id="text-grad-row" style="display:none">
-            <span class="lbl">渐变终点</span>
-            <input type="color" id="text-grad-to">
-            <input type="text" class="hex-input" id="text-grad-val" maxlength="7" spellcheck="false">
-          </div>
-          <div class="ctrl-row">
-            <span class="lbl">描边</span>
-            <input type="number" class="num" id="text-stroke-w" min="0" max="24" step="1" style="width:56px">
-            <input type="color" id="text-stroke-color">
-          </div>
-          <div class="ctrl-row">
-            <span class="lbl">轮廓</span>
-            <label class="chk-inline"><input type="checkbox" id="chk-text-outline"> 外扩</label>
-            <input type="number" class="num" id="text-outline-w" min="0" max="24" step="1" value="6"
-              style="width:56px" title="轮廓宽度 px@2048（纯向外扩，不占字宽）">
-            <input type="color" id="text-outline-color" value="#000000" title="轮廓颜色">
-          </div>
-          <label class="check-row"><input type="checkbox" id="text-autoshrink"> 最小字号保护（autoShrink）</label>
           <div class="fill-hint" id="text-status">尚无文本图层：点上方模板或「新建空层」</div>
         </div>
       </details>
@@ -1503,6 +1353,178 @@ void main() {
         <div class="status-line" id="status-line">初始化…</div>
         <button class="text-locate" id="text-locate" type="button" hidden
           title="把全部文字与徽章一起纳入视图（等同「适配」）">定位到文字</button>
+        <div class="float-layer" id="text-float-layer">
+          <div class="text-float-panel" id="text-float-panel" hidden>
+            <div class="tfp-head">
+              <span class="tfp-title" id="tfp-title">文本框参数</span>
+              <button class="tfp-close" id="tfp-close" type="button" data-no-drag title="关闭（再次选中该框可重新打开）">×</button>
+            </div>
+                        <div class="tfp-content">
+          <div class="ctrl-row" style="align-items:flex-start">
+            <span class="lbl" style="padding-top:6px">内容</span>
+            <textarea id="text-content" spellcheck="false" rows="2" style="flex:1;min-height:42px;resize:vertical" placeholder="Enter 应用，Shift+Enter 换行"></textarea>
+            <button class="btn" id="btn-text-apply" title="应用内容（Enter 等效）" style="flex:0 0 auto;white-space:nowrap">应用</button>
+          </div>
+            </div>
+            <div class="tfp-body" id="tfp-body"><div id="text-box-props">
+            <div class="ctrl-row">
+              <span class="lbl">X</span><input type="number" class="num" id="text-rect-x" step="1" style="width:70px">
+              <span class="lbl">Y</span><input type="number" class="num" id="text-rect-y" step="1" style="width:70px">
+            </div>
+            <div class="ctrl-row">
+              <span class="lbl">宽</span><input type="number" class="num" id="text-rect-w" step="1" style="width:70px">
+              <span class="lbl">高</span><input type="number" class="num" id="text-rect-h" step="1" style="width:70px">
+            </div>
+            <div class="ctrl-row">
+              <span class="lbl">旋转</span><input type="number" class="num" id="text-rotation" step="1" style="width:64px">
+              <span class="unit">°</span>
+              <span class="lbl" style="margin-left:6px">字号</span><input type="number" class="num" id="text-font-size" step="1" min="8" style="width:64px">
+              <span class="unit">px</span>
+            </div>
+          </div>
+          
+<div id="text-anchor-sliders"></div>
+          <div class="ctrl-row">
+            <span class="lbl">布局</span>
+            <select id="sel-text-layout" style="flex:1">
+              <option value="straight">直排</option>
+              <option value="archUp">上弧线</option>
+              <option value="archDown">下弧线</option>
+              <option value="ring">整圈环字</option>
+              <option value="diagonal">斜排</option>
+            </select>
+          </div>
+          <div class="layout-chips" id="layout-chips" role="radiogroup" aria-label="布局快捷选择">
+            <button type="button" class="layout-chip" data-kind="straight">直排</button>
+            <button type="button" class="layout-chip" data-kind="archUp">上弧线</button>
+            <button type="button" class="layout-chip" data-kind="archDown">下弧线</button>
+            <button type="button" class="layout-chip" data-kind="ring">整圈环字</button>
+            <button type="button" class="layout-chip" data-kind="diagonal">斜排</button>
+          </div>
+          <div class="ctrl-row" id="text-warp-row" hidden>
+            <span class="lbl">弧度</span>
+            <input type="range" id="text-warp-strength" min="0" max="100" step="1" style="flex:1">
+            <input type="number" class="num" id="text-warp-strength-num" min="0" max="100" step="1" style="width:56px">
+          </div>
+          <div class="ctrl-row" id="text-ring-row" hidden>
+            <span class="lbl">半径</span>
+            <input type="range" id="text-ring-radius" min="5" max="49" step="1" style="flex:1">
+            <input type="number" class="num" id="text-ring-radius-num" min="5" max="49" step="1" style="width:56px">
+          </div>
+          <div class="ctrl-row" id="text-ring-start-row" hidden>
+            <span class="lbl">起点角</span>
+            <input type="range" id="text-ring-start" min="-180" max="180" step="1" style="flex:1">
+            <input type="number" class="num" id="text-ring-start-num" min="-180" max="180" step="1" style="width:56px">
+          </div>
+          <div class="ctrl-row" id="text-ring-dir-row" hidden>
+            <span class="lbl">方向</span>
+            <select id="sel-text-ring-dir" style="flex:1">
+              <option value="cw">顺时针</option>
+              <option value="ccw">逆时针</option>
+            </select>
+            <select id="sel-text-ring-spread" style="flex:1">
+              <option value="full">整圈铺满</option>
+              <option value="natural">自然字距</option>
+            </select>
+          </div>
+          <div class="ctrl-row" id="text-flow-row" hidden>
+            <span class="lbl">走势角</span>
+            <input type="range" id="text-flow-angle" min="-60" max="60" step="1" style="flex:1">
+            <input type="number" class="num" id="text-flow-angle-num" min="-60" max="60" step="1" style="width:56px">
+          </div>
+          <div class="ctrl-row" id="text-skew-row" hidden>
+            <span class="lbl">字体倾斜</span>
+            <input type="range" id="text-glyph-skew" min="-45" max="45" step="1" style="flex:1">
+            <input type="number" class="num" id="text-glyph-skew-num" min="-45" max="45" step="1" style="width:56px">
+          </div>
+          <div class="ctrl-row" id="text-orient-row" hidden>
+            <span class="lbl">朝向</span>
+            <div class="seg" id="text-orient-chips" role="radiogroup" aria-label="字体朝向">
+              <button type="button" data-orient="out">正向</button>
+              <button type="button" data-orient="in">反向</button>
+            </div>
+            <select id="sel-text-orient" hidden>
+              <option value="out">正向</option>
+              <option value="in">反向</option>
+            </select>
+          </div>
+          <div class="ctrl-row">
+            <span class="lbl">溢出</span>
+            <select id="sel-text-overflow" style="flex:1">
+              <option value="shrink">缩字号</option>
+              <option value="wrap">换行（单行缩字号）</option>
+              <option value="allow">允许溢出</option>
+              <option value="clip">截断越界字</option>
+            </select>
+          </div>
+          <div id="text-param-sliders"></div>
+          <div class="ctrl-row">
+            <span class="lbl" title="文字材质：由材质图片提取的特征色做径向渐变，用颜色深浅表现立体感（与图案/底板的材质无关）">材质（渐变）</span>
+            <select id="sel-text-material" style="flex:1"></select>
+          </div>
+<div class="ctrl-row">
+            <span class="lbl">字体</span>
+            <select id="sel-text-font" style="flex:1"></select>
+          </div>
+          <div class="ctrl-row">
+            <span class="lbl">字重</span>
+            <select id="sel-text-weight" style="flex:1">
+              <option value="normal">常规</option>
+              <option value="bold">粗体</option>
+              <option value="900">超粗</option>
+            </select>
+          </div>
+          <div class="ctrl-row">
+            <span class="lbl">填充</span>
+            <select id="sel-text-filltype" style="flex:1">
+              <option value="solid">单色</option>
+              <option value="gradient">渐变</option>
+            </select>
+          </div>
+          <div class="ctrl-row">
+            <span class="lbl">填充色</span>
+            <input type="color" id="text-fill-color">
+            <input type="text" class="hex-input" id="text-fill-val" maxlength="7" spellcheck="false">
+          </div>
+          <div class="ctrl-row" id="text-grad-row" style="display:none">
+            <span class="lbl">渐变终点</span>
+            <input type="color" id="text-grad-to">
+            <input type="text" class="hex-input" id="text-grad-val" maxlength="7" spellcheck="false">
+          </div>
+          <div class="ctrl-row">
+            <span class="lbl">描边</span>
+            <input type="number" class="num" id="text-stroke-w" min="0" max="24" step="1" style="width:56px">
+            <input type="color" id="text-stroke-color">
+          </div>
+          <div class="ctrl-row">
+            <span class="lbl">轮廓</span>
+            <label class="chk-inline"><input type="checkbox" id="chk-text-outline"> 外扩</label>
+            <input type="number" class="num" id="text-outline-w" min="0" max="24" step="1" value="6"
+              style="width:56px" title="轮廓宽度 px@2048（纯向外扩，不占字宽）">
+            <input type="color" id="text-outline-color" value="#000000" title="轮廓颜色">
+          </div>
+          <label class="check-row"><input type="checkbox" id="text-autoshrink"> 最小字号保护（autoShrink）</label>
+            <div class="tfp-actions"><div class="btn-row" style="flex-wrap:wrap;margin-top:6px" id="box-quick-actions">
+            <button class="btn" id="btn-box-dup" title="复制当前文本框（偏移 1/64）">复制框</button>
+            <button class="btn" id="btn-box-del" title="删除选中的文本框">删除框</button>
+            <button class="btn" id="btn-box-center-h" title="水平居中">水平居中</button>
+            <button class="btn" id="btn-box-center-v" title="垂直居中">垂直居中</button>
+            <button class="btn" id="btn-text-fit" title="框随文字大小（自动适配）">适配文字</button>
+            <button class="btn" id="btn-text-stretch-reset" title="字形伸缩恢复 1:1">重置伸缩</button>
+          </div>
+          <div class="ctrl-row">
+            <span class="lbl">锚点</span>
+            <select id="sel-text-anchor" style="flex:1">
+              <option value="polar">极坐标（绕中心）</option>
+              <option value="percent">画布百分比</option>
+              <option value="center">居中</option>
+            </select>
+          </div>
+          
+          </div>
+          </div>
+          </div>
+        </div>
         <div class="sel-overlay" id="sel-overlay" aria-label="画布选区"></div>
       </div>
     </section>
@@ -1650,6 +1672,7 @@ window.__bootScriptError = (function () {
 <script src="js/layer-stack.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/text-gesture.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/selection-overlay.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/text-float-panel.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/region-fill.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/regionize.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/materials.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>

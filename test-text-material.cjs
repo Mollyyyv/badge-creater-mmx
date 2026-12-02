@@ -26,6 +26,8 @@ const M = NS.materials;
 const RZ = NS.regionize;
 if (!M || !RZ) { console.error('FAIL: materials/regionize 未导出'); process.exit(1); }
 
+/* 图案层材质 LUT 的槽步长：每槽 5 个 texel（baseColor/diffuse/specular/metallic/roughness）。
+ * ⚠ 与文本特征色表的 STRIDE(9) 是两套不同的表，不要混。 */
 const W = 256, STRIDE = 5;
 
 /* ---------- 1. liveMat 必填 ---------- */
@@ -117,10 +119,10 @@ const body = frag.replace(/\/\*[\s\S]*?\*\//g, ' ');
 ok((body.match(/Mat texelToMat\(/g) || []).length === 1, 'texelToMat 只定义一次');
 ok(/Mat matInherit\(\)/.test(body) && /matLutFetch\(7\.0/.test(body), 'matInherit 读 LUT 第 7 槽');
 /* 2026-12-03 v2：文本不再借道图案层材质 LUT（textShade 已随统一片元删除），
- * 改用「材质索引 + 特征色表 + ramp5 渐变」。下面锁定新链路。 */
+ * 改用「材质索引 + 特征色表 + ramp9 渐变」。下面锁定新链路。 */
 const tFrag = html.match(/<script type="x-shader\/x-fragment" id="text-fragment-shader">([\s\S]*?)<\/script>/)[1];
 const tbody = tFrag.replace(/\/\*[\s\S]*?\*\//g, ' ');
-ok((tbody.match(/vec3 ramp5\(/g) || []).length === 1, 'ramp5 在文本片元中只定义一次');
+ok((tbody.match(/vec3 ramp9\(/g) || []).length === 1, 'ramp9 在文本片元中只定义一次');
 ok((tbody.match(/vec3 featureColor\(/g) || []).length === 1, 'featureColor 只定义一次（色表唯一入口）');
 ok(/uMatOn/.test(tFrag), '文本片元使用 uMatOn（材质渐变总开关）');
 ok(/uColorLut/.test(tFrag) && /uTextMatIdTex/.test(tFrag), '文本片元查特征色表 + 材质索引');

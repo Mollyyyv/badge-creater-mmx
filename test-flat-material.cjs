@@ -74,7 +74,8 @@ const body = frag.replace(/\/\*[\s\S]*?\*\//g, ' ');
 const tFrag = html.match(/<script type="x-shader\/x-fragment" id="text-fragment-shader">([\s\S]*?)<\/script>/)[1];
 const tbody = tFrag.replace(/\/\*[\s\S]*?\*\//g, ' ');
 
-ok(/vec3\s+ramp5\s*\(/.test(tbody), '文本片元定义 ramp5（5 点径向渐变）');
+ok(/vec3\s+ramp9\s*\(/.test(tbody), '文本片元定义 ramp9（9 点径向渐变）');
+ok(!/vec3\s+ramp5\s*\(/.test(tbody), 'ramp5 已删除（统一 ramp9）');
 ok(/vec3\s+featureColor\s*\(/.test(tbody), '文本片元定义 featureColor（特征色查表）');
 ok(!/float\s+textHeightAt\s*\(/.test(tbody), 'textHeightAt 已删除（文本不再走伪高度场）');
 ok(!/float\s+boxHeightAt\s*\(/.test(tbody), 'boxHeightAt 已删除');
@@ -100,8 +101,8 @@ ok(!/0\.75\s*\)\s*;?\s*\}?\s*$/.test(body.split('\n').find(l => /matLutFetch/.te
   ok(mainSamples === 1, '覆盖度/距离/材质索引来自同一次主采样（实际 ' + mainSamples + '）');
 }
 
-/* ---------- 4. 单一质量入口：材质色只剩 ramp5 ---------- */
-ok((tbody.match(/ramp5\s*\(/g) || []).length >= 1, '文本 Pass 调用 ramp5 出材质色');
+/* ---------- 4. 单一质量入口：材质色只剩 ramp9 ---------- */
+ok((tbody.match(/ramp9\s*\(/g) || []).length >= 1, '文本 Pass 调用 ramp9 出材质色');
 ok(!/textMatFor\s*\(/.test(tbody) && !/textShade\s*\(/.test(tbody), '不再借道图案层材质入口（textMatFor/textShade）');
 
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);

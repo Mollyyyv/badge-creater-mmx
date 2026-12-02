@@ -40,7 +40,7 @@ ok(!/Math\.min\(1,\s*Math\.max\(0/.test(bakeCode.slice(bakeCode.indexOf('functio
 ok(/特征色径向渐变/.test(readme), 'README 记录 v2 = 特征色径向渐变');
 ok(/越靠边沿越深/.test(readme) && /越靠中轴越亮/.test(readme), 'README 记录「边沿深、中轴亮」的立体原理');
 ok(/TEXT_MATERIALS/.test(readme), 'README 记录材质表来源 TEXT_MATERIALS');
-ok(/ramp5|径向渐变/.test(readme), 'README 记录渐变实现');
+ok(/ramp9|径向渐变/.test(readme), 'README 记录渐变实现');
 ok(/uStrokeHalfPx/.test(readme), 'README 记录笔画半宽 uStrokeHalfPx');
 ok(/setTextMaterialId/.test(readme), 'README 记录写入材质的唯一入口 setTextMaterialId');
 ok(/材质列表与图案层 \/ 底板分离/.test(readme) || /不共用图案层/.test(readme), 'README 说明文字材质与图案槽位分离');
@@ -48,9 +48,9 @@ const html = read('index.html');
 /* 图案层材质解包仍按 5 texel + metalFill 签名 */
 ok(/Mat texelToMat\(vec4 a, vec4 b, vec4 c, vec4 d, vec4 e, float metalFill\)/.test(html),
   'index.html 内确有 texelToMat 实现（5 texel + metalFill 签名）');
-/* v2：flatShade 已整体删除，文本改用 ramp5 */
+/* v2：flatShade 已整体删除，文本改用 ramp9 */
 ok(!/vec3 flatShade\(/.test(html), 'index.html 内 flatShade 已移除（v2 解耦）');
-ok(/vec3 ramp5\(/.test(html), 'index.html 内确有 ramp5 实现（文本片元）');
+ok(/vec3 ramp9\(/.test(html), 'index.html 内确有 ramp9 实现（文本片元）');
 ok(/INHERIT/.test(read('js/regionize.js')), 'regionize 内有 INHERIT 槽（图案层仍用 s=7）');
 ok(/LUT_FLAT_STRIDE/.test(read('js/regionize.js')) && /LUT_ROWS/.test(read('js/regionize.js')),
   'regionize 内 LUT 已扩展（图案层 256×4 + 平面配色 stride）');

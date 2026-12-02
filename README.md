@@ -49,7 +49,10 @@
 
 - **五种布局**：直排 / 上弧线 / 下弧线 / 整圈环字 / 斜排；弧形与环字支持正向 / 反向（`orientation out/in`）、可视化弧度/半径/起点控制点；直排/斜排支持走势角 ±60° 与字体倾斜 ±45°；
 - **文本材质（特征色径向渐变，2026-12-03 v2）**：文本层是**一条独立的渲染管线**，与图案层完全解耦——不采样 SDF、不算高度场、不做 Blinn-Phong 光照，用自己的片元 `#text-fragment-shader` 和 4 张自有纹理。
-  - **立体感来自材质本身的明暗**：每个材质从 `图片/材质/*.png` 里用 k-means 提取 **5 个特征色**（按亮度升序），片元按「到笔画中轴的距离」做 5 点径向渐变：**越靠边沿越深、越靠中轴越亮**。不做任何法线/光照计算。
+  - **立体感来自材质本身的明暗**：每个材质从 `图片/材质/*.png` 里用 k-means 提取特征色（按亮度升序），片元按「到笔画中轴的距离」做径向渐变：**越靠边沿越深、越靠中轴越亮**。不做任何法线/光照计算。
+  - **色数可变（2026-12-03 二期）**：钻石切面与镭射幻彩各 **9 个特征色**（色相复杂，5 色会把色彩压扁——实测钻石亮度跨度 122→**150**、幻彩 92→**119**），其余 5 个材质保持 5 色。色表统一按 `STRIDE = 9` 打包，5 色材质用**线性重采样**扩到 9 个等距点（实测观感偏差最大 ΔE76 **1.88**，肉眼不可辨）；片元因此只有 `ramp9` 一条分支。
+  - **不能用「复制末色」补齐**：实测 41 个采样点里会出现 20 个步长为零，后半个渐变直接平掉。`test-text-materials-shape.cjs` 对此有反例保护（改回去立刻变红）。
+  - **幻彩的色相交融**：`blendMode: 'hue'` 的材质在亮度排序后按色相重排，**但必须保持亮度单调不减**——全局按色相排或贪心跳跃都会让亮度跳变（实测分别得到 `L=[107,222,186,…]` 与 `[…,226,144,…]`），因此实际做法是「按亮度带分桶、桶内按色相微调」。
   - 内置材质：拉丝铜 / 拉丝银 / 金箔 / 木纹 / 钻石切面 / 镭射幻彩 / 铂金（`js/text-materials.js#TEXT_MATERIALS`，由 `scripts/build-feature-colors.cjs` 从图片实测生成）。
   - 片元输入：`uTextTex`（覆盖度+距离）/ `uTextColorTex`（轮廓色与纯色）/ `uTextMatIdTex`（每像素材质索引，255 = 无材质）/ `uColorLut`（256×1 特征色表）；`t = dPx / uStrokeHalfPx`，其中 `uStrokeHalfPx` 是每个框烘焙时算出的**笔画半宽 px@2048**（`NS.textBake.strokeHalfWidth`，内部距离的 P90）。
   - **材质渐变开关**对应 `uMatOn`：置 0 时全部按纯色渲染（逃生阀，轮廓与描边照旧保留）。
@@ -57,6 +60,15 @@
   - **写入材质走 `NS.textLayers.setTextMaterialId(box, matId)`**（唯一入口）：先清 `materialFx` 别名再写 `box.matId`，切换后 toast 显示**实际生效**的材质名。直接赋 `box.material` 会被 `clampBox` 按别名改回平涂——这正是旧版「选了没反应」的原因。
   - **材质列表与图案层 / 底板分离**：文字材质下拉读 `TEXT_MATERIALS`（值为 matId 字符串），不共用图案层的 `NS.materials.SLOT_OF` 槽位表。
   - **文本层不做底板裁切**（刻意选择）：保持只读自有 4 张纹理、不依赖底座 SDF 管线；文字因此可以溢出到底座之外。
+  - **每个文本框一块完整的参数悬浮窗（2026-12-03 二/三期）**：原本常驻侧栏的**整块「文本框属性」**（含**文本内容输入框**）已搬进画布浮窗——选中某个框，它旁边就出现属于这个框的完整参数面板。
+    - 浮窗内：**文本内容 textarea + 应用按钮**（固定在顶部不随滚动）、位置/尺寸/旋转/字号、锚点、布局、材质、字体/字重/填充/描边/轮廓、最小字号保护、复制/删除/居中/适配文字等框操作。
+    - **可自由拖动**：按住标题栏拖到画布任意位置；拖动后的位置**按框记住**（切走再切回仍在原处）。双击标题栏复位回自动贴靠。位置是内存级，刷新页面后回到自动贴靠。
+    - **手动位置优先于自动贴靠**：没拖过的框仍自动贴在框旁边；拖过的框用你放的位置——否则相机缩放/平移的回调会把窗口拽回去，拖动等于无效。拖动过程中相机回调被抑制，不会抖动。
+    - **白底样式与侧栏一致**：容器用同一套 token（`--panel`/`--border`/`--text`/`--shadow-pop`），并**删除了浮窗作用域内的深色覆盖**，让 `.lbl`/`select`/`input`/`.btn` 回落到全局基础样式，与侧栏逐像素同源。
+    - 显示规则：选中 1 个框显示；0 个或多选隐藏；所在图层隐藏也不显示；关闭后取消选中再选回可恢复。新建框 / 应用预设 / 撤销重做 / 切换图层等所有改选中的路径都会同步浮窗。
+    - 定位用 `NS.renderer.getViewMetrics()`，与选框覆盖层**同一套换算**，逐像素对齐；4 候选位（右→左→下→上）取第一个「不压框中心且完全在容器内」的，兜底夹取。
+    - **留在侧栏的只有全局项**：图层不透明度、启用材质渐变（`state.textMatOn`）、平涂阴影（`state.textShadow`）——这些作用于所有文字，不属于单个框。「框/层」分页已删除（框页参数全进浮窗，层页只剩不透明度）。
+  - **「同层 / 全部」材质同步按钮已删除**（用户要求）：UI 按钮、`ui.js` 监听、`main.js` 的 `onSyncTextMaterial`/`syncTextMaterial`/`syncTextMaterialModel` 全链路清除（`test-text-material-sync-removed.cjs` 锁 0 残留）。批量改材质仍可用：**多选框 → 改材质一次生效**（走 `applyTextMaterialId` 的多选分支）。
 - **平涂阴影随光照伸/缩**：单层灰色复制沿 `−normalize(uLightDir2)` 偏移一次采样，距离 `maxDist × cos(仰角)`——**光越斜影子越长，顶光时收拢为 0**。参数：`textShadow = {on, maxDist, alpha, color, offset}`（旧 `len/soft` 快照读取时自动换算）。
 - **文本边界（画布全域）**：文本 atlas 覆盖**整个画布 0..1**，`compositeAtlas` 只按像素越界裁剪、不做内容裁剪；文本框可以跨越画布边缘（跨边部分照常渲染，只是画布外不可见）。视口丢失时画布右下角出现「定位到文字」胶囊，`fit` 取景自动并入文本包围盒。
 - **框随文字**：`fit='text'` 默认，字号/内容/布局变化后自动更新包围盒；手动缩放后仍保持 `fit='text'`（不把框当裁剪边界），固定框越界也会自动切回；
@@ -99,8 +111,12 @@ node test-g1-canvas.cjs && node test-g2-material.cjs && node test-g3-shadow.cjs 
 文本特征色渐变专项（2026-12-03 v2，独立管线）：
 
 ```bash
-node test-text-gradient-visual.cjs # 七材质渐变：边沿→中心单调变亮、跨度≥25、两两可辨
-node test-text-ramp-exec.cjs       # 把 GLSL 的 featureColor/ramp5 转译执行（真实色表数据）
+node test-text-gradient-visual.cjs # 七材质渐变：边沿→中心单调变亮、跨度、两两可辨
+node test-text-ramp-exec.cjs       # 把 GLSL 的 featureColor/ramp9 转译执行（真实色表数据）
+node test-text-materials-shape.cjs # 色数分布 [5,5,5,5,9,9,5] + STRIDE=9 + 重采样反例保护
+node test-text-float-panel.cjs     # 整块属性搬进浮窗：控件归属 + 白底静态断言 + 跟框/失选隐藏/多选隐藏
+node test-text-float-drag.cjs      # 浮窗拖动：跟手/3px 阈值/clamp/每框记忆/拖动中抑制相机回调/双击复位
+node test-text-material-sync-removed.cjs # 「同层/全部」全链路 0 残留 + 多选批量仍可用
 node test-text-atlas-matid.cjs     # atlas 产出每像素材质索引图 + 笔画半宽 halfWidthPx
 node test-text-filter-decouple.cjs # 文本 Pass 与图案 Pass 是两套独立 filter/uniform
 node test-text-shader-skeleton.cjs # 文本片元骨架：4 采样器 / 无 SDF·高度·光照标识符
@@ -123,7 +139,7 @@ node test-text-atlas.cjs           # 图集分辨率按设备像素密度分档�
 特征色表由脚本从材质图片重新生成（改图后跑一次）：
 
 ```bash
-node scripts/build-feature-colors.cjs           # 重新提取 5 个特征色写入 js/text-materials.js
+node scripts/build-feature-colors.cjs           # 重新提取特征色（5 或 9 个）写入 js/text-materials.js
 node scripts/build-feature-colors.cjs --check   # 仅校验现有表与图片是否一致
 node scripts/p0-2-thin-stroke-gate.cjs          # 细笔画门限 P0 验证（半宽是否够撑起渐变）
 ```

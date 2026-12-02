@@ -1004,49 +1004,6 @@
     return { bake: { ...textStatsCount.bake }, layout: { ...textStatsCount.layout } };
   }
 
-  /* 材质同步（F2）：把当前层「活动框」的材质复制到其它框；只改 material/materialFx。
-   * scope='layer' → 同层其余框；scope='all' → 全部文本层的全部框（含隐藏框，打开显隐即生效）。
-   * 纯模型函数（不渲染、不 toast），便于单测；渲染由调用方在事务内统一触发。
-   * @returns 修改的框数 */
-  function syncTextMaterialModel(layers, layerId, boxId, scope) {
-    const src = (layers || []).find(l => l && l.id === layerId);
-    if (!src) return 0;
-    const b0 = (src.boxes || []).find(b => b.id === boxId) || (src.boxes || [])[0];
-    if (!b0) return 0;
-    const maxSlot = ((NS.materials && NS.materials.TOTAL_SLOTS) || 16) - 1;
-    const mat = Math.round(Math.max(0, Math.min(maxSlot, Number(b0.material) || 0)));
-    const fx = b0.materialFx === 'flat' ? 'flat' : undefined;
-    let n = 0;
-    const targets = scope === 'all' ? (layers || []) : [src];
-    for (const l of targets) {
-      if (!l) continue;
-      for (const box of (l.boxes || [])) {
-        if (l === src && box === b0) continue;
-        if (box.material === mat && box.materialFx === fx) continue;
-        /* 走唯一入口：会先清 materialFx 再写槽，避免被平涂别名改回 7 */
-        NS.textLayers.setMaterialSlot(box, mat);
-        n++;
-      }
-    }
-    return n;
-  }
-
-  function syncTextMaterial(layerId, scope) {
-    const l = findTextLayer(layerId);
-    const b0 = l ? activeBox(l) : null;
-    const n = syncTextMaterialModel(state.textLayers, layerId, b0 ? b0.id : null, scope);
-    if (!n) return 0;
-    for (const lay of state.textLayers) syncLayerMirror(lay);
-    state.textAtlas = null;
-    /* 材质走 LUT：同步后必须重传，否则新槽位取到的是 WHITE 占位纹理 → 文字变白 */
-    applyRegionTextures();
-    syncTextPass();
-    sync();
-    NS.ui.updateTextPanel();
-    NS.ui.toast(`材质已同步到 ${n} 个文本框`);
-    return n;
-  }
-
   /* ---------------- 文字预设 v2（F1）：6 套徽章常用版式（数据即契约） ---------------- */
 
   const TEXT_PRESETS_V2 = [
@@ -1172,6 +1129,9 @@
     sync();
     NS.ui.updateLayerBar();
     NS.ui.updateTextPanel();
+    /* 新建图层即选中首框 → 立即弹出该框的参数浮窗。
+     * 不加这句的话，新建后浮窗不出现，用户看不到任何参数面板（整块属性已搬进浮窗）。 */
+    syncFloatPanel();
     return layer;
   }
 
@@ -1220,6 +1180,8 @@
     syncTextPass();
     sync();
     NS.ui.updateTextPanel();
+    /* 新建框即选中 → 立即弹出参数浮窗（见 addTextLayer 的同款说明） */
+    syncFloatPanel();
     /* 新建即输入：展开该层参数调试并聚焦内容框 */
     ensureLayerParams(l.id);
     if (NS.ui.focusTextEditor) NS.ui.focusTextEditor();
@@ -1249,6 +1211,7 @@
     syncTextPass();
     sync();
     NS.ui.updateTextPanel();
+    syncFloatPanel();   /* 复制后选中新框 → 浮窗跟着换 */
     return copy;
   }
 
@@ -1285,6 +1248,7 @@
     syncTextPass();
     sync();
     NS.ui.updateTextPanel();
+    syncFloatPanel();   /* 删框后选中集合变了 */
   }
 
   function removeTextLayer(id) {
@@ -1304,6 +1268,7 @@
     syncTextPass();
     sync();
     NS.ui.updateTextPanel();
+    syncFloatPanel();   /* 删层后选中清空 → 浮窗关闭 */
   }
 
   function moveTextLayer(id, delta) {
@@ -1405,6 +1370,8 @@
     if (NS.ui.showLayerParams) NS.ui.showLayerParams(id);
     if (NS.ui.updateLayerStack) NS.ui.updateLayerStack();
     if (id !== 'base' && id !== 'pattern') NS.ui.updateTextPanel();
+    syncFloatPanel();   /* 切换图层会自动选中首框 → 浮窗跟过去 */
+    syncFloatPanel();   /* 切换图层会自动选中首框 → 浮窗跟过去 */
   }
 
   function closeLayerParams() {
@@ -1448,6 +1415,7 @@
     }
     state.layerMode = mode;
     state.selectedBoxIds = [];
+    syncFloatPanel();   /* 离开文本模式 → 关闭浮窗 */
     /* 进入图案层默认是「整体」编辑（与整体层语义对齐）；点图案·N 卡才切单项 */
     if (mode === 'pattern') state.patternEditTarget = 'group';
     const ap0 = activePattern();
@@ -2134,6 +2102,8 @@
     if (NS.ui.updateTextPanel) NS.ui.updateTextPanel();
     if (NS.ui.updateLayerBar) NS.ui.updateLayerBar();
     if (NS.selectionOverlay) NS.selectionOverlay.render();
+    /* 撤销/重做会改回选中集合 → 浮窗必须跟着换/关 */
+    syncFloatPanel();
   }
 
   function withHistory(label, fn, opts) {
@@ -2186,12 +2156,29 @@
     }
     state.selectedBoxIds = ids;
     if (NS.selectionOverlay) NS.selectionOverlay.render();
+    syncFloatPanel();
     return ids;
   }
 
   function clearBoxSelection() {
     state.selectedBoxIds = [];
     if (NS.selectionOverlay) NS.selectionOverlay.render();
+    syncFloatPanel();
+  }
+
+  /* 悬浮参数窗同步（2026-12-03 二期修订）：整个「文本框属性」已搬到画布浮窗里，
+   * 控件 id 不变，所以写入口仍是 ui.js 既有绑定 → handlers.onSetTextParam。
+   * 这里只负责显示/隐藏/定位；字段回显由浮窗模块回调 updateTextPanel() 完成。 */
+  function syncFloatPanel() {
+    if (!NS.textFloatPanel) return;
+    try {
+      NS.textFloatPanel.bindClose();
+      NS.textFloatPanel.bindDrag();
+      NS.textFloatPanel.sync(state);
+    } catch (e) {
+      /* 浮窗失败不能影响选中本身 */
+      if (NS.ui && NS.ui.appendLog) NS.ui.appendLog('参数浮窗同步失败：' + e.message);
+    }
   }
 
   function selectBoxes(ids, additive) {
@@ -2207,6 +2194,7 @@
       state.selectedBoxIds = picked;
     }
     if (NS.selectionOverlay) NS.selectionOverlay.render();
+    syncFloatPanel();
     return state.selectedBoxIds;
   }
 
@@ -2241,6 +2229,8 @@
       for (const id of ids) removeTextBox(l.id, id);
       state.selectedBoxIds = [];
       NS.ui.updateTextPanel();
+      syncFloatPanel();   /* 删除选中框 → 关闭浮窗 */
+      syncFloatPanel();   /* 删除选中框 → 关闭浮窗 */
     });
   }
 
@@ -3852,6 +3842,8 @@
         sync();
         NS.ui.updateLayerBar();
         NS.ui.updateTextPanel();
+        /* 应用预设后即选中首框 → 立即弹出参数浮窗（这是最常用的入口） */
+        syncFloatPanel();
         return layer;
       });
     },
@@ -3917,10 +3909,6 @@
     /* 文字材质（v2）：下拉选 matId 字符串，一次事务、只改材质字段 */
     onTextMaterialId(matId) {
       return withHistory('改文字材质', () => applyTextMaterialId(matId), { merge: true });
-    },
-    /* 材质同步（F2）：'layer' = 同层其余框；'all' = 全部文本层的全部框。一次事务、只改材质 */
-    onSyncTextMaterial(layerId, scope) {
-      return withHistory('同步材质', () => syncTextMaterial(layerId, scope));
     },
     onSetTextFont(id, fontId) { return setTextFont(id, fontId); },
     onBeginTextEdit(layerId, boxId) { beginTextEdit(layerId, boxId); },
@@ -4228,6 +4216,16 @@
     capture: captureHistorySnapshot,
     restore: restoreHistorySnapshot,
   });
+
+  /* 相机变化 → 参数浮窗重新贴到框旁边（renderer 内部已节流 60ms）。
+   * 注册在这里而不是 tick 里，是因为相机由 renderer 自己维护。 */
+  if (NS.renderer && NS.renderer.setCameraChangeCallback) {
+    NS.renderer.setCameraChangeCallback(() => {
+      if (NS.textFloatPanel && NS.textFloatPanel.isOpen()) {
+        NS.textFloatPanel.reposition(state);
+      }
+    });
+  }
 
   /* 诊断出口（F12 / 自动化冒烟用；只读视图，不参与业务） */
   NS.debug = {

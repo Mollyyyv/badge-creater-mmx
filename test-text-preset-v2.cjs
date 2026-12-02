@@ -28,9 +28,10 @@ function slice(src, startMarker, endMarker) {
   return src.slice(i, j);
 }
 const presetBlock = slice(mainSrc, 'const TEXT_PRESETS_V2 = [', 'function addTextLayer(');
-const syncBlock = slice(mainSrc, 'function syncTextMaterialModel(', 'function syncTextMaterial(');
+/* 2026-12-03 二期：「同层/全部」材质同步已按用户要求删除，
+ * syncTextMaterialModel 不复存在，本测试只校验预设表本身。 */
 const factory = new Function('window', 'NS', 'TEXT_MAX', 'TEXT_ATLAS_FALLBACK',
-  presetBlock + '\n' + syncBlock + '\nreturn { TEXT_PRESETS_V2, presetToLayer, syncTextMaterialModel };');
+  presetBlock + '\nreturn { TEXT_PRESETS_V2, presetToLayer };');
 const F = factory(global.window, NS, 8, 2048);
 
 let pass = 0, fail = 0;
@@ -82,38 +83,20 @@ const before = JSON.stringify(byId('preset-v2-min-flat'));
 F.presetToLayer(byId('preset-v2-min-flat'), 't9', 10);
 ok(JSON.stringify(byId('preset-v2-min-flat')) === before, 'presetToLayer 不修改预设对象');
 
-/* ---------- 4. syncTextMaterialModel ---------- */
-function mkLayer(id, mats) {
-  const l = L.defaultLayer(id);
-  l.boxes = mats.map((m, i) => {
-    const b = L.defaultBox('b' + (i + 1));
-    b.material = m;
-    if (m === 7) b.materialFx = 'flat';
-    return b;
-  });
-  l.id = id;
-  return l;
+/* ---------- 4. 已移除功能的护栏 ----------
+ * 「同层/全部」材质同步（syncTextMaterialModel）已按用户要求删除，
+ * 这里断言它确实不再存在，防止被误加回来。 */
+{
+  const src = fs.readFileSync(path.join(__dirname, 'js', 'main.js'), 'utf8');
+  ok(!/function syncTextMaterialModel/.test(src), 'syncTextMaterialModel 已移除（同层/全部同步下线）');
+  ok(!/function syncTextMaterial\b/.test(src), 'syncTextMaterial 已移除');
 }
-const layers = [mkLayer('t1', [3, 1, 1]), mkLayer('t2', [0, 0])];
-const n1 = F.syncTextMaterialModel(layers, 't1', 'b1', 'layer');
-ok(n1 === 2, `同层同步修改 2 个框（实际 ${n1}）`);
-ok(layers[0].boxes.every(b => b.material === 3), '同层其它框材质变 3');
-ok(layers[1].boxes.every(b => b.material === 0), '其它层不受影响');
-
-const layers2 = [mkLayer('t1', [7, 1]), mkLayer('t2', [1, 1])];
-const n2 = F.syncTextMaterialModel(layers2, 't1', 'b1', 'all');
-ok(n2 === 3, `全部同步修改 3 个框（实际 ${n2}）`);
-ok(layers2.every(l => l.boxes.every(b => b.material === 7 && b.materialFx === 'flat')), '全部同步后材质 7 且 materialFx=flat');
-
-const layers3 = [mkLayer('t1', [3, 3, 3])];
-ok(F.syncTextMaterialModel(layers3, 't1', 'b1', 'layer') === 0, '目标已一致 → 0 次修改');
-ok(F.syncTextMaterialModel(layers3, 'nope', 'b1', 'layer') === 0, '未知层 → 0');
-const layers4 = [mkLayer('t1', [7, 0])];
-F.syncTextMaterialModel(layers4, 't1', 'b1', 'layer');
-ok(layers4[0].boxes[1].materialFx === 'flat', '同步 7 时 materialFx 一起设置');
-const layers5 = [mkLayer('t1', [0, 7])];
-F.syncTextMaterialModel(layers5, 't1', 'b1', 'layer');
-ok(layers5[0].boxes[1].material === 0 && layers5[0].boxes[1].materialFx === undefined, '同步 0 时清掉 materialFx');
+/* 替代路径：多选批量改材质仍在 */
+{
+  const src = fs.readFileSync(path.join(__dirname, 'js', 'main.js'), 'utf8');
+  ok(/function applyTextMaterialId/.test(src) && /selIds\.length > 1/.test(src),
+    '多选批量改材质（applyTextMaterialId 多选分支）仍可用');
+}
 
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

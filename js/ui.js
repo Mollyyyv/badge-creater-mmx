@@ -571,8 +571,12 @@
     const bx = ab || l;
     const lay = (bx && bx.layout) || {};
     const kind = lay.kind || 'straight';
-    $('sel-text-anchor').value = mode;
-    $('sel-text-layout').value = kind;
+    /* 2026-12-03 二期：这些「框级」控件已搬进画布浮窗（#text-float-panel），
+     * 仍是静态 DOM（脚本在其后解析），但统一判空，避免日后搬动时炸掉整块回显。 */
+    const setVal = (id, v) => { const e = $(id); if (e) e.value = v; };
+    const setChk = (id, v) => { const e = $(id); if (e) e.checked = !!v; };
+    setVal('sel-text-anchor', mode);
+    setVal('sel-text-layout', kind);
     document.querySelectorAll('#layout-chips [data-kind]').forEach(btn => {
       const on = btn.dataset.kind === kind;
       btn.classList.toggle('active', on);
@@ -617,7 +621,7 @@
     if (spreadSel && document.activeElement !== spreadSel) spreadSel.value = lay.spread || 'full';
     const orientSel = $('sel-text-orient');
     if (orientSel && document.activeElement !== orientSel) orientSel.value = lay.orientation || 'out';
-    $('sel-text-overflow').value = bx.overflow || 'shrink';
+    setVal('sel-text-overflow', bx.overflow || 'shrink');
     /* v2：文字材质回显 matId（无材质 = ''）。旧数据没有 matId 时退回槽位→matId 的迁移映射，
      * 保证打开旧工程时下拉显示的是真正在渲染的那个材质。 */
     if ($('sel-text-material')) {
@@ -625,7 +629,7 @@
       if (!id && NS.textLayers && NS.textLayers.migrateMaterialSlot) {
         id = NS.textLayers.migrateMaterialSlot(bx.material);
       }
-      $('sel-text-material').value = id || '';
+      setVal('sel-text-material', id || '');
     }
     if ($('chk-text-mat-on')) $('chk-text-mat-on').checked = state.textMatOn !== false;
     updateTextShadowRow(bx.matId ? 1 : (bx.material || 0));
@@ -640,22 +644,22 @@
       }
       fontSel.value = want;
     }
-    $('sel-text-weight').value = bx.weight || 'bold';
+    setVal('sel-text-weight', bx.weight || 'bold');
     const fill = bx.fill || { type: 'solid', color: '#ffcc66' };
-    $('sel-text-filltype').value = fill.type || 'solid';
+    setVal('sel-text-filltype', fill.type || 'solid');
     $('text-grad-row').style.display = fill.type === 'gradient' ? '' : 'none';
     if (document.activeElement !== $('text-fill-val')) $('text-fill-val').value = (fill.color || fill.from || '#ffcc66').toUpperCase();
-    $('text-fill-color').value = (fill.color || fill.from || '#ffcc66').toLowerCase();
+    setVal('text-fill-color', (fill.color || fill.from || '#ffcc66').toLowerCase());
     const to = fill.to || '#b8860b';
     if (document.activeElement !== $('text-grad-val')) $('text-grad-val').value = to.toUpperCase();
     $('text-grad-to').value = to.toLowerCase();
-    $('text-stroke-w').value = (bx.stroke && bx.stroke.width) || 0;
-    $('text-stroke-color').value = ((bx.stroke && bx.stroke.color) || '#000000').toLowerCase();
+    setVal('text-stroke-w', (bx.stroke && bx.stroke.width) || 0);
+    setVal('text-stroke-color', ((bx.stroke && bx.stroke.color) || '#000000').toLowerCase());
     const ol = bx.outline || { on: false, width: 6, color: '#000000' };
     if ($('chk-text-outline')) $('chk-text-outline').checked = ol.on === true;
     if ($('text-outline-w')) $('text-outline-w').value = ol.width == null ? 6 : ol.width;
     if ($('text-outline-color')) $('text-outline-color').value = String(ol.color || '#000000').toLowerCase();
-    $('text-autoshrink').checked = !!(bx.autoShrink && bx.autoShrink.on);
+    setChk('text-autoshrink', bx.autoShrink && bx.autoShrink.on);
 
     /* 滑块回填 */
     if (textSliders.fontSize) textSliders.fontSize.set(bx.fontSize);
@@ -851,18 +855,9 @@
     contentEl.addEventListener('blur', () => { clearPreview(); doCommit('blur'); });
     $('btn-text-apply').addEventListener('click', () => doCommit('button'));
 
-    /* 框 / 层属性分段 */
-    const propSeg = $('text-prop-seg');
-    if (propSeg) {
-      propSeg.addEventListener('click', e => {
-        const b = e.target.closest('button[data-prop]');
-        if (!b) return;
-        const boxMode = b.dataset.prop === 'box';
-        propSeg.querySelectorAll('button').forEach(x => x.classList.toggle('active', x === b));
-        $('text-box-props').hidden = !boxMode;
-        $('text-layer-props').hidden = boxMode;
-      });
-    }
+    /* 框 / 层属性分段已删除（2026-12-03 三期）：
+     * 「框」页的参数全部搬进了画布浮窗，「层」页只剩图层不透明度一行 —— 分页已无意义。
+     * 侧栏现在只剩：不透明度 + 全局项（材质渐变开关 / 平涂阴影）。 */
     const bindBoxNum = (id, key, scale) => {
       const el = $(id);
       if (!el) return;
@@ -977,17 +972,6 @@
       /* 旧路径兜底：没有新回调时退回槽位写法（保持面板可用，不至于点了没反应） */
       setP('material', +e.target.value);
       updateTextShadowRow(+e.target.value);
-    });
-    /* 材质同步（F2）：把当前框材质复制到同层其余框 / 全部文本层 */
-    const syncSame = $('btn-text-mat-layer');
-    if (syncSame) syncSame.addEventListener('click', () => {
-      if (!state.textSelection || !handlers.onSyncTextMaterial) return;
-      handlers.onSyncTextMaterial(state.textSelection, 'layer');
-    });
-    const syncAll = $('btn-text-mat-all');
-    if (syncAll) syncAll.addEventListener('click', () => {
-      if (!state.textSelection || !handlers.onSyncTextMaterial) return;
-      handlers.onSyncTextMaterial(state.textSelection, 'all');
     });
     /* 光照动画（F5）：预览开关 + 时长 + 导出 */
     const animChk = $('chk-light-anim');
@@ -2426,14 +2410,20 @@
     });
   }
 
-  /* 新建文本框后唤醒输入光标：聚焦内容框并全选（空内容即直接输入） */
+  /* 新建文本框后唤醒输入光标：聚焦内容框并全选（空内容即直接输入）。
+   * 2026-12-03 三期：内容框已搬进画布浮窗（#text-float-panel）。
+   * 在浮窗里时不能走"展开 details + scrollIntoView"——那会滚动整个页面/侧栏，
+   * 而浮窗是画布内的绝对定位元素，滚动只会让视野乱跳。 */
   function focusTextEditor() {
     const run = () => {
       const el = $('text-content');
       if (!el) return false;
-      const sec = el.closest('details');
-      if (sec) sec.open = true;
-      if (el.scrollIntoView) { try { el.scrollIntoView({ block: 'center' }); } catch (e) { /* 忽略 */ } }
+      const inFloat = el.closest && el.closest('#text-float-panel');
+      if (!inFloat) {
+        const sec = el.closest('details');
+        if (sec) sec.open = true;
+        if (el.scrollIntoView) { try { el.scrollIntoView({ block: 'center' }); } catch (e) { /* 忽略 */ } }
+      }
       el.focus();
       try { el.select(); } catch (e) { /* 忽略 */ }
       return document.activeElement === el;

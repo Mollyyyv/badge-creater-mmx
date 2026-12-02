@@ -125,8 +125,11 @@ ok(/getViewUniforms/.test(rendererSrc), 'renderer.js 导出 getViewUniforms');
 ok(/exportExtent/.test(main) && /extentOf/.test(exporterSrc), '导出使用并入文本的取景（exportExtent）');
 ok(/js\/text-extent\.js/.test(html), 'index.html 引入 text-extent.js');
 
-/* 11. S2/S4 新增控件（材质同步 / 材质光照开关 / 轮廓） */
-ok(/id="btn-text-mat-layer"/.test(html) && /id="btn-text-mat-all"/.test(html), '材质同步按钮（同层/全部）存在');
+/* 11. S2/S4 新增控件（材质光照开关 / 轮廓）
+ * 2026-12-03 二期：材质同步按钮（同层/全部）已按用户要求删除，
+ * 断言反转为「必须不存在」，防止被误加回来。 */
+ok(!/id="btn-text-mat-layer"/.test(html) && !/id="btn-text-mat-all"/.test(html),
+  '材质同步按钮（同层/全部）已移除');
 ok(/id="chk-text-mat-on"/.test(html) && /textMatOn/.test(main), '文本材质总开关接线（chk-text-mat-on → textMatOn）');
 ok(/id="chk-text-outline"/.test(html) && /id="text-outline-w"/.test(html) && /id="text-outline-color"/.test(html),
   '轮廓控件（开关/宽度/颜色）存在');

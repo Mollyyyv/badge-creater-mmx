@@ -66,10 +66,13 @@ for (const slot of [1, 3, 6, 9]) {
   ok(b.material === slot, `setMaterialSlot 后保留槽 ${slot}（实际 ${b.material}）`);
 }
 
-/* ---------- 3. main.js：三处赋值点都清别名 ---------- */
+/* ---------- 3. main.js：材质赋值点都清别名 ----------
+ * 2026-12-03 二期：删除了「同层/全部」同步功能，其中一处 setMaterialSlot 调用随之移除，
+ * 故阈值从 3 降为 2（剩余：setTextParam 的单框分支 + 多选批量分支）。
+ * v2 的文字材质主体走 setTextMaterialId（见 test-text-material-sync-removed.cjs）。 */
 const main = fs.readFileSync(path.join(ROOT, 'js', 'main.js'), 'utf8');
 const usesHelper = (main.match(/setMaterialSlot\(/g) || []).length;
-ok(usesHelper >= 3, `main.js 至少 3 处材质赋值走 setMaterialSlot（实际 ${usesHelper}）`);
+ok(usesHelper >= 2, `main.js 至少 2 处材质赋值走 setMaterialSlot（实际 ${usesHelper}）`);
 ok(!/b\.material = Number\(val\) \|\| 0;/.test(main), '单框赋值不再直接写 b.material');
 ok(!/box\.material = Number\(val\) \|\| 0;/.test(main), '批量赋值不再直接写 box.material');
 

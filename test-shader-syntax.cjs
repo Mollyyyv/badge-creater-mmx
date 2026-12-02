@@ -103,7 +103,8 @@ ok(!/TEXT_PAD_UV|uvToAtlas/.test(tbody), '无外扩/留边残留');
 ok(!/uBaseSdfTex|uBaseClip|txClipDist/.test(tbody), '文本片元不依赖底板裁切（独立管线）');
 /* 细化：文本不再差分离场求法线 —— 立体感完全来自材质的深浅 */
 ok(!/uTextNormalKernel\s*\/\s*max\(uTextTexSize/.test(tbody), '文本 Pass 不用法线核做差分（立体感来自材质深浅）');
-ok(/ramp5\s*\(/.test(tbody), '文本改走 ramp5 特征色渐变');
+ok(/ramp9\s*\(/.test(tbody), '文本改走 ramp9 特征色渐变（9 色）');
+ok(!/ramp5\s*\(/.test(tbody), 'ramp5 已删除（5 色材质在生成侧重采样成 9 点）');
 ok(/uTextShadowOn/.test(tbody), 'uTextShadowOn 在文本片元中声明');
 /* 单层阴影：最大偏移距离 + alpha + 颜色 + 偏移（旧 LenMax/LenScale/Blur/LightOn 已删除）
  * 2026-12-03 v2：这些 uniform 属于文本片元，必须查 tsrc 而不是图案片元的 src。 */
@@ -115,7 +116,10 @@ ok(!/uTextShadowLenMax/.test(tsrc) && !/uTextShadowBlur/.test(tsrc) && !/uTextSh
 ok(/uniform\s+float\s+uTextShadowAlpha/.test(tsrc), 'uTextShadowAlpha 已声明');
 ok(/uniform\s+vec3\s+uTextShadowColor/.test(tsrc), 'uTextShadowColor 已声明');
 ok(/matIdx\s*<\s*250\.0/.test(tbody), '文本 Pass 存在「无材质 → 纯色」分支（哨兵 255，不吞掉 0 号材质）');
-ok(/ramp5\(/.test(tbody) && /featureColor\(/.test(tbody), '文本 Pass 走 ramp5/featureColor（特征色渐变）');
+ok(/ramp9\(/.test(tbody) && /featureColor\(/.test(tbody), '文本 Pass 走 ramp9/featureColor（9 色特征渐变）');
+/* stride 必须与 js/text-materials.js#STRIDE 一致 */
+ok(/const float MAT_STRIDE = 9\.0;/.test(tbody), '文本片元 MAT_STRIDE = 9（与材质表 STRIDE 一致）');
+ok(/clamp\(i, 0\.0, 8\.0\)/.test(tbody), 'featureColor 索引上限 8（9 个特征色）');
 /* 阴影实现在文本片元里叫 shadowMask，光向用 uLightDir2（不引用图案层的 uLightDir） */
 ok(/float shadowMask\(vec2 uv\)/.test(tbody) && /-h \/ max\(hl, 1e-4\)/.test(tbody), '单层阴影 shadowMask（方向由主光派生）');
 ok(/uTextShadowMaxDist \* hl/.test(tbody), '距离 = maxDist × cos(仰角)');

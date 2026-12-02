@@ -42,13 +42,15 @@ for (const id of NAMES) {
   const m = TM.TEXT_MATERIALS.find(x => x.id === id);
   if (!m) { fails.push('缺少材质 ' + id); console.error('  \u2717 缺少材质 ' + id); continue; }
   const stops = m.stops;
-  ok(Array.isArray(stops) && stops.length === 5, id + ' 有 5 个特征色');
-  if (!Array.isArray(stops) || stops.length !== 5) continue;
+  /* 2026-12-03 二期：色数可变 —— 钻石/幻彩 9 色，其余 5 色。两种都必须能撑起渐变。 */
+  ok(Array.isArray(stops) && (stops.length === 5 || stops.length === 9),
+    id + ' 特征色数为 5 或 9（实际 ' + (stops && stops.length) + '）');
+  if (!Array.isArray(stops) || (stops.length !== 5 && stops.length !== 9)) continue;
 
   /* 一条从边沿(t=0)到中心(t=1)的采样线 */
   const SAMPLES = 21;
   const cols = [];
-  for (let i = 0; i < SAMPLES; i++) cols.push(to255(TM.ramp5Js(i / (SAMPLES - 1), stops)));
+  for (let i = 0; i < SAMPLES; i++) cols.push(to255(TM.ramp9Js(i / (SAMPLES - 1), stops)));
 
   /* 1. 无 NaN / 无越界 */
   let bad = 0;
@@ -81,20 +83,36 @@ for (const id of NAMES) {
   console.log(`  ${id.padEnd(15)} 边沿 ${hex(cols[0])} → 中心 ${hex(center)}  跨度 ${span.toFixed(0)}  色阶 ${uniq.size}`);
 }
 
-/* 6. 各材质之间必须彼此可辨（不能所有材质长得一样） */
+/* 6. 各材质之间必须彼此可辨（不能所有材质长得一样）
+ * 判据用**整条渐变的平均色**，不是最亮档：
+ * 铂金/钻石/幻彩的最亮档都接近白色（#fafbfa / #efdcf4），这是金属高光的真实特征，
+ * 拿最亮档比较会误判「材质雷同」。平均色才代表用户实际看到的主体观感。 */
 {
-  const centers = NAMES.map(id => {
+  const meanOf = (id) => {
     const m = TM.TEXT_MATERIALS.find(x => x.id === id);
-    return m ? to255(m.stops[4]) : null;
-  }).filter(Boolean);
+    if (!m) return null;
+    const SAMPLES = 21;
+    const acc = [0, 0, 0];
+    for (let i = 0; i < SAMPLES; i++) {
+      const c = to255(TM.ramp9Js(i / (SAMPLES - 1), m.stops));
+      for (let k = 0; k < 3; k++) acc[k] += c[k] / SAMPLES;
+    }
+    return acc;
+  };
+  const means = NAMES.map(meanOf).filter(Boolean);
   let dup = 0;
-  for (let i = 0; i < centers.length; i++) {
-    for (let j = i + 1; j < centers.length; j++) {
-      const d = Math.sqrt(centers[i].reduce((s, v, k) => s + (v - centers[j][k]) ** 2, 0));
-      if (d < 20) dup++;
+  for (let i = 0; i < means.length; i++) {
+    for (let j = i + 1; j < means.length; j++) {
+      const d = Math.sqrt(means[i].reduce((s, v, k) => s + (v - means[j][k]) ** 2, 0));
+      if (d < 20) {
+        dup++;
+        console.error('  ✗ 材质平均色过于接近：' + NAMES[i] + ' vs ' + NAMES[j] +
+          ' 距离 ' + d.toFixed(1) + '  (' + means[i].map(Math.round).join(',') + ') vs (' +
+          means[j].map(Math.round).join(',') + ')');
+      }
     }
   }
-  ok(dup === 0, '各材质中心色彼此可辨（' + dup + ' 对过于接近）');
+  ok(dup === 0, '各材质平均色彼此可辨（' + dup + ' 对过于接近）');
 }
 
 console.log('\n' + pass + ' 项通过，' + fails.length + ' 项失败');

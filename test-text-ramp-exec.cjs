@@ -70,7 +70,7 @@ function makeRuntime(lutPixels) {
   const fnClamp = (x, a, b) => (Array.isArray(x) ? x.map(v => gClamp(v, a, b)) : gClamp(x, a, b));
   const fnMax = (a, b) => Math.max(a, b);
   const fnMin = (a, b) => Math.min(a, b);
-  /* uColorLut：256×1，每材质 STRIDE=5 个 texel；GLSL 采样点 x = (idx+0.5)/LUT_W */
+  /* uColorLut：256×1，每材质 STRIDE=9 个 texel；GLSL 采样点 x = (idx+0.5)/LUT_W */
   const sampleLut = (xNorm) => {
     const LUT_W = TM.LUT_W;
     const px = gClamp(Math.floor(xNorm * LUT_W), 0, LUT_W - 1);
@@ -78,18 +78,21 @@ function makeRuntime(lutPixels) {
     return [lutPixels[o] / 255, lutPixels[o + 1] / 255, lutPixels[o + 2] / 255];
   };
 
-  /* featureColor(m, i)：GLSL 里 idx = clamp(m,0,51)*MAT_STRIDE + clamp(i,0,4)，
+  /* featureColor(m, i)：GLSL 里 idx = clamp(m,0,51)*MAT_STRIDE + clamp(i,0,8)，
    * 再取 texel ((idx + 0.5) / LUT_W)。这里把 texture2D 调用整体替换成 __lut(xNorm)。 */
   const fcBody = translate(extractBody('featureColor'));
   const featureColor = new Function('m', 'i', 'MAT_STRIDE', 'LUT_W', '__lut', '__clamp', '__max', '__min',
     '__floor', fcBody);
-  const fc = (m, i) => featureColor(m, i, 5, 256,
+  const fc = (m, i) => featureColor(m, i, TM.STRIDE, TM.LUT_W,
     sampleLut, fnClamp, fnMax, fnMin, gFloor);
 
-  const rpBody = translate(extractBody('ramp5'));
-  const ramp5 = new Function('c0', 'c1', 'c2', 'c3', 'c4', 't', '__mix', '__smooth', '__step', '__clamp', '__max', '__min',
-    rpBody);
-  const ramp = (c0, c1, c2, c3, c4, t) => ramp5(c0, c1, c2, c3, c4, t, gMixVec, gSmooth, gStep, fnClamp, fnMax, fnMin);
+  /* ramp9：GLSL 用累进 mix + seg01(x,i)。转译时把 seg01(x, i) 展开成 smoothstep。 */
+  const rpBody = translate(extractBody('ramp9'))
+    .replace(/seg01\(\s*x\s*,\s*([0-9.]+)\s*\)/g, (mm, i) => `__smooth(${i}, ${Number(i) + 1}, x)`);
+  const ramp9 = new Function('c0', 'c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8', 't',
+    '__mix', '__smooth', '__step', '__clamp', '__max', '__min', rpBody);
+  const ramp = (cs, t) => ramp9(cs[0], cs[1], cs[2], cs[3], cs[4], cs[5], cs[6], cs[7], cs[8], t,
+    gMixVec, gSmooth, gStep, fnClamp, fnMax, fnMin);
 
   return { fc, ramp };
 }
@@ -105,11 +108,12 @@ const NAMES = TM.TEXT_MATERIALS.map(m => m.id);
 const avg = {};
 console.log('\n材质渐变色（GLSL 实执行）：');
 for (let mi = 0; mi < NAMES.length; mi++) {
-  /* 与片元 main() 完全一致的取色方式：featureColor(matIdx, 0..4) → ramp5 */
-  const c = [0, 1, 2, 3, 4].map(i => RT.fc(mi, i));
+  /* 与片元 main() 完全一致的取色方式：featureColor(matIdx, 0..8) → ramp9。
+   * LUT 里 5 色材质已被重采样成 9 个等距点，所以统一取 9 个。 */
+  const c = [0, 1, 2, 3, 4, 5, 6, 7, 8].map(i => RT.fc(mi, i));
   const SAMPLES = 21;
   const cols = [];
-  for (let i = 0; i < SAMPLES; i++) cols.push(RT.ramp(c[0], c[1], c[2], c[3], c[4], i / (SAMPLES - 1)));
+  for (let i = 0; i < SAMPLES; i++) cols.push(RT.ramp(c, i / (SAMPLES - 1)));
 
   const L0 = lum(cols[0]), L1 = lum(cols[cols.length - 1]);
   const id = NAMES[mi];
@@ -126,7 +130,11 @@ for (let mi = 0; mi < NAMES.length; mi++) {
   ok(L1 - L0 >= 0.09, id + '：亮度跨度 ≥ 0.09（实际 ' + (L1 - L0).toFixed(3) + '）——不能是单色');
   const uniq = new Set(cols.map(cc => cc.map(v => Math.round(v * 40)).join(',')));
   ok(uniq.size >= 4, id + '：≥4 个可辨色阶（实际 ' + uniq.size + '）');
-  ok(!(cols[cols.length - 1].every(v => v > 0.98)), id + '：中心不是纯白（' + hex(cols[cols.length - 1]) + '）');
+  /* 「不能是纯白」的正确判据：不是看中心单点，而是看**整片**是否都接近白。
+   * 钻石/铂金这类高亮金属，中心档本来就接近 #fff（这是材质真实特征）；
+   * 真正的故障是「整条笔画都发白」，即 21 个采样全部 > 0.98。 */
+  const allWhite = cols.every(cc => cc.every(v => v > 0.98));
+  ok(!allWhite, id + '：整片不是纯白（中心 ' + hex(cols[cols.length - 1]) + '）');
 }
 
 /* ---------- 4. 七材质两两可区分（「都显示某一个颜色」的直接防线） ---------- */

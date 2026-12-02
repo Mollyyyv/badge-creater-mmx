@@ -53,14 +53,14 @@ ok(!/uRegionLut = regionLutTexture \|\| PIXI\.Texture\.WHITE/.test(renderer) &&
 
 /* ---------- ③ 着色单点 ----------
  * 2026-12-03 v2：文本不再借道图案层材质（textMatFor / textShade 已随统一片元的
- * 文本分支一起删除），改为「特征色 + ramp5 径向渐变」。下面锁定 v2 的对应不变量：
- * ramp5 只定义一次、材质解析只有一个入口、渐变参数来自材质表。 */
+ * 文本分支一起删除），改为「特征色 + ramp9 径向渐变」。下面锁定 v2 的对应不变量：
+ * ramp9 只定义一次、材质解析只有一个入口、渐变参数来自材质表。 */
 const tfrag = html.match(/<script type="x-shader\/x-fragment" id="text-fragment-shader">([\s\S]*?)<\/script>/)[1];
 const tbody = tfrag.replace(/\/\*[\s\S]*?\*\//g, ' ');
-ok((tbody.match(/vec3 ramp5\(/g) || []).length === 1, 'ramp5 在文本片元中只定义一次');
+ok((tbody.match(/vec3 ramp9\(/g) || []).length === 1, 'ramp9 在文本片元中只定义一次');
 ok((tbody.match(/vec3 featureColor\(/g) || []).length === 1, 'featureColor 只定义一次（色表唯一入口）');
-ok(/const float MAT_STRIDE = 5\.0;/.test(tbody) && /const float LUT_W = 256\.0;/.test(tbody),
-  '文本片元的色表步长需与 js/text-materials.js 一致（STRIDE=5 / LUT_W=256）');
+ok(/const float MAT_STRIDE = 9\.0;/.test(tbody) && /const float LUT_W = 256\.0;/.test(tbody),
+  '文本片元的色表步长需与 js/text-materials.js 一致（STRIDE=9 / LUT_W=256）');
 ok(/uColorLut/.test(tbody) && /uTextMatIdTex/.test(tbody), '文本片元按材质索引查特征色表');
 /* 图层的旧材质路径确实已经不在图案片元里了（防止误以为还在用） */
 ok(!/Mat textMatFor\(float slot, vec4 C\)\s*\{/.test(body), '图案片元不再定义 textMatFor（v2 已解耦）');
