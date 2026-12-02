@@ -84,12 +84,14 @@ ok(!/class="layerbar"/.test(html), '顶栏 layerbar 已删除');
 ok(!/chk-pattern-visible|chk-base-visible|chk-text-visible|id="chk-unlit"/.test(html), '顶栏四个显隐/线稿勾选已删除');
 ok(/chk-unlit-side/.test(html), '线稿预览已迁到侧栏');
 const bake = read('js/text-bake.js');
-ok(/value="ring"/.test(html) && /value="diagonal"/.test(html), '布局下拉含整圈/斜排');
+/* 2026-12-03：布局下拉改为 11 项，值带 layout:/preset: 前缀 */
+ok(/value="layout:ring"/.test(html) && /value="layout:diagonal"/.test(html), '布局下拉含整圈/斜排（layout: 前缀）');
 ok(!/value="bezier"/.test(html) && !/value="arc"/.test(html), '旧弧排/贝塞尔从 UI 移除');
 ok(/text-ring-radius/.test(html) && /text-flow-angle/.test(html) && /text-glyph-skew/.test(html), '侧栏含环字/走势/倾斜控件');
-ok(/id="layout-chips"/.test(html) && (html.match(/class="layout-chip"/g) || []).length === 5, '布局区有 5 个快捷 chip');
-ok(/id="text-orient-chips"/.test(html) && /data-orient="out"/.test(html) && /data-orient="in"/.test(html), '朝向正向/反向按钮');
-ok(/data-kind="archUp"/.test(html) && /data-kind="archDown"/.test(html), '上弧/下弧按钮存在');
+/* 与下拉重复的布局 chip 已删除（总册 §5.4） */
+ok(!/id="layout-chips"/.test(html), '布局快捷 chip 已删除（与下拉重复）');
+ok(/id="text-orient-chips"/.test(html) && /data-orient="out"/.test(html) && /data-orient="in"/.test(html), '朝向正向/反向按钮仍存在');
+ok(/value="layout:archUp"/.test(html) && /value="layout:archDown"/.test(html), '上弧/下弧在下拉中（layout: 前缀）');
 ok(/showSaveFilePicker/.test(exporter) && /showExportFallback/.test(exporter), '导出有 Picker/安全兜底');
 ok(/layerId:\s*l\.id,\s*boxId:\s*b\.id/.test(main), '合成排除按 layerId+boxId');
 ok(/NS\.textLayoutV4\.layoutText/.test(bake), '烘焙走 text-layout-v4');

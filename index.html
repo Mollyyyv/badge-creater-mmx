@@ -833,7 +833,10 @@ float shadowMask(vec2 uv) {
   vec2 h = uLightDir2;
   float hl = length(h);
   vec2 dir = (hl < 1e-4) ? vec2(0.0, -1.0) : -h / max(hl, 1e-4);
-  float distUv = (uTextShadowMaxDist * hl) / 2048.0;
+  /* 2026-12-03 修复：距离不再乘 cos(仰角)。
+   * 原式在顶光时把偏移压到 0，而阴影只画在字形外像素上，
+   * 偏移 0 时采样点落回该空像素（覆盖度 0）→ 阴影完全消失。 */
+  float distUv = uTextShadowMaxDist / 2048.0;
   vec2 o = uTextShadowOffset * distUv;
   return texture2D(uTextTex, uv - dir * distUv + o).g * uTextShadowAlpha;
 }
@@ -922,7 +925,6 @@ void main() {
           <button class="btn" id="btn-layer-new-text" title="新建文本层（Ctrl+Alt+N）">＋ 文本层</button>
           <button class="btn" id="btn-text-add-box" style="flex:1" title="在本层新建文本框">＋ 文本框</button>
         </div>
-        <div id="text-presets" class="layer-presets"></div>
         <div class="layer-list" id="layer-list" role="listbox" aria-label="图层栈"></div>
         <div class="layer-empty" id="layer-empty" hidden>还没有文本层：点「＋ 文本层」开始</div>
 
@@ -1213,13 +1215,8 @@ void main() {
             </div>
             <div class="ctrl-row">
               <span class="lbl">最大长度</span>
-              <input type="range" id="text-shadow-len" min="0" max="2" step="0.01" value="0.6" style="flex:1">
-              <input type="number" id="text-shadow-len-num" min="0" max="2" step="0.01" value="0.6" style="width:58px">
-            </div>
-            <div class="ctrl-row">
-              <span class="lbl">软度</span>
-              <input type="range" id="text-shadow-blur" min="0" max="1" step="0.01" value="0.5" style="flex:1">
-              <input type="number" id="text-shadow-blur-num" min="0" max="1" step="0.01" value="0.5" style="width:58px">
+              <input type="range" id="text-shadow-len" min="0" max="120" step="1" value="48" style="flex:1" title="阴影偏移距离 px@2048（0..120）">
+              <input type="number" id="text-shadow-len-num" min="0" max="120" step="1" value="48" style="width:58px">
             </div>
             <div class="ctrl-row">
               <span class="lbl">不透明度</span>
@@ -1232,10 +1229,7 @@ void main() {
               <input type="range" id="text-shadow-off-y" min="-1" max="1" step="0.05" value="0" style="flex:1">
             </div>
             <div class="ctrl-row">
-              <label class="chk-inline"><input type="checkbox" id="chk-text-shadow-light"> 材质字也投影（轻投影）</label>
-            </div>
-            <div class="ctrl-row">
-              <span class="lb-hint" id="text-shadow-readout" style="font-size:11px">阴影方向跟随主光；长度随仰角变化（越斜越长）</span>
+              <span class="lb-hint" id="text-shadow-readout" style="font-size:11px">阴影方向跟随主光；长度由「最大长度」决定</span>
             </div>
           </div>
           <div class="fill-hint" id="text-status">尚无文本图层：点上方模板或「新建空层」</div>
@@ -1386,20 +1380,23 @@ void main() {
 <div id="text-anchor-sliders"></div>
           <div class="ctrl-row">
             <span class="lbl">布局</span>
-            <select id="sel-text-layout" style="flex:1">
-              <option value="straight">直排</option>
-              <option value="archUp">上弧线</option>
-              <option value="archDown">下弧线</option>
-              <option value="ring">整圈环字</option>
-              <option value="diagonal">斜排</option>
+            <select id="sel-text-layout" style="flex:1" title="版式预设 = 新建一个图层；布局 = 修改当前框">
+              <optgroup label="版式预设（新建图层）">
+                <option value="preset:preset-v2-title-arch">主标题弧排</option>
+                <option value="preset:preset-v2-sub-straight">副标题直排</option>
+                <option value="preset:preset-v2-ring-brand">环字品牌名</option>
+                <option value="preset:preset-v2-year-diagonal">年份斜排</option>
+                <option value="preset:preset-v2-outline-emphasis">描边强调</option>
+                <option value="preset:preset-v2-min-flat">极简平涂</option>
+              </optgroup>
+              <optgroup label="布局（修改当前框）">
+                <option value="layout:straight">直排</option>
+                <option value="layout:archUp">上弧线</option>
+                <option value="layout:archDown">下弧线</option>
+                <option value="layout:ring">整圈环字</option>
+                <option value="layout:diagonal">斜排</option>
+              </optgroup>
             </select>
-          </div>
-          <div class="layout-chips" id="layout-chips" role="radiogroup" aria-label="布局快捷选择">
-            <button type="button" class="layout-chip" data-kind="straight">直排</button>
-            <button type="button" class="layout-chip" data-kind="archUp">上弧线</button>
-            <button type="button" class="layout-chip" data-kind="archDown">下弧线</button>
-            <button type="button" class="layout-chip" data-kind="ring">整圈环字</button>
-            <button type="button" class="layout-chip" data-kind="diagonal">斜排</button>
           </div>
           <div class="ctrl-row" id="text-warp-row" hidden>
             <span class="lbl">弧度</span>

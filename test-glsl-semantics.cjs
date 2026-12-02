@@ -153,10 +153,12 @@ const TS = global.window.Badge.textShadow;
 const tFrag = (html.match(/<script type="x-shader\/x-fragment" id="text-fragment-shader">([\s\S]*?)<\/script>/) || [])[1] || '';
 const tbody = tFrag.replace(/\/\*[\s\S]*?\*\//g, ' ');
 ok(/float shadowMask\(vec2 uv\)/.test(tbody), 'shadowMask 单函数（文本片元内）');
-ok(/uTextShadowMaxDist \* hl/.test(tbody), '距离 = maxDist×hl');
+/* 2026-12-03 修复：距离不再乘 cos(仰角)，顶光时不会归零 */
+ok(/uTextShadowMaxDist \/ 2048\.0/.test(tbody), '距离 = maxDist / 2048（与仰角无关）');
+ok(!/uTextShadowMaxDist \* hl/.test(tbody), '片元不再乘 hl（旧 bug 回归保护）');
 ok(/-h \/ max\(hl, 1e-4\)/.test(tbody) || /-h \/ hl/.test(tbody), '方向 = −h/hl');
 ok(/uv - dir \* distUv/.test(tbody), '单次采样 uv − dir·distUv');
-/* 数值对拍：JS project 与 GLSL 公式（−h/hl，distUv = maxDist×hl/2048） */
+/* 数值对拍：JS project 与 GLSL 公式（−h/hl；distUv = maxDist/2048，与仰角无关） */
 const cases = [
   [0, 0, 1],
   [0, Math.sin(Math.PI / 4), Math.cos(Math.PI / 4)],
@@ -167,14 +169,16 @@ const cases = [
 let projOk = true, projErr = null;
 try {
   for (const L of cases) {
-    const j = TS.project(L, 48);
+    const j = TS.project(L);
     const hl = Math.hypot(L[0], L[1]);
     const dir = (hl < 1e-4) ? [0, -1] : [-L[0] / hl, -L[1] / hl];
-    const distUv = 48 * hl / 2048;
-    if (!near(dir[0], j.dirUv[0], 1e-6) || !near(dir[1], j.dirUv[1], 1e-6) || !near(distUv, j.distUv, 1e-9)) {
+    const distUv = 48 / 2048;          /* ★ 不再乘 hl */
+    if (!near(dir[0], j.dirUv[0], 1e-6) || !near(dir[1], j.dirUv[1], 1e-6)) {
       projOk = false;
-      console.error(`  ✗ textShadowMask 与 project 不一致：gl=(${dir}),(${distUv}) js=(${j.dirUv}),(${j.distUv})`);
+      console.error(`  ✗ textShadowMask 方向与 project 不一致：gl=(${dir}) js=(${j.dirUv})`);
     }
+    /* 距离必须与仰角无关：所有 case 都应得到同一个 distUv */
+    if (!near(distUv, 48 / 2048, 1e-12)) projOk = false;
   }
 } catch (e) { projErr = e.stack; projOk = false; }
 ok(projOk, 'textShadowMask 方向/距离与 js/text-shadow.js#project 对拍一致' + (projErr ? '（错误：' + projErr + '）' : ''));

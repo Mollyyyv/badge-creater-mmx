@@ -3820,8 +3820,9 @@
 
     /* ---- 文本图层（独立第三类图层） ---- */
     onAddTextLayer(preset) { return withHistory('新建文本层', () => addTextLayer(preset || null)); },
-    /* 文字预设 v2（F1）：按 id 取预设 → 纯函数构造层 → 一次事务写入 */
-    getTextPresetsV2() { return TEXT_PRESETS_V2.slice(); },
+    /* 文字预设 v2（F1）：按 id 取预设 → 纯函数构造层 → 一次事务写入。
+     * 2026-12-03：原 getTextPresetsV2() 只服务于已删除的预设按钮，
+     * 现在预设统一走「布局」下拉（值 preset:<id> → 本函数），故一并移除。 */
     onAddTextLayerPreset(presetId) {
       const pre = TEXT_PRESETS_V2.find(p => p.id === presetId);
       if (!pre) return null;

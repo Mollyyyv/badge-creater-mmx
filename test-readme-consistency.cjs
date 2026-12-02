@@ -61,8 +61,11 @@ ok(!/uTextMatOn/.test(html), 'index.html 不再有 uTextMatOn（已改名 uMatOn
 
 /* ---------- 3. 平涂阴影（G3）：README 公式 = 代码公式 ---------- */
 ok(/maxDist × cos\(仰角\)/.test(readme), 'README 记录阴影距离口径 maxDist × cos(仰角)');
-ok(/光越斜影子越长/.test(readme), 'README 说明「光越斜影子越长」');
-ok(/顶光时收拢为 0/.test(readme), 'README 说明顶光时阴影为 0');
+
+/* 2026-12-03 修复：阴影距离不再随仰角变化（旧行为是"顶光时收拢为 0"，正是 bug） */
+ok(/与光照仰角无关/.test(readme), 'README 说明阴影距离与仰角无关');
+ok(/顶光/.test(readme) && /阴影完全消失/.test(readme), 'README 记录了旧 bug（顶光下阴影消失）作为修复依据');
+ok(!/顶光时收拢为 0/.test(readme), 'README 不再描述旧行为「顶光时收拢为 0」');
 ok(/−normalize\(uLightDir2\)/.test(readme), 'README 记录阴影方向 = −normalize(uLightDir2)');
 ok(/maxDistCap: 120/.test(shadowCode), '代码 maxDistCap = 120');
 ok(/maxDistPx: 48/.test(shadowCode), '代码 maxDistPx = 48');

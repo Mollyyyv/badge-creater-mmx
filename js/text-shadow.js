@@ -48,20 +48,24 @@
   }
 
   /**
-   * 单层偏移：由光向与最大偏移求「屏幕阴影方向 + 偏移距离」。
-   * @param {number[]} lightDir 单位向量 [x, y, z]（y 屏幕向下、z 朝观察者）
-   * @param {number} maxDistPx 最大偏移距离 px@2048（仰角=0° 时的偏移）
-   * @returns {{dirUv:[number,number], distUv:number}}
+   * 单层偏移：由光向求屏幕阴影**方向**。
+   *
+   * 2026-12-03 修复：距离不再由本函数决定。
+   * 原式 `distPx = maxDist × cos(仰角)` 会让偏移在光接近顶光时压到 0
+   *（实测仰角 89° → 0.84px、90° → 0px）。而阴影只画在字形外像素上，
+   * 偏移趋 0 时采样点落回该空像素（覆盖度 0）→ 阴影完全消失。
+   * 现在距离恒为 maxDist（由调用方算 maxDistPx / 2048），调大就看得见。
+   *
+   * @param {number[]} lightDir 方向向量 [x, y, z]（y 屏幕向下、z 朝观察者）
+   * @returns {{dirUv:[number,number]}} 光源对面的单位方向
    */
-  function project(lightDir, maxDistPx) {
+  function project(lightDir) {
     const d = Array.isArray(lightDir) ? lightDir : [0, 0, 1];
     const hx = num(d[0], 0), hy = num(d[1], 0);
-    const hl = Math.hypot(hx, hy);               /* = cos(仰角) */
-    /* 正上方光（hl≈0）：距离 0、方向取 (0,-1)（避免 0/0） */
-    if (hl <= 1e-4) return { dirUv: [0, -1], distUv: 0 };
-    const dirUv = [-hx / hl, -hy / hl];          /* 光源对面 */
-    const distPx = Math.max(0, num(maxDistPx, CONST.maxDistPx)) * hl;   /* maxDist × cos(仰角) */
-    return { dirUv, distUv: distPx / 2048 };
+    const hl = Math.hypot(hx, hy);
+    /* 正上方光（hl≈0）没有水平方向：回退 (0,-1)（向下），与历史行为一致 */
+    if (hl <= 1e-4) return { dirUv: [0, -1] };
+    return { dirUv: [-hx / hl, -hy / hl] };      /* 光源对面 */
   }
 
   /* 方位角/仰角读数：方位 = atan2(x, −y)（0 = 正上，顺时针为正），仰角 = asin(z) */

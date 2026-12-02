@@ -53,23 +53,32 @@ ok(near(p6.color[0], 128 / 255), 'color 128 → 归一化 0..1');
 const p7 = S.params({ offsetX: 9, offsetY: -9 });
 ok(near(p7.offsetUv[0], 1) && near(p7.offsetUv[1], -1), 'offset clamp ±1');
 
-/* ---------- 3. project：单层偏移（方向 + 距离） ---------- */
-/* 顶光：|L.xy|=0 → 距离 0、方向 (0,-1) */
-const d0 = S.project([0, 0, 1], 48);
-ok(near(d0.distUv, 0) && near(d0.dirUv[0], 0) && near(d0.dirUv[1], -1), '顶光：距离 0、方向 (0,-1)');
-/* 仰角 45°：|L.xy|=cos45≈0.7071 → distPx = 48×0.7071 */
+/* ---------- 3. project：只求方向（2026-12-03 修复：距离不再乘 cos 仰角） ----------
+ * 旧缺陷：distPx = maxDist × cos(仰角)。仰角 89° → 0.84px、90° → 0px，
+ * 而阴影只画在字形外像素上，偏移趋 0 时采样点落回该空像素（覆盖度 0）
+ * → 阴影完全消失。现在 project 只返回方向，距离恒为 maxDist。 */
+/* 顶光：|L.xy|=0 → 方向回退 (0,-1)（向下） */
+const d0 = S.project([0, 0, 1]);
+ok(near(d0.dirUv[0], 0) && near(d0.dirUv[1], -1), '顶光：方向回退 (0,-1)');
+ok(!('distUv' in d0), 'project 不再返回 distUv（距离由调用方算 maxDist/2048）');
+/* 仰角 45°：方向仍为 -normalize(xy) */
 const t45 = 45 * Math.PI / 180;
-const d1 = S.project([0, Math.cos(t45), Math.sin(t45)], 48);
-ok(near(d1.distUv, 48 * Math.cos(t45) / 2048, 1e-6), `仰角45°：distPx = 48×cos45（实际 ${(d1.distUv * 2048).toFixed(3)}）`);
+const d1 = S.project([0, Math.cos(t45), Math.sin(t45)]);
 ok(near(d1.dirUv[1], -1, 1e-6), '光来自下方 → 阴影朝上 (0,-1)');
 /* 侧向光：方向 = 光源反方向 */
-const d2 = S.project([0.5, -0.5, Math.SQRT1_2], 48);
+const d2 = S.project([0.5, -0.5, Math.SQRT1_2]);
 ok(near(d2.dirUv[0], -Math.SQRT1_2, 1e-6) && near(d2.dirUv[1], Math.SQRT1_2, 1e-6), '光在左下 → 阴影方向右上');
-/* 仰角越斜（越小）偏移越大：仰角 10° vs 80° */
-const t10 = 10 * Math.PI / 180, t80 = 80 * Math.PI / 180;
-const dLow = S.project([0, Math.cos(t10), Math.sin(t10)], 48);
-const dHigh = S.project([0, Math.cos(t80), Math.sin(t80)], 48);
-ok(dLow.distUv > dHigh.distUv, '仰角 10° 的偏移 > 80°（越斜越大）');
+/* 回归保护：仰角不再影响距离——距离恒为 maxDistPx（与仰角无关） */
+{
+  const distOf = () => S.params({ maxDist: 48 }).maxDistPx;   /* 唯一来源 */
+  const t10 = 10 * Math.PI / 180, t80 = 80 * Math.PI / 180;
+  const lo = S.project([0, Math.cos(t10), Math.sin(t10)]);
+  const hi = S.project([0, Math.cos(t80), Math.sin(t80)]);
+  ok(near(lo.dirUv[1], hi.dirUv[1], 1e-9), '仰角 10° 与 80° 的方向一致（都是正下方）');
+  ok(distOf() === 48, `距离恒为 maxDist=48，不随仰角变化（实际 ${distOf()}）`);
+  /* 旧公式在顶光时会算成 0——这里显式锁住"不能再是 0" */
+  ok(distOf() !== 0, '顶光下距离不再为 0（旧 bug 回归保护）');
+}
 
 /* ---------- 4. azElFromPointer（光照读数，未改） ---------- */
 const a1 = L.azElFromPointer(0, 0);
@@ -85,7 +94,9 @@ const body = frag.replace(/\/\*[\s\S]*?\*\//g, ' ');
 const tFrag = html.match(/<script type="x-shader\/x-fragment" id="text-fragment-shader">([\s\S]*?)<\/script>/)[1];
 const tbody = tFrag.replace(/\/\*[\s\S]*?\*\//g, ' ');
 ok(/float shadowMask\(vec2 uv\)/.test(tbody), 'shadowMask 单参函数存在（文本片元内）');
-ok(/uTextShadowMaxDist \* hl/.test(tbody), '距离 = uTextShadowMaxDist × hl（cos 仰角）');
+/* 2026-12-03 修复：距离不再乘 cos(仰角) */
+ok(/uTextShadowMaxDist \/ 2048\.0/.test(tbody), '距离 = uTextShadowMaxDist / 2048（与仰角无关）');
+ok(!/uTextShadowMaxDist \* hl/.test(tbody), '片元不再乘 hl（旧 bug 回归保护）');
 ok(/-h \/ max\(hl, 1e-4\)/.test(tbody) || /-h \/ hl/.test(tbody), '方向 = −normalize(uLightDir2)');
 ok(/uv - dir \* distUv/.test(tbody), '单次采样 uv − dir·distUv');
 ok(/\.g \* uTextShadowAlpha/.test(tbody), '覆盖度读 G 通道 × alpha');

@@ -41,7 +41,9 @@ ok(/uTextShadowMaxDist: 48/.test(shader), 'uniform 默认 maxDist 48');
 
 /* ---------- ② 单层偏移实现 ---------- */
 ok(/float shadowMask\(vec2 uv\)/.test(tbody), 'shadowMask 单参函数（文本片元内）');
-ok(/uTextShadowMaxDist \* hl/.test(tbody), '距离 = maxDist × cos(仰角)（hl = |L.xy|）');
+/* 2026-12-03 修复：距离不再乘 cos(仰角)，顶光时不会归零 */
+ok(/uTextShadowMaxDist \/ 2048\.0/.test(tbody), '距离 = maxDist / 2048（与仰角无关）');
+ok(!/uTextShadowMaxDist \* hl/.test(tbody), '片元不再乘 hl（旧 bug 回归保护）');
 ok(/-h \/ max\(hl, 1e-4\)/.test(tbody) || /-h \/ hl/.test(tbody), '方向 = −normalize(uLightDir2)');
 ok(/uv - dir \* distUv/.test(tbody), '单次采样 uv − dir·distUv');
 ok(!/textShadowTrace/.test(tbody) && !/textShadowProj/.test(tbody), 'ray-march/textShadowProj 已移除');
@@ -58,14 +60,42 @@ ok(/id="text-shadow-readout"/.test(html), '阴影读数');
 ok(/azElFromPointer/.test(read('js/lighting.js')), '方位/仰角纯函数');
 ok(/id="text-shadow-off-x"/.test(html) && /id="text-shadow-color"/.test(html), '偏移/颜色控件');
 
-/* ---------- ⑤ 数值安全 ---------- */
-ok(TS.project([0, 0, 1], 48).distUv === 0, '正上方光 → distUv=0（阴影收进字形）');
-ok(TS.project([0, 1e-9, 1], 48).distUv === 0, '极短水平分量也不产生 NaN');
-const flat = TS.project([1, 0, 0], 48);
-ok(Number.isFinite(flat.distUv) && Math.abs(flat.distUv - 48 / 2048) < 1e-9, '水平光（L.z=0）：偏移 = maxDist，不除零');
-const nearTop = TS.project([0, Math.cos(Math.PI / 2 - 0.001), Math.sin(Math.PI / 2 - 0.001)], 96);
-ok(Number.isFinite(nearTop.distUv) && nearTop.distUv < 96 / 2048, '近顶光：偏移趋近 0（有上限、有限）');
+/* ---------- ⑤ 数值安全（2026-12-03 修复：距离不再乘 cos 仰角） ----------
+ * 旧行为：project 返回 distUv = maxDist×cos(仰角)/2048，顶光时为 0 → 阴影消失。
+ * 新契约：project 只返回方向；距离恒为 maxDistPx，与仰角无关。 */
+ok(!('distUv' in TS.project([0, 0, 1])), 'project 不再返回 distUv（距离由调用方算）');
+ok(TS.project([0, 0, 1]).dirUv[1] === -1, '正上方光 → 方向回退 (0,-1)');
+{
+  const p1 = TS.project([0, 1e-9, 1]);
+  ok(Array.isArray(p1.dirUv) && p1.dirUv.every(Number.isFinite), '极短水平分量也不产生 NaN');
+}
+{
+  const flat = TS.project([1, 0, 0]);
+  ok(Array.isArray(flat.dirUv) && flat.dirUv.every(Number.isFinite), '水平光（L.z=0）：方向有限，不除零');
+  /* 距离由 params 给出，恒为 maxDist 且与仰角无关 */
+  const d = TS.params({ maxDist: 48 }).maxDistPx;
+  ok(d === 48, `水平光下距离 = maxDist（实际 ${d}）`);
+}
+{
+  /* 回归保护：近顶光不再把距离压到 0 */
+  const nearTopDir = TS.project([0, Math.cos(Math.PI / 2 - 0.001), Math.sin(Math.PI / 2 - 0.001)]);
+  ok(Array.isArray(nearTopDir.dirUv) && nearTopDir.dirUv.every(Number.isFinite), '近顶光方向仍有限');
+  ok(TS.params({ maxDist: 96 }).maxDistPx === 96, '近顶光距离仍为 maxDist=96（旧 bug 回归保护）');
+}
 ok(/CONST\.maxDistCap/.test(read('js/text-shadow.js')), '上限常量集中在 CONST');
+/* 量程必须与 CONST.maxDistCap 一致（旧 bug：滑块 max=2，数据上限 120） */
+{
+  const md = read('js/text-shadow.js').match(/maxDistCap:\s*(\d+)/);
+  const cap = md ? Number(md[1]) : -1;
+  const slider = html.match(/id="text-shadow-len"[^>]*max="(\d+)"/);
+  const numBox = html.match(/id="text-shadow-len-num"[^>]*max="(\d+)"/);
+  ok(cap === 120, `CONST.maxDistCap = 120（实际 ${cap}）`);
+  ok(slider && Number(slider[1]) === cap, `滑块量程 = maxDistCap（实际 ${slider && slider[1]}）`);
+  ok(numBox && Number(numBox[1]) === cap, `数字框量程 = maxDistCap（实际 ${numBox && numBox[1]}）`);
+}
+/* 死控件必须已删除 */
+ok(!/id="text-shadow-blur"/.test(html), '「软度」控件已删除（shadowBlur 从未被读取）');
+ok(!/id="chk-text-shadow-light"/.test(html), '「材质字也投影」已删除（shadowLight 从未被读取）');
 
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

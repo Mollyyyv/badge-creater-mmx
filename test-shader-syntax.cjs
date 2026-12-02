@@ -122,7 +122,9 @@ ok(/const float MAT_STRIDE = 9\.0;/.test(tbody), '文本片元 MAT_STRIDE = 9（
 ok(/clamp\(i, 0\.0, 8\.0\)/.test(tbody), 'featureColor 索引上限 8（9 个特征色）');
 /* 阴影实现在文本片元里叫 shadowMask，光向用 uLightDir2（不引用图案层的 uLightDir） */
 ok(/float shadowMask\(vec2 uv\)/.test(tbody) && /-h \/ max\(hl, 1e-4\)/.test(tbody), '单层阴影 shadowMask（方向由主光派生）');
-ok(/uTextShadowMaxDist \* hl/.test(tbody), '距离 = maxDist × cos(仰角)');
+/* 2026-12-03 修复：距离不再乘 cos(仰角)，顶光时不会归零 */
+ok(/uTextShadowMaxDist \/ 2048\.0/.test(tbody), '距离 = maxDist / 2048（与仰角无关）');
+ok(!/uTextShadowMaxDist \* hl/.test(tbody), '片元不再乘 hl（旧 bug 回归保护）');
 ok(!/textShadowAt\(/.test(tbody), '旧 9 点环形 textShadowAt 已移除');
 ok(/uTextShadowMaxDist:\s*48/.test(fs.readFileSync(path.join(__dirname,'js','shader.js'),'utf8')) &&
    /uTextShadowAlpha:\s*0\.55/.test(fs.readFileSync(path.join(__dirname,'js','shader.js'),'utf8')), '阴影默认 maxDist 48 / alpha 0.55');

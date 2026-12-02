@@ -69,7 +69,15 @@
     - 定位用 `NS.renderer.getViewMetrics()`，与选框覆盖层**同一套换算**，逐像素对齐；4 候选位（右→左→下→上）取第一个「不压框中心且完全在容器内」的，兜底夹取。
     - **留在侧栏的只有全局项**：图层不透明度、启用材质渐变（`state.textMatOn`）、平涂阴影（`state.textShadow`）——这些作用于所有文字，不属于单个框。「框/层」分页已删除（框页参数全进浮窗，层页只剩不透明度）。
   - **「同层 / 全部」材质同步按钮已删除**（用户要求）：UI 按钮、`ui.js` 监听、`main.js` 的 `onSyncTextMaterial`/`syncTextMaterial`/`syncTextMaterialModel` 全链路清除（`test-text-material-sync-removed.cjs` 锁 0 残留）。批量改材质仍可用：**多选框 → 改材质一次生效**（走 `applyTextMaterialId` 的多选分支）。
-- **平涂阴影随光照伸/缩**：单层灰色复制沿 `−normalize(uLightDir2)` 偏移一次采样，距离 `maxDist × cos(仰角)`——**光越斜影子越长，顶光时收拢为 0**。参数：`textShadow = {on, maxDist, alpha, color, offset}`（旧 `len/soft` 快照读取时自动换算）。
+- **平涂阴影（2026-12-03 修复）**：单层灰色复制沿 `−normalize(uLightDir2)` 偏移一次采样，距离**恒为 `maxDist`**，与光照仰角无关。
+  - **修复内容**：原式 `distPx = maxDist × cos(仰角)` 在光接近顶光时把偏移压到 0（实测 89°→0.84px、90°→0px）。而阴影只画在字形外像素上，偏移趋 0 时采样点落回该空像素（覆盖度 0）→ **阴影完全消失**。现在调大就看得见。
+  - **量程修正**：「最大长度」滑块原为 `0..2`，而数据默认 48、上限 120——一拖就被压到 ≤2，「调大」失效。现改为 `0..120 step 1`，与 `CONST.maxDistCap` 一致。
+  - 参数：`textShadow = {on, maxDist(0..120), alpha(0..0.8), color, offsetX/Y}`（旧 `len/maxLenRatio` 快照读取时自动换算）。
+  - **已删除两个死控件**：「软度」（`shadowBlur`）与「材质字也投影」（`shadowLight`）——两者在全库**从未被读取**，其中「材质字也投影」按用户要求删除；材质字是否投影统一由**启用平涂阴影**控制。
+- **布局选择（2026-12-03 整合）**：`#sel-text-layout` 一个下拉涵盖 **11 种**，用两个 `optgroup` 区分语义：
+  - **版式预设（新建图层）**：主标题弧排 / 副标题直排 / 环字品牌名 / 年份斜排 / 描边强调 / 极简平涂 —— 值为 `preset:<id>`，选中即新建一个图层；
+  - **布局（修改当前框）**：直排 / 上弧线 / 下弧线 / 整圈环字 / 斜排 —— 值为 `layout:<kind>`，选中即改当前框的 `layoutMode`。
+  - 原「布局快捷 chip」与下拉完全重复、原 6 个预设按钮也与下拉重复，均已删除（全库 0 残留）。
 - **文本边界（画布全域）**：文本 atlas 覆盖**整个画布 0..1**，`compositeAtlas` 只按像素越界裁剪、不做内容裁剪；文本框可以跨越画布边缘（跨边部分照常渲染，只是画布外不可见）。视口丢失时画布右下角出现「定位到文字」胶囊，`fit` 取景自动并入文本包围盒。
 - **框随文字**：`fit='text'` 默认，字号/内容/布局变化后自动更新包围盒；手动缩放后仍保持 `fit='text'`（不把框当裁剪边界），固定框越界也会自动切回；
 - **旋转/缩放**：旋转按「起始角 + 增量」+ 真实 DOM 中心，抓任意点不跳角，Shift 15°；8 手柄缩放联动字号（角默认自由、Shift 等比；边手柄非等比时按 `stretchX/Y` 拉伸字形）；
@@ -116,6 +124,7 @@ node test-text-ramp-exec.cjs       # 把 GLSL 的 featureColor/ramp9 转译执�
 node test-text-materials-shape.cjs # 色数分布 [5,5,5,5,9,9,5] + STRIDE=9 + 重采样反例保护
 node test-text-float-panel.cjs     # 整块属性搬进浮窗：控件归属 + 白底静态断言 + 跟框/失选隐藏/多选隐藏
 node test-text-float-drag.cjs      # 浮窗拖动：跟手/3px 阈值/clamp/每框记忆/拖动中抑制相机回调/双击复位
+node test-text-layout-select.cjs   # 布局下拉 11 项 + optgroup 语义分组 + preset:/layout: 前缀分流
 node test-text-material-sync-removed.cjs # 「同层/全部」全链路 0 残留 + 多选批量仍可用
 node test-text-atlas-matid.cjs     # atlas 产出每像素材质索引图 + 笔画半宽 halfWidthPx
 node test-text-filter-decouple.cjs # 文本 Pass 与图案 Pass 是两套独立 filter/uniform

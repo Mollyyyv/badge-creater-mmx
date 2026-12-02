@@ -134,8 +134,13 @@ ok(/id="chk-text-mat-on"/.test(html) && /textMatOn/.test(main), '文本材质总
 ok(/id="chk-text-outline"/.test(html) && /id="text-outline-w"/.test(html) && /id="text-outline-color"/.test(html),
   '轮廓控件（开关/宽度/颜色）存在');
 ok(/setP\('outline'/.test(ui), 'ui.js 轮廓控件写回 outline 字段');
-ok(/getTextPresetsV2/.test(ui) && /onAddTextLayerPreset/.test(ui), 'ui.js 模板区使用 v2 预设');
-ok(/data-presetId|dataset\.presetId/.test(ui), '预设按钮带 data-presetId');
+/* 2026-12-03：模板按钮已删除，6 个版式预设改由「布局」下拉承载（值 preset:<id>）。
+ * 断言改为校验下拉分流链路，而不是旧的按钮渲染。 */
+ok(/onAddTextLayerPreset/.test(ui) && /startsWith\('preset:'\)/.test(ui),
+  'ui.js 布局下拉用 preset: 前缀分流到 onAddTextLayerPreset');
+ok(/id="sel-text-layout"[\s\S]*?preset:preset-v2-/.test(html),
+  '布局下拉含预设项（值带 preset: 前缀）');
+ok(!/data-presetId/.test(ui), '预设按钮渲染已移除（data-presetId 不再出现）');
 
 /* 12. 文本阴影参数：新控件 id 与 applyParam 分支（单层偏移） */
 ok(/id="text-shadow-len"/.test(html) && /id="text-shadow-off-x"/.test(html),

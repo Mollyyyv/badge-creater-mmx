@@ -576,12 +576,8 @@
     const setVal = (id, v) => { const e = $(id); if (e) e.value = v; };
     const setChk = (id, v) => { const e = $(id); if (e) e.checked = !!v; };
     setVal('sel-text-anchor', mode);
-    setVal('sel-text-layout', kind);
-    document.querySelectorAll('#layout-chips [data-kind]').forEach(btn => {
-      const on = btn.dataset.kind === kind;
-      btn.classList.toggle('active', on);
-      btn.setAttribute('aria-checked', on ? 'true' : 'false');
-    });
+    /* 布局下拉回显当前框布局（带 layout: 前缀，与预设项区分） */
+    setVal('sel-text-layout', 'layout:' + kind);
     document.querySelectorAll('#text-orient-chips [data-orient]').forEach(btn => {
       const on = btn.dataset.orient === (lay.orientation || 'out');
       btn.classList.toggle('active', on);
@@ -735,25 +731,8 @@
         fontSel.appendChild(og);
       }
     }
-    /* 模板按钮：v2 版式预设（F1）在前，v1 空壳预设（5 种布局）在后，便于老用户找旧入口 */
-    const presetWrap = $('text-presets');
-    presetWrap.innerHTML = '';
-    const presets = (handlers.getTextPresetsV2 ? handlers.getTextPresetsV2() : []);
-    for (const p of presets) {
-      const b = el('button', 'btn');
-      b.textContent = p.name;
-      b.title = p.desc || ('新建：' + p.name);
-      b.setAttribute('data-presetId', p.id);
-      b.addEventListener('click', () => handlers.onAddTextLayerPreset(p.id));
-      presetWrap.appendChild(b);
-    }
-    for (const p of NS.textLayers.createPresets()) {
-      const b = el('button', 'btn btn-ghost');
-      b.textContent = p.name;
-      b.title = '新建：' + p.name;
-      b.addEventListener('click', () => handlers.onAddTextLayer(p));
-      presetWrap.appendChild(b);
-    }
+    /* 2026-12-03：模板按钮已移除 —— 6 个版式预设与 5 种布局统一收进「布局」下拉
+     * （#sel-text-layout，共 11 项，见下方 change 监听）。 */
     const selLayer = $('sel-text-layer');
     if (selLayer) selLayer.addEventListener('change', e => handlers.onSelectTextLayer(e.target.value || null));
     const addLayerBtn = $('btn-text-new');
@@ -945,11 +924,19 @@
       if (r) r.addEventListener('input', fire);
       if (n) n.addEventListener('change', fire);
     };
-    $('sel-text-layout').addEventListener('change', e => setP('layoutMode', e.target.value));
-    const layoutChips = $('layout-chips');
-    if (layoutChips) layoutChips.addEventListener('click', e => {
-      const btn = e.target.closest('[data-kind]');
-      if (btn) setP('layoutMode', btn.dataset.kind);
+    /* 布局下拉（11 项，2026-12-03）：值带前缀区分两种语义。
+     *   preset:<id> → 新建一个图层（版式预设）
+     *   layout:<kind> → 修改当前框的 layoutMode
+     * 原 #layout-chips 的 5 个按钮与下拉完全重复，已删除。 */
+    $('sel-text-layout').addEventListener('change', e => {
+      const v = String(e.target.value || '');
+      if (v.startsWith('preset:')) {
+        if (handlers.onAddTextLayerPreset) handlers.onAddTextLayerPreset(v.slice(7));
+        /* 预设会新建并选中新图层：回显刷新为新框的 layout:<kind> */
+        updateTextPanel();
+      } else if (v.startsWith('layout:')) {
+        setP('layoutMode', v.slice(7));
+      }
     });
     const orientChips = $('text-orient-chips');
     if (orientChips) orientChips.addEventListener('click', e => {
@@ -1457,9 +1444,10 @@
       ? NS.lighting.azElFromPointer(state.light.px, state.light.py) : null;
     if (azEl && NS.textShadow) {
       const p = NS.textShadow.params(state.textShadow);
+      /* 2026-12-03：距离不再来自 project（去仰角耦合），直接用 maxDistPx */
       const proj = NS.textShadow.project(
-        NS.lighting.lightDirFromPointer(state.light.px, state.light.py), p.maxDistPx);
-      const len = Math.min(R - 12, proj.distUv * 2048 / 120 * (R - 12));
+        NS.lighting.lightDirFromPointer(state.light.px, state.light.py));
+      const len = Math.min(R - 12, p.maxDistPx / 120 * (R - 12));
       ctx.save();
       ctx.setLineDash([3, 3]);
       ctx.strokeStyle = 'rgba(230,33,42,0.85)';
@@ -1481,8 +1469,9 @@
     if (NS.textShadow && NS.lighting) {
       const dir = NS.lighting.lightDirFromPointer(state.light.px, state.light.py);
       const p = NS.textShadow.params(state.textShadow);
-      const proj = NS.textShadow.project(dir, p.maxDistPx);
-      shadowLen = Math.round(proj.distUv * 2048);
+      const proj = NS.textShadow.project(dir);
+      /* 偏移距离 = maxDistPx（与仰角无关，2026-12-03 修复） */
+      shadowLen = Math.round(p.maxDistPx);
       const arrow = Math.abs(proj.dirUv[1]) >= Math.abs(proj.dirUv[0])
         ? (proj.dirUv[1] < 0 ? '↑' : '↓')
         : (proj.dirUv[0] < 0 ? '←' : '→');
