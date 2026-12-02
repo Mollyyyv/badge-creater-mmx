@@ -560,6 +560,10 @@
     if (NS.selectionOverlay) NS.selectionOverlay.sync();
     /* 图案虚线框 + 旋转柄：必须随每次 sync 重定位（选中/变换/相机变化都要跟） */
     if (NS.patternOverlay && NS.patternOverlay.sync) NS.patternOverlay.sync();
+    /* 图层栈缩略图：由状态驱动失效（唯一调用点）。
+     * 不在这里通知的话，缩略图只在 updateLayerBar / 切页签时才重算，
+     * 而绝大多数写路径（拖拽、滑块、撤销、烘焙完成）只走 sync() → 缩略图长期停在旧内容。 */
+    if (NS.layerStack && NS.layerStack.syncFromState) NS.layerStack.syncFromState(state);
     /* 帧级 uniform 立即同步一次（S2-3：pause 后首帧与拖动光照时都不依赖 ticker） */
     if (NS.renderer.syncFrameUniforms) NS.renderer.syncFrameUniforms(animClock > 0 ? animClock : undefined);
     /* 文字出视口时给出「定位到文字」提示（S1-4） */
@@ -796,6 +800,26 @@
 
   function refreshLayerBoxes(l, force) {
     for (const b of (l.boxes || [])) refreshBox(l, b, force);
+  }
+
+  /* 缩略图专用的同步补烘（唯一入口：handlers.onSyncBoxBake）。
+   * 为什么需要：refreshBox 只在"形状级脏"时才重烘，而 bakeBox 会在 layoutBox 里把
+   * fit:'text' 的框 rect 改写成内容包围盒 —— 内容变短后 rect 变了、位图还是旧的大图；
+   * 若该层不是当前激活层，就没有任何路径触发重烘，缩略图会把旧位图按新 rect 拉变形。
+   * 约束：不写历史、不调 sync()（否则会形成 sync → 缩略图 → 补烘 的循环），重入直接放弃。 */
+  let boxBakeBusy = false;
+  function syncBoxBake(layerId, boxId) {
+    if (boxBakeBusy) return null;
+    const l = findTextLayer(layerId);
+    if (!l) return null;
+    const b = (l.boxes || []).find(x => x.id === boxId);
+    if (!b) return null;
+    boxBakeBusy = true;
+    try {
+      return refreshBox(l, b, true) || null;
+    } finally {
+      boxBakeBusy = false;
+    }
   }
 
   /* 合成一张 RGBA → 单张纹理。签名未变复用旧纹理，零上传。
@@ -2187,26 +2211,44 @@
   }
 
   /* 图层联合包围盒（徽章 UV）：相机适配视图用。
+   * 唯一实现是 layerExtentFrom(sel)，sel 可选择参与取景的图层集合 ——
+   * 缩略图（js/layer-frame.js frameRect）与相机走同一套几何，禁止各算一遍。
    * S1-4：把可见文本的内容包围盒并入取景（state.textFitExtent 可关），
    * 否则放大徽章后文字被推出视口，看起来像「被裁切」。 */
+  const EXTENT_ALL = { patterns: true, base: true, text: true };
   function layerExtent() {
-    let e = patternStackExtent();
-    if (state.base.enabled && state.baseSdf) {
+    return layerExtentFrom(EXTENT_ALL);
+  }
+
+  /* 图案项是否「在画布上可操作」：可见 + 已生成 SDF（与 renderer.syncPatterns → applyVisibility 同义） */
+  function patternShown(i) {
+    const p = state.patternItems[i];
+    return !!(p && p.visible !== false && p.sdf);
+  }
+
+  /* 可组合的图层联合包围盒：{ patterns, base, text } 三个开关选定参与项。
+   * 无任何可算内容时回落 [0, 0, 1, 1]（与 renderer.fit 的兜底同义）。 */
+  function layerExtentFrom(sel) {
+    const s = sel || {};
+    let e = s.patterns ? patternStackExtent() : null;
+    if (s.base && state.base.enabled && state.baseSdf) {
       const r = Math.max(0.05, state.baseSdf.badgeRadiusPx / state.baseSdf.res);
       const b = NS.renderer.extentOf(state.baseTransform, r);
-      e = [
+      e = e ? [
         Math.min(e[0], b[0]), Math.min(e[1], b[1]),
         Math.max(e[2], b[2]), Math.max(e[3], b[3]),
-      ];
+      ] : b;
     }
-    const te = textExtentRect();
-    if (te) {
-      e = [
-        Math.min(e[0], te.x0), Math.min(e[1], te.y0),
-        Math.max(e[2], te.x1), Math.max(e[3], te.y1),
-      ];
+    if (s.text) {
+      const te = textExtentRect();
+      if (te) {
+        e = e ? [
+          Math.min(e[0], te.x0), Math.min(e[1], te.y0),
+          Math.max(e[2], te.x1), Math.max(e[3], te.y1),
+        ] : [te.x0, te.y0, te.x1, te.y1];
+      }
     }
-    return e;
+    return e || [0, 0, 1, 1];
   }
 
   /* 可见文本的内容包围盒（画布 UV）；关闭取景或没有文本时返回 null */
@@ -2225,6 +2267,29 @@
     if (!vu) return false;
     const vr = NS.textExtent.viewRect(vu.scale, vu.offset);
     return !NS.textExtent.overlaps(te, vr, 0.02);
+  }
+
+  /* 图层缩略图取景用的渲染态快照：描述「此刻画布上真的画了哪些层」。
+   * 与 sync() 下发给渲染器的可见性保持一致（baseDebug 调试视图、文本顶层开关都算进来）。 */
+  function renderStateSnapshot() {
+    const dbg = state.baseDebug || 0;
+    let patternVisible = state.patternItems.length > 0;
+    let baseVisible = !!(state.baseVisible && state.base.enabled);
+    if (dbg === 3) baseVisible = false;
+    else if (dbg === 1 || dbg === 2) patternVisible = false;
+    return {
+      patternSlots: state.patternItems.map((p, i) => ({
+        sdf: p && p.sdf ? p.sdf : null,
+        visible: patternShown(i),
+      })),
+      baseSdf: state.baseSdf
+        ? { res: state.baseSdf.res, badgeRadiusPx: state.baseSdf.badgeRadiusPx }
+        : null,
+      baseEnabled: !!state.base.enabled,
+      baseVisible,
+      patternVisible,
+      textVisible: state.textVisible !== false,
+    };
   }
 
   /* 导出取景：图案 ∪ 底板 ∪ 文本（导出与预览同一取景口径） */
@@ -2265,12 +2330,14 @@
     return ap ? [ap.transform] : [];
   }
 
-  /* 图案栈联合包围盒（徽章 UV）：各项自身 extent 按各自世界变换取并集 */
+  /* 图案栈联合包围盒（徽章 UV）：各项自身 extent 按各自世界变换取并集。
+   * 注意「可见」口径：只算 visible !== false 且已生成 SDF 的项 —— 与渲染器实际画出来的项一致，
+   * 否则尚未建好 SDF 的图案会把相机推开，导致「画布空一块但取景变大」。 */
   function patternStackExtent() {
     let e = null;
-    for (const p of state.patternItems) {
-      if (p.visible === false) continue;
-      const x = NS.renderer.extentOf(patternWorldTransform(p), 0.5);
+    for (let i = 0; i < state.patternItems.length; i++) {
+      if (!patternShown(i)) continue;
+      const x = NS.renderer.extentOf(patternWorldTransform(state.patternItems[i]), 0.5);
       if (!x) continue;
       e = e ? [Math.min(e[0], x[0]), Math.min(e[1], x[1]), Math.max(e[2], x[2]), Math.max(e[3], x[3])] : x;
     }
@@ -3656,6 +3723,10 @@
     onLightAnim(cfg) { applyLightAnim(cfg || {}); },
     onExportLightAnim() { return exportLightAnim(); },
     onTextStats() { return textStats(); },
+    /* 缩略图同步补烘：layer-thumb 发现某框的烘焙位图落后于它的 rect 时调用。
+     * 只重烘、不写历史、**不调 sync()**（避免 sync → 缩略图 → 再烘的循环，见 03 分册 §9）。
+     * 返回最新位图；正在烘（重入）时返回 null，调用方按"暂无像素"处理。 */
+    onSyncBoxBake(layerId, boxId) { return syncBoxBake(layerId, boxId); },
 
     /* ---- 快照 ---- */
     onSaveSnapshot() {
@@ -3789,6 +3860,7 @@
       ['lighting', () => !!(NS.lighting && typeof NS.lighting.fillDirFrom === 'function')], 'js/lighting.js',
       ['textLayers', () => !!(NS.textLayers && typeof NS.textLayers.serialize === 'function')], 'js/text-layers.js',
       ['textBake', () => !!(NS.textBake && typeof NS.textBake.compositeAtlas === 'function')], 'js/text-bake.js',
+      ['layerFrame', () => !!(NS.layerFrame && typeof NS.layerFrame.frameRect === 'function')], 'js/layer-frame.js',
       ['exporter', () => !!(NS.exporter && typeof NS.exporter.exportPng === 'function')], 'js/exporter.js',
       ['help', () => !!NS.help], 'js/help.js',
       ['palettes', () => !!NS.palettes], 'js/palettes.js',
@@ -3894,6 +3966,12 @@
     NS.renderer.onLayerDragEnd = endTextDrag;
     NS.renderer.onOverlayPointerDown = onOverlayPointerDown;
     NS.renderer.extentProvider = layerExtent;
+    /* 图层缩略图的几何端口：取景盒只在这里算（js/layer-frame.js），renderer 只提供 extentOf 原语。
+     * worldTransform 必须与渲染 / 命中 / 导线框用的同一份（patternWorldTransform）。 */
+    NS.layerFrameCtx = {
+      extentOf: (t, r) => NS.renderer.extentOf(t, r),
+      worldTransform: patternWorldTransform,
+    };
     /* 光照来源注入（S2-3）：tick 每帧从 state.light 取方向，与图案层 syncUniforms 同一函数 */
     NS.renderer.setLightProvider(lightProviderCtx);
     /* uTime 只在真正影响画面时推进：全息材质 hueSpeed>0 或光照动画播放中。
@@ -3931,6 +4009,8 @@
     get baked() { return state.boxBaked; },
     get atlas() { return state.textAtlas; },
     get textUniforms() { return NS.renderer && NS.renderer.textUniforms; },
+    /* 图层缩略图取景用的渲染态快照（与 sync() 里下发给渲染器的可见性同一口径） */
+    get renderState() { return renderStateSnapshot(); },
     /* 统一刷新入口（回归脚本/控制台用）：立即重同步 uniform，不必等 ticker */
     syncFrameUniforms() {
       if (NS.renderer && NS.renderer.syncFrameUniforms) NS.renderer.syncFrameUniforms(animClock > 0 ? animClock : undefined);

@@ -11,7 +11,9 @@
   let handlers = null;
   let dragId = null;
   let scheduled = false;
-  const thumbCache = new Map();   // id → { sig, url }
+  let lastStSig = '';           // 全局状态指纹：相同则整帧跳过（性能护栏）
+  const thumbCache = new Map(); // id → { sig, url, at }
+  const THUMB_CACHE_MAX = 32;
 
   const LAYOUT_LABELS = [
     ['straight', '直排'],
@@ -33,46 +35,200 @@
   const activeOf = st => st.layerMode === 'text' ? st.textSelection
     : (st.layerMode === 'group' ? 'group' : st.layerMode);
 
-  function sigOf(item, st, layer) {
-    if (item.kind === 'text') {
-      return JSON.stringify([
-        layer.id, layer.visible, layer.opacity,
-        layer.boxes.map(b => [b.id, b.z, b.visible, b.rotation, b.rect, b.fill, b.content, b.fontSize, b.font, b.layout, b.material]),
+  /* ---------------- 缩略图缓存 ----------------
+   * 契约（改动前请先读注释）：
+   *   1. 命中条件只有一条：签名**完全相同**。绝不"先给旧图、稍后再换新"（旧实现的 300ms 节流
+   *      正是缩略图长期停在旧内容的主因）。
+   *   2. 缓存失配一律"现算"；算不出来就返回 null，由调用方画占位，**不保留旧图**。
+   *   3. 失效由状态驱动（syncFromState），不需要各写入口手动 invalidate。 */
+
+  const round6 = v => (typeof v === 'number' && isFinite(v) ? Math.round(v * 1e6) / 1e6 : v);
+
+  /* 稳定序列化：数值统一 6 位（0.1+0.2 与 0.3 视为相同），undefined/null 统一成 null
+   * （JSON.stringify 会丢掉 undefined 键，等于"字段在但值为 undefined"和"字段不在"同签名 —— 静默漏签） */
+  function sigOf(v) {
+    if (Array.isArray(v)) return '[' + v.map(sigOf).join(',') + ']';
+    if (v && typeof v === 'object') {
+      const keys = Object.keys(v).sort();
+      return '{' + keys.map(k => JSON.stringify(k) + ':' + sigOf(v[k] === undefined ? null : v[k])).join(',') + '}';
+    }
+    return JSON.stringify(round6(v));
+  }
+
+  const rectOf = r => (r ? [r.x, r.y, r.w, r.h] : null);
+
+  /* 图案项 / 底板 / 整体共用的变换签名 */
+  function transformSig(t) {
+    const x = t || {};
+    return { x: x.x, y: x.y, scale: x.scale, rotation: x.rotation };
+  }
+
+  /* 文本层单框签名：凡能改变"这一框画出来长什么样 / 画在哪"的字段都必须进签名。
+   * 漏一个 = 改那个字段缩略图不刷新（旧实现漏了 font.weight / stroke / outline / shadow /
+   * boxVersion / mat.key 等 8 类，正是"不同步"的来源之一）。 */
+  function boxSig(b) {
+    return {
+      id: b.id, z: b.z, visible: b.visible, locked: b.locked,
+      rect: rectOf(b.rect), rotation: b.rotation,
+      content: b.content, font: b.font, weight: b.weight, fontSize: b.fontSize,
+      letterSpacing: b.letterSpacing, lineHeight: b.lineHeight, align: b.align, valign: b.valign,
+      overflow: b.overflow, fit: b.fit, autoShrink: b.autoShrink,
+      layout: b.layout, fill: b.fill, stroke: b.stroke, outline: b.outline, shadow: b.shadow,
+      material: b.material, materialFx: b.materialFx, heightOffset: b.heightOffset,
+      stretchX: b.stretchX, stretchY: b.stretchY,
+    };
+  }
+
+  function textLayerSig(layer, st) {
+    const boxes = (layer.boxes || []).map(b => {
+      const key = layer.id + ':' + b.id;
+      const bm = st.boxBaked && st.boxBaked[key];
+      return [boxSig(b), (st.boxVersion && st.boxVersion[key]) || 0, (bm && bm.version) || 0];
+    });
+    return sigOf([
+      layer.id, layer.visible, layer.opacity, layer.z, layer.locked,
+      /* 材质槽 0 = 跟随全局材质，因此全局材质也是这一层的输入 */
+      (st.mat && st.mat.key) || 'gold',
+      st.textAtlasRes || 2048,
+      st.textMatOn !== false,
+      boxes,
+    ]);
+  }
+
+  function patternItemSig(st) {
+    return sigOf([(st.mat && st.mat.key) || 'gold', (st.patternItems || []).map((p, i) => ({
+      id: p.id, z: i, visible: p.visible, transform: transformSig(p.transform),
+      sdfRes: p.sdf ? p.sdf.res : null,
+      radius: p.sdf ? p.sdf.badgeRadiusPx : null,
+    }))]);
+  }
+
+  function baseSig(st) {
+    return sigOf([
+      st.baseDebug || 0,
+      st.base && st.base.enabled, st.baseVisible,
+      transformSig(st.baseTransform),
+      st.baseSdf ? { res: st.baseSdf.res, r: st.baseSdf.badgeRadiusPx } : null,
+    ]);
+  }
+
+  function thumbSig(item, st, layer) {
+    if (item.kind === 'text') return textLayerSig(layer || (item.layer || { id: item.id, boxes: [] }), st);
+    if (item.kind === 'pattern-item') {
+      const p = item.item || {};
+      return sigOf([
+        item.index,
+        p.id, p.visible, transformSig(p.transform),
+        p.sdf ? { res: p.sdf.res, r: p.sdf.badgeRadiusPx } : null,
+        (st.mat && st.mat.key) || 'gold',
       ]);
     }
-    if (item.kind === 'pattern') return JSON.stringify([st.svgSig, st.patternTransform, st.patternVisible]);
-    if (item.kind === 'group') return JSON.stringify([st.svgSig, st.patternTransform, st.patternVisible, st.baseTransform, st.base, st.baseVisible]);
-    return JSON.stringify([st.svgSig, st.baseTransform, st.base, st.baseVisible]);
+    if (item.kind === 'pattern') return sigOf(['pattern', st.layerMode, st.patternEditTarget, st.activePatternId, patternItemSig(st)]);
+    if (item.kind === 'base') return sigOf(['base', st.layerMode, baseSig(st)]);
+    /* group：图案 ∪ 底板 ∪ 文本 */
+    const texts = (st.textLayers || []).map(l => [l.id, l.visible, l.z,
+      (l.boxes || []).map(b => [b.id, b.visible, rectOf(b.rect), b.rotation])]);
+    return sigOf(['group', st.layerMode, patternItemSig(st), baseSig(st), texts]);
+  }
+
+  /* 卡片集合：顺序必须与 renderNow 的 items 构造一致（失效与指纹都靠它） */
+  function cardIds(st) {
+    const ids = ['group'];
+    for (const l of (st.textLayers || [])) ids.push(l.id);
+    ids.push('pattern');
+    if (st.layerMode === 'pattern' && Array.isArray(st.patternItems) && st.patternItems.length) {
+      for (const p of st.patternItems) ids.push(p.id);
+    }
+    ids.push('base');
+    return ids;
+  }
+
+  /* FNV-1a：全局指纹（与 main.svgSig 同算法，但用途不同、互不依赖） */
+  function fnv1a(s) {
+    let h = 0x811c9dc5;
+    const str = String(s || '');
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return (h >>> 0).toString(16);
+  }
+
+  function computeStSig(st) {
+    const parts = [];
+    for (const id of cardIds(st)) {
+      const item = id === 'group' || id === 'pattern' || id === 'base'
+        ? { kind: id, id }
+        : (st.layerMode === 'pattern' ? st.patternItems.find(p => p && p.id === id) : null);
+      if (item) {
+        parts.push(id + ':' + (id === 'pattern' ? id : thumbSig(item, st, null)));
+        continue;
+      }
+      const l = (st.textLayers || []).find(x => x && x.id === id);
+      parts.push(id + ':' + (l ? thumbSig({ kind: 'text', id }, st, l) : '-'));
+    }
+    return fnv1a(parts.join('|'));
+  }
+
+  function pruneCache(keepIds) {
+    const keep = new Set(keepIds || []);
+    for (const id of [...thumbCache.keys()]) if (!keep.has(id)) thumbCache.delete(id);
+    /* 容量上限：按最近使用时间淘汰（LRU，at 只在真正生成/命中时刷新） */
+    if (thumbCache.size > THUMB_CACHE_MAX) {
+      const sorted = [...thumbCache.entries()].sort((a, b) => (a[1].at || 0) - (b[1].at || 0));
+      const drop = thumbCache.size - THUMB_CACHE_MAX;
+      for (let i = 0; i < drop; i++) thumbCache.delete(sorted[i][0]);
+    }
   }
 
   function thumbOf(item, st, layer) {
     const id = item.id;
-    const sig = sigOf(item, st, layer);
+    const sig = thumbSig(item, st, layer);
     const hit = thumbCache.get(id);
-    if (hit && hit.sig === sig) return hit.url;
-    /* 拖拽/滑块期间最多 300ms 重绘一次，避免缩略图拖慢交互；到点自动补一次 */
-    if (hit && Date.now() - (hit.t || 0) < 300) {
-      clearTimeout(hit.timer);
-      hit.timer = setTimeout(() => { thumbCache.delete(id); render(); }, 320);
-      return hit.url;
-    }
+    if (hit && hit.sig === sig) { hit.at = Date.now(); return hit.url; }
     let url = null;
     try {
-      if (item.kind === 'text') {
-        /* F6：缩略图按材质槽着色（槽 0 跟随图案层当前材质，见 layer-thumb.materialColor） */
-        const matKey = (st.mat && st.mat.key) || 'gold';
-        url = NS.layerThumb.textLayerDataUrl(layer, 112,
-          boxId => st.boxBaked && st.boxBaked[layer.id + ':' + boxId], { matKey });
-      } else if (NS.renderer && NS.renderer.captureLayerThumbnail) {
-        url = NS.renderer.captureLayerThumbnail(id, 128);
+      if (NS.layerThumb && NS.layerThumb.frameDataUrl) {
+        url = NS.layerThumb.frameDataUrl(item, st, layer, {
+          size: item.kind === 'pattern-item' ? 96 : 128,
+        });
       }
-    } catch (e) { url = null; }
-    if (url) thumbCache.set(id, { sig, url, t: Date.now() });
-    return url;
+    } catch (e) {
+      if (window.console) console.warn('[图层缩略图] 生成失败：', e);
+      url = null;
+    }
+    if (url) {
+      thumbCache.set(id, { sig, url, at: Date.now() });
+    } else {
+      thumbCache.delete(id);
+    }
+    return url || null;
   }
 
-  function makeIconButton(cls, label, pressed) {
-    const b = document.createElement('button');
+  /* 缩略图节点唯一构造点（原实现散在 3 处，容易各自漂移）。
+   * 有图 → <img class="layer-thumb">；无图 → <div class="layer-thumb placeholder" data-kind>
+   * **不保留旧图**：宁可显示占位，也不显示与画布不符的旧内容。 */
+  function appendThumb(card, item, st, layer) {
+    const url = thumbOf(item, st, layer);
+    let elx;
+    if (url) {
+      elx = document.createElement('img');
+      elx.className = 'layer-thumb';
+      elx.alt = '';
+      elx.src = url;
+    } else {
+      elx = document.createElement('div');
+      elx.className = 'layer-thumb placeholder';
+      elx.dataset.kind = item.kind;
+      elx.setAttribute('aria-hidden', 'true');
+      const icon = document.createElement('i');
+      icon.className = 'lt-icon';
+      elx.appendChild(icon);
+    }
+    card.insertBefore(elx, card.firstChild);
+  }
+
+  function makeIconButton(cls, label, pressed) {    const b = document.createElement('button');
     b.type = 'button';
     b.className = cls;
     b.textContent = label;
@@ -186,28 +342,7 @@
     card.draggable = isText;
     if (isText) card.title = '拖动调整图层顺序 · 右键更多操作';
 
-    if (isGroup) {
-      const url = thumbOf(item, st, null);
-      if (url) {
-        const img = document.createElement('img');
-        img.className = 'layer-thumb';
-        img.alt = '';
-        img.src = url;
-        card.appendChild(img);
-      } else {
-        const ph = document.createElement('div');
-        ph.className = 'layer-thumb group-thumb';
-        ph.textContent = '⊕';
-        card.appendChild(ph);
-      }
-    } else {
-      const img = document.createElement('img');
-      img.className = 'layer-thumb';
-      img.alt = '';
-      const url = thumbOf(item, st, layer);
-      if (url) img.src = url;
-      card.appendChild(img);
-    }
+    appendThumb(card, item, st, layer);
 
     const meta = document.createElement('div');
     meta.className = 'layer-meta';
@@ -381,12 +516,7 @@
     card.draggable = true;
     card.title = '拖动调整顺序 · 点击选中';
 
-    const img = document.createElement('img');
-    img.className = 'layer-thumb';
-    img.alt = '';
-    const url = (NS.renderer && NS.renderer.capturePatternThumbnail) ? NS.renderer.capturePatternThumbnail(index, 96) : null;
-    if (url) img.src = url;
-    card.appendChild(img);
+    appendThumb(card, { kind: 'pattern-item', id: p.id, item: p, index }, st, null);
 
     const meta = document.createElement('div');
     meta.className = 'layer-meta';
@@ -499,8 +629,39 @@
     requestAnimationFrame(() => { scheduled = false; renderNow(); });
   }
 
-  function invalidate(id) {
+  /* 侧栏是否可见：不可见时只记账不生成（避免收藏起来的页签白算缩略图） */
+  function paneVisible() {
+    const pane = $('pane-layers');
+    const panel = $('panel');
+    if (!pane) return true;
+    if (pane.hidden) return false;
+    if (panel && panel.classList && panel.classList.contains('collapsed')) return false;
+    return true;
+  }
+
+  /**
+   * 状态驱动失效 —— main.sync() 调用（唯一高频入口）。
+   * 有变化才标脏重绘；没有任何变化时直接返回（零成本，避免每帧 rebuild 图层栈 DOM）。
+   * @param st state
+   */
+  function syncFromState(st) {
+    if (!st || !$('layer-list')) return;
+    if (!paneVisible()) return;          // 展开时由 render() 强制重算
+    const next = computeStSig(st);
+    if (next === lastStSig) return;
+    lastStSig = next;
+    pruneCache(cardIds(st));
+    render();
+  }
+
+  function invalidateThumb(id) {
     if (id) thumbCache.delete(id); else thumbCache.clear();
+    lastStSig = '';
+  }
+
+  /* 旧入口：保持可用（调试 / 强制刷新）。新代码请用 syncFromState。 */
+  function invalidate(id) {
+    invalidateThumb(id);
     render();
   }
 
@@ -514,5 +675,13 @@
     render();
   }
 
-  NS.layerStack = { init, render, invalidate, renderNow };
+  NS.layerStack = {
+    init, render, invalidate, renderNow, syncFromState,
+    /* 测试与诊断出口（只读） */
+    debug: {
+      get cacheSize() { return thumbCache.size; },
+      get lastStSig() { return lastStSig; },
+      thumbSig, cardIds, computeStSig, sigOf,
+    },
+  };
 })();

@@ -98,5 +98,41 @@ ok(/archCurvatureFromDrag/.test(overlay) && /ringRadiusFromDrag/.test(overlay) &
 ok(/borderWidth:\s*60/.test(main) && !/borderWidth:\s*28/.test(main), '底座边框宽度默认 60');
 ok(/snap\.base\.borderWidth\s*:\s*60/.test(main), '快照载入缺省回落 60');
 
+/* ---- 图层缩略图 ⇄ 画布同步（方案 2026-12-01）静态契约 ---- */
+const frame = read('js/layer-frame.js');
+const thumb = read('js/layer-thumb.js');
+const renderer = read('js/renderer.js');
+const css = read('css/style.css');
+
+ok(/js\/layer-frame\.js/.test(html), 'V-1 index.html 引入 js/layer-frame.js');
+ok(html.indexOf('js/layer-frame.js') < html.indexOf('js/layer-thumb.js'),
+  'V-1 layer-frame.js 在 layer-thumb.js 之前加载');
+ok(!/Date\.now\(\) - \(hit\.t/.test(stack) && !/Date\.now\(\) - \(hit\.t/.test(thumb),
+  'V-2 已删除「300ms 内返回旧缩略图」的陈旧回报分支');
+ok(!/setTimeout\(\(\) => \{ thumbCache\.delete/.test(stack),
+  'V-2 已删除预约重绘的 setTimeout');
+ok(/layerStack\.syncFromState/.test(main), 'V-3 main.sync() 调用 layerStack.syncFromState（状态驱动失效）');
+ok(/function syncFromState/.test(stack) && /function computeStSig/.test(stack),
+  'V-3 layer-stack 提供 syncFromState / computeStSig');
+ok(/thumbSig/.test(stack) && !/function sigOf\(item, st, layer\)/.test(stack),
+  'V-3 旧 sigOf(item,st,layer) 已被 thumbSig 取代');
+ok(/frameDataUrl/.test(thumb) && /function frameDataUrl/.test(thumb), 'V-3 缩略图唯一出口 frameDataUrl');
+ok(/NS\.layerFrame\.frameRect/.test(thumb), 'V-4 缩略图取景走 layerFrame.frameRect（不自己算）');
+ok(!/cropToContent/.test(thumb), 'V-4 图层缩略图不再使用 cropToContent（内容裁边）');
+ok(/function isolateLayer/.test(renderer) && /function renderLayerToCanvas/.test(renderer),
+  'V-4 renderer 提供 isolateLayer / renderLayerToCanvas');
+ok(/isolateLayer, renderLayerToCanvas/.test(renderer), 'V-4 两个新入口已从 NS.renderer 导出');
+ok((renderer.match(/new PIXI\.Filter\(/g) || []).length <= 4, 'V-5 未新增 PIXI.Filter（仍为 4 个）');
+ok(/object-fit:\s*fill/.test(css), 'V-5 .layer-thumb 使用 object-fit:fill（不裁画框）');
+ok(/layer-thumb\.placeholder/.test(css) && /lt-icon/.test(css), 'V-5 占位样式存在');
+ok(/appendThumb/.test(stack), 'V-6 缩略图 DOM 构造收敛到 appendThumb');
+ok(/onSyncBoxBake/.test(main) && /function syncBoxBake/.test(main), 'V-6 main 提供 onSyncBoxBake（缩略图补烘）');
+ok(/renderStateSnapshot/.test(main) && /get renderState/.test(main), 'V-6 NS.debug.renderState 可用');
+ok(/NS\.layerFrameCtx\s*=/.test(main) && /worldTransform:\s*patternWorldTransform/.test(main),
+  'V-6 layerFrameCtx 注入与渲染同一份世界变换');
+ok(/layerExtentFrom/.test(main), 'V-6 取景集合可组合（layerExtentFrom）');
+ok(!/layer-thumb\.js[\s\S]{0,80}document\.createElement\('div', 'layer-thumb group-thumb'\)/.test(stack),
+  'V-6 已移除旧的 group-thumb 特殊占位');
+
 console.log(`\n${pass}/${pass + fail} 通过`);
 process.exit(fail ? 1 : 0);

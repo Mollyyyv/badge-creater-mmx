@@ -41,8 +41,11 @@ ok(/if \(badgeUv\.x < 0\.0 \|\| badgeUv\.x > 1\.0 \|\| badgeUv\.y < 0\.0 \|\| ba
 
 /* ---------- ③ 取景并入文本 ---------- */
 ok(/function textExtentRect\(\)/.test(main) && /NS\.textExtent\.contentExtent/.test(main), 'main 提供 textExtentRect');
-ok(/function layerExtent\(\)[\s\S]{0,600}textExtentRect\(\)/.test(main), '预览 fit 取景并入文本盒');
-ok(/const te = textExtentRect\(\);[\s\S]{0,200}e = \[/.test(main), 'layerExtent 真的用文本盒做并集');
+/* layerExtent 拆成可组合的 layerExtentFrom(sel)：默认集合同时包含图案/底板/文本 */
+ok(/function layerExtent\(\)[\s\S]{0,200}layerExtentFrom\(EXTENT_ALL\)/.test(main), '预览 fit 取景并入文本盒');
+ok(/const EXTENT_ALL = \{ patterns: true, base: true, text: true \}/.test(main), 'layerExtent 默认集合含图案/底板/文本');
+ok(/if \(s\.text\) \{[\s\S]{0,200}textExtentRect\(\)/.test(main), 'layerExtentFrom 真的用文本盒做并集');
+ok(/if \(s\.base && state\.base\.enabled && state\.baseSdf\)/.test(main), 'layerExtentFrom 底板按开关并入');
 ok(/function exportExtent\(baseOut\)/.test(main) && /contentExtent/.test(main), '导出取景 exportExtent 并入文本盒');
 ok(/extentOf: exportExtent/.test(main), '导出调用时注入 exportExtent');
 ok(/opts && typeof opts\.extentOf === 'function'/.test(exporter), 'exporter 支持外部取景函数');

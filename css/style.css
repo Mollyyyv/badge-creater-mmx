@@ -150,7 +150,24 @@ body {
 .layer-thumb {
   width: 40px; height: 40px; flex: none; border-radius: 6px; border: 1px solid var(--border);
   background: repeating-conic-gradient(#E9EDF2 0% 25%, #F7F9FB 0% 50%) 0 0 / 12px 12px;
+  /* 缩略图 = 画布画框的等比缩小副本（40×40 与内容等比）：
+   * 默认的 fill 等价 cover 会裁掉画框四边，导致缩略图与画布取景对不上。 */
+  object-fit: fill;
+  box-sizing: border-box;
+  display: block;
 }
+/* 无图时的统一占位：宁可显示占位，也不显示与画布不符的旧图 */
+.layer-thumb.placeholder {
+  display: flex; align-items: center; justify-content: center;
+  background: var(--panel-2);
+  color: var(--muted);
+}
+.layer-thumb.placeholder .lt-icon { font-style: normal; font-size: 13px; line-height: 1; }
+.layer-thumb.placeholder[data-kind="text"] .lt-icon::before { content: 'Aa'; }
+.layer-thumb.placeholder[data-kind="pattern"] .lt-icon::before { content: '◈'; }
+.layer-thumb.placeholder[data-kind="pattern-item"] .lt-icon::before { content: '◈'; }
+.layer-thumb.placeholder[data-kind="base"] .lt-icon::before { content: '◉'; }
+.layer-thumb.placeholder[data-kind="group"] .lt-icon::before { content: '⊕'; }
 .layer-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .layer-badge {
   align-self: flex-start; font-size: 10px; line-height: 1.4; padding: 0 5px;

@@ -690,7 +690,149 @@
     if (base != null && baseSprite) baseSprite.alpha = base;
   }
 
-  /* 按层捕获缩略图（图案/底板/整体；文本层走 layer-thumb.js 的 2D 合成） */
+  /* ================= 图层缩略图：隔离渲染 ================= */
+
+  /* 隔离渲染状态（模块级，仅缩略图串行使用） */
+  let thumbCanvas = null;   // 提取结果的 2D 中转画布
+
+  /**
+   * 只把某一层置为可见（缩略图用）。返回 restore()，必须在 finally 里调用。
+   *
+   * 与旧的 captureLayerThumbnail 的关键差异：restore **不写回旧的 visible**，
+   * 而是统一调 applyVisibility() —— 让可见性回到 showPattern/showBase/showText 的权威口径，
+   * 杜绝「截图过程中的临时隐藏被 ticker 抢帧渲染出来」造成的闪烁。
+   *
+   * @param kind 'pattern' | 'base' | 'group' | 'pattern-item' | 'text'
+   * @param opts { patternIndex }
+   */
+  function isolateLayer(kind, opts) {
+    const o = opts || {};
+    const noop = () => {};
+    if (!app || !layerRoot) return noop;
+    for (const s of patternSlots) s.sprite.visible = false;
+    if (baseSprite) baseSprite.visible = false;
+    if (textSprite) textSprite.visible = false;
+    if (previewSprite) previewSprite.visible = false;
+    const showPatterns = () => {
+      for (const s of patternSlots) s.sprite.visible = s.visible && !!s.sdfTexture;
+    };
+    const showBase = () => { if (baseSprite) baseSprite.visible = !!baseSdfInfo; };
+    if (kind === 'pattern') {
+      showPatterns();
+    } else if (kind === 'base') {
+      showBase();
+    } else if (kind === 'group') {
+      showPatterns();
+      showBase();
+    } else if (kind === 'pattern-item') {
+      const i = Math.floor(Number(o.patternIndex));
+      const s = Number.isFinite(i) ? patternSlots[i] : null;
+      /* 索引越界 → 全部隐藏，渲染出空图，调用方据此画占位 */
+      if (s) s.sprite.visible = !!s.sdfTexture;
+    }
+    /* 'text' 走 CPU 合成，这里保持全部隐藏 */
+    return function restore() {
+      try { applyVisibility(); } catch (e) { /* 可见性恢复失败不影响调度 */ }
+    };
+  }
+
+  /**
+   * 把某一层按取景盒 ext 截出来，返回 size×size 的 2D canvas。
+   *
+   * ★ 为什么不用「渲染到独立 RenderTexture」再缩放：
+   *   图案/底板/文字三个 Pass 的 badgeUv 是由**画布相机**反算的
+   *   （片元 badgeUv = (vTextureCoord - uViewOffset) / uViewScale，uViewScale 在 tick() 里
+   *   每帧按主画布写死）。换一个渲染目标时若不动这些 uniform，badgeUv 仍是「主画布视口坐标」，
+   *   内容会被推到离屏纹理之外 —— 这正是缩略图一度全变占位的根因。
+   *   所以这里改为「照常把整块画布渲染出来，再按取景盒裁」：完全复用已验证的渲染路径，
+   *   只用 canvas 2D 做裁剪与缩放，不碰任何 uniform / Filter / 渲染目标。
+   *
+   * 取景换算：画布 UV → 屏幕坐标用 getViewMetrics()（与选框覆盖层同一口径），
+   * 因此缩略图里看到的范围与画布上量到的范围天然一致。
+   *
+   * @param kind 'pattern'|'base'|'group'|'pattern-item'|'text'
+   * @param ext  [x0,y0,x1,y1] 画布 UV
+   * @param size 整数边长（48..256）
+   * @param opts { patternIndex }
+   * @returns HTMLCanvasElement | null（失败一律 null，由调用方画占位）
+   */
+  function renderLayerToCanvas(kind, ext, size, opts) {
+    if (!app || !layerRoot) return null;
+    let e = Array.isArray(ext) ? ext.map(Number) : null;
+    if (!e || e.length !== 4 || !e.every(v => isFinite(v)) || !(e[2] > e[0]) || !(e[3] > e[1])) {
+      e = [0, 0, 1, 1];
+    }
+    const out = Math.max(48, Math.min(256, Math.round(Number(size) || 128)));
+    let restore = () => {};
+    try {
+      restore = isolateLayer(kind, opts);
+      /* 整块画布先渲染出来（extract 内部会按当前 uniform 渲染一帧） */
+      let src;
+      try { src = extractToCanvas(); } catch (err) { src = null; }
+      if (!src) return null;
+
+      /* 画布 UV → 提取结果的像素坐标 */
+      const m = getViewMetrics();
+      const dpr = src.width / Math.max(1, (wrapEl ? wrapEl.clientWidth : src.width));
+      const D = m.D * dpr;
+      const px = m.left * dpr, py = m.top * dpr;
+      const bw = e[2] - e[0], bh = e[3] - e[1];
+      if (!(bw > 0) || !(bh > 0) || !(D > 0)) return null;
+      const sx = px + e[0] * D;
+      const sy = py + e[1] * D;
+      const sw = bw * D;
+      const sh = bh * D;
+
+      const c = document.createElement('canvas');
+      c.width = out; c.height = out;
+      const cctx = c.getContext('2d', { willReadFrequently: true });
+      /* 等比 + 居中：取景盒不是正方形时（例如主画布 900×800 上的 0..1 取景），
+       * 必须按较长边换算，否则徽章会被拉成椭圆。留白落在两侧。 */
+      const k = out / Math.max(bw, bh);          // 每 1 画布 UV 对应多少输出像素
+      const padX = (out - bw * k) / 2;
+      const padY = (out - bh * k) / 2;
+      /* 只把「源图里真实存在的部分」画进去：取景盒超出视口时留白，
+       * 不拉伸、不重复，保证缩略图与画布看到的一致。 */
+      const cx0 = Math.max(0, sx), cy0 = Math.max(0, sy);
+      const cx1 = Math.min(src.width, sx + sw), cy1 = Math.min(src.height, sy + sh);
+      if (cx1 > cx0 && cy1 > cy0) {
+        const dx = padX + (cx0 - sx) / D * k;
+        const dy = padY + (cy0 - sy) / D * k;
+        const dw = (cx1 - cx0) / D * k;
+        const dh = (cy1 - cy0) / D * k;
+        cctx.drawImage(src, cx0, cy0, cx1 - cx0, cy1 - cy0, dx, dy, dw, dh);
+      }
+      return c;
+    } catch (err) {
+      if (NS.ui && NS.ui.appendLog) NS.ui.appendLog('缩略图截取失败：' + err.message);
+      return null;
+    } finally {
+      try { restore(); } catch (e2) { /* 已恢复过则忽略 */ }
+      /* 恢复可见性后补一帧，避免 layerRoot 可见性切换的那一帧被用户看到 */
+      try { app.renderer.render(app.stage); } catch (e2) { /* 忽略 */ }
+    }
+  }
+
+  /* 提取当前渲染结果到一个 2D canvas（Extract 走 GPU→CPU，不经过我们的 uniform） */
+  function extractToCanvas() {
+    try {
+      const src = app.renderer.extract.canvas(layerRoot);
+      if (!src || !(src.width > 0) || !(src.height > 0)) return null;
+      if (!thumbCanvas) thumbCanvas = document.createElement('canvas');
+      if (thumbCanvas.width !== src.width || thumbCanvas.height !== src.height) {
+        thumbCanvas.width = src.width;
+        thumbCanvas.height = src.height;
+      }
+      const ctx2d = thumbCanvas.getContext('2d', { willReadFrequently: true });
+      ctx2d.clearRect(0, 0, thumbCanvas.width, thumbCanvas.height);
+      ctx2d.drawImage(src, 0, 0);
+      return thumbCanvas;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  /* 按层捕获缩略图（保留导出名 1 个周期；新代码请用 renderLayerToCanvas + layerThumb.frameDataUrl） */
   function captureLayerThumbnail(layerId, maxSize) {
     if (!app || !layerRoot) return null;
     const pvs = patternSlots.map(s => s.sprite.visible);
@@ -1016,6 +1158,7 @@
     setTimeNeedsProvider: setTimeNeedsProviderImpl,
     frameTargets,
     setLayerAlpha, captureLayerThumbnail, capturePatternThumbnail,
+    isolateLayer, renderLayerToCanvas,
     setPreviewBox, updatePreviewBox, clearPreview, getViewMetrics, getViewUniforms,
     get patternSlots() { return patternSlots; },
     get app() { return app; },
