@@ -627,6 +627,19 @@ body {
 
 .auto-color-variants { flex: 1; }
 .auto-color-variants button { flex: 1; }
+/* 自动配色之后的可逆操作 + 填色/吸管并排 */
+.auto-color-actions .btn { flex: 1; }
+#btn-auto-color-reapply.primary { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+#fill-tool-row .btn { flex: 1; }
+
+/* 状态行：单行截断 + 可点的「手工改 N 处」 */
+#fill-status { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fill-status-link {
+  color: var(--accent); text-decoration: underline; cursor: pointer;
+  text-underline-offset: 2px;
+}
+.fill-status-link:hover { filter: brightness(1.15); }
+.fill-status-link:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
 .fill-none-row { margin-top: 6px; }
 .fill-none-opt {
   width: 100%; text-align: center; border: 1px dashed var(--border-strong);

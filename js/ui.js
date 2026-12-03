@@ -1141,6 +1141,11 @@
     }
     const btnTool = $('btn-fill-tool');
     if (btnTool) btnTool.classList.toggle('primary', fill.tool === 'fill');
+    const btnDrop = $('btn-fill-eyedropper');
+    if (btnDrop) {
+      btnDrop.classList.toggle('primary', fill.tool === 'eyedropper');
+      btnDrop.disabled = disabled;
+    }
     ['btn-fill-tool', 'btn-fill-undo', 'btn-fill-clear'].forEach(id => {
       const n = $(id); if (n) n.disabled = disabled;
     });
@@ -1161,21 +1166,37 @@
       if (document.activeElement !== fillColorHexInput) fillColorHexInput.value = hex.toUpperCase();
     }
 
-    const used = NS.regionFill.fillCount(fill.fills);
+    /* 状态行：统计 + 自动配色 + 手工改动。
+     * 「手工改 N 处」做成可点的 span —— 就地还原，不必去找按钮（点击走返祖色）。 */
     const st = $('fill-status');
     if (st) {
-      let autoText = '';
-      if (fill.auto) {
-        const sch = NS.palettes && NS.palettes.byId(fill.auto.schemeId);
-        const vLabel = fill.auto.variant === 1 ? '更浅' : fill.auto.variant === 2 ? '更深' : '均衡';
-        autoText = ' · 自动配色：' + ((sch && sch.name) || fill.auto.schemeId) + '（' + vLabel + '）';
-        if (!sigMatches(item)) autoText = ' · 自动配色需重新套用';
+      if (!item) {
+        st.textContent = '整体层没有填色：请点「图案 · N」卡的「参数」';
+      } else if (noRegion) {
+        st.textContent = '当前图案没有可填的封闭区域';
+      } else {
+        const used = NS.regionFill.fillCount(fill.fills);
+        st.textContent = `可填区域 ${total} 个 · 已填 ${used} 个${noColor ? ' · 当前：无颜色' : ''}`;
+        if (fill.auto) {
+          if (!sigMatches(item)) {
+            st.appendChild(document.createTextNode(' · 自动配色需重新套用'));
+          } else {
+            const sch = NS.palettes && NS.palettes.byId(fill.auto.schemeId);
+            const vLabel = fill.auto.variant === 1 ? '更浅' : fill.auto.variant === 2 ? '更深' : '均衡';
+            st.appendChild(document.createTextNode(' · 自动配色：' + ((sch && sch.name) || fill.auto.schemeId) + '（' + vLabel + '）'));
+            const edited = editedIds(item);
+            if (edited.length) {
+              st.appendChild(document.createTextNode(' · '));
+              const sp = el('span', 'fill-status-link');
+              sp.textContent = '手工改 ' + edited.length + ' 处';
+              sp.setAttribute('role', 'button');
+              sp.setAttribute('tabindex', '0');
+              sp.title = '点击退回自动配色的颜色（也可逐块 Ctrl+Z 撤回）';
+              st.appendChild(sp);
+            }
+          }
+        }
       }
-      st.textContent = !item
-        ? '整体层没有填色：请点「图案 · N」卡的「参数」'
-        : noRegion
-          ? '当前图案没有可填的封闭区域'
-          : `可填区域 ${total} 个 · 已填 ${used} 个${noColor ? ' · 当前：无颜色' : ''}${autoText}`;
     }
     const hint = $('fill-hint');
     if (hint) {
@@ -1183,13 +1204,22 @@
         ? '填色只对单个图案生效。'
         : noRegion
           ? '图案中没有被线条完全围合的空白区域（或区域过小被忽略）。'
-          : fill.tool === 'fill'
-            ? (noColor
-              ? '无颜色模式：点击已填面域可清除填充（透出底层），线条材质不受影响。'
-              : '填色模式：点击封闭区域填入当前颜色；拖拽可移动图案层。')
-            : '点击「填色」进入取色模式；选中「无颜色」后点击面域可清除填充。';
+          : fill.tool === 'eyedropper'
+            ? '吸管：左键点任意区域吸取它的颜色（不修改填色），可连续取色；取完点「填色」再点区域即可填入。再点「吸管」或按 Esc 退出。'
+            : fill.tool === 'fill'
+              ? (noColor
+                ? '无颜色模式：点击已填面域可清除填充（透出底层），线条材质不受影响。'
+                : '左键点封闭区域填入当前颜色；右键点任意区域可取色（不修改填色，只换当前色）。')
+              : '点击「填色」进入填色模式，或点「吸管」吸取颜色；自动配色之后也可以直接点某块改色（每次改动都能 Ctrl+Z 撤回）。';
     }
     updateAutoColor();
+  }
+
+  /* 被手工改过的区域 id（模型层派生，UI 只读） */
+  function editedIds(item) {
+    const fn = handlers && handlers.fillAutoEditedIds;
+    if (!item || typeof fn !== 'function') return [];
+    try { return fn(item) || []; } catch (e) { return []; }
   }
 
   /* ---------- 自动配色面板（方案 03 册） ---------- */
@@ -1233,7 +1263,9 @@
     if (vWrap) {
       for (const b of vWrap.querySelectorAll('button')) {
         b.classList.toggle('active', !!auto && Number(b.dataset.variant) === variant);
-        b.disabled = !auto || !ok;
+        /* sig 失配时不置灰：那是"自动配色需重算"的提示，不是"填色不能用"的判决；
+         * 点了会经「重新套用」重算（2026-12-02 修复：失配态下按钮全灰会让人以为整块坏了） */
+        b.disabled = !auto || !NS.colorize;
       }
     }
     const chk = $('chk-auto-color-sync-mat');
@@ -1243,6 +1275,23 @@
     }
     const cancel = $('btn-auto-color-cancel');
     if (cancel) cancel.disabled = !auto;
+
+    /* 重新套用：有自动配色即可（不要求 sig 匹配 —— 正是用来修复失配态的） */
+    const reapply = $('btn-auto-color-reapply');
+    if (reapply) {
+      reapply.disabled = !auto || !NS.colorize || noRegion;
+      reapply.classList.toggle('primary', !!auto && !ok);
+    }
+    /* 全部还原：仅有手改、且基准可还原时可用 */
+    const edited = item ? editedIds(item) : [];
+    const base = item && handlers && typeof handlers.fillAutoBase === 'function'
+      ? (() => { try { return handlers.fillAutoBase(item); } catch (e) { return null; } })()
+      : null;
+    const reset = $('btn-fill-reset-to-auto');
+    if (reset) {
+      reset.disabled = !auto || !edited.length || !base || !Object.keys(base).length;
+    }
+
     const status = $('auto-color-status');
     if (status) {
       if (!NS.colorize) status.textContent = '自动配色模块未加载（其余填色功能可用）。';
@@ -1252,9 +1301,11 @@
         const sch = NS.palettes && NS.palettes.byId(auto.schemeId);
         const vLabel = auto.variant === 1 ? '更浅' : auto.variant === 2 ? '更深' : '均衡';
         status.textContent = '已应用：' + ((sch && sch.name) || auto.schemeId) + '（' + vLabel + '）；'
-          + '相邻区域已尽量不同色。点其他方案可换色。';
+          + (edited.length
+            ? '可继续点画布逐块改色（每次改动都能 Ctrl+Z 撤回），点上方「全部还原为配色」可一次退回。'
+            : '相邻区域已尽量不同色。点其他方案可换色，也可直接点画布逐块改色。');
       } else if (auto && !ok) {
-        status.textContent = '自动配色需重新套用：图案或方案已变化，点任一方案重算。';
+        status.textContent = '自动配色需重新套用：图案或方案已变化，点任一方案或「重新套用」重算；也可以直接手工改色。';
       } else {
         status.textContent = '选择方案即一键填满该图案的全部可填区域，相邻区域尽量不同色（可撤销）。';
       }
@@ -2624,8 +2675,29 @@
     if (chkAutoMat) chkAutoMat.addEventListener('change', e => handlers.onAutoColorMat(null, e.target.checked));
     const btnAutoCancel = $('btn-auto-color-cancel');
     if (btnAutoCancel) btnAutoCancel.addEventListener('click', () => handlers.onCancelAutoColor(null));
+    /* 自动配色之后的可逆操作 */
+    const btnReapply = $('btn-auto-color-reapply');
+    if (btnReapply) btnReapply.addEventListener('click', () => handlers.onAutoColorReapply(null));
+    const btnResetAuto = $('btn-fill-reset-to-auto');
+    if (btnResetAuto) btnResetAuto.addEventListener('click', () => handlers.onFillRevertToAuto(null));
+    /* 状态行里的「手工改 N 处」：就地还原（事件委托，span 每次回填重建） */
+    const fillStatus = $('fill-status');
+    if (fillStatus) {
+      const revert = e => {
+        const sp = e.target && e.target.closest && e.target.closest('.fill-status-link');
+        if (!sp) return;
+        e.preventDefault();
+        handlers.onFillRevertToAuto(null);
+      };
+      fillStatus.addEventListener('click', revert);
+      fillStatus.addEventListener('keydown', e => {
+        if (e.key === 'Enter' || e.key === ' ') revert(e);
+      });
+    }
 
     $('btn-fill-tool').addEventListener('click', () => handlers.onFillTool('fill'));
+    const btnEyedropper = $('btn-fill-eyedropper');
+    if (btnEyedropper) btnEyedropper.addEventListener('click', () => handlers.onFillTool('eyedropper'));
     $('btn-fill-none').addEventListener('click', () => handlers.onFillColor('none'));
     $('btn-fill-undo').addEventListener('click', () => handlers.onFillUndo());
     $('btn-fill-clear').addEventListener('click', () => handlers.onFillClear());

@@ -144,7 +144,9 @@ function mkState(over) {
    * 否则在填色页签下点图案会先改选中再选区域）。语义仍是"只有 regionPickMode 才选区域"。 */
   ok(/if \(state\.regionPickMode\) \{[\s\S]*?selectRegion\(/.test(pick),
     'E6 区域分支被 regionPickMode 门控（优先分支，先于图案命中）');
-  ok(/const fillTarget = editFillTarget\(\);\s*\n\s*if \(fillTarget && fillTarget\.fill\.tool !== 'off'\)/.test(pick),
+  /* 2026-12-02 填色续写：工具态由三态取代二态（'off' | 'fill' | 'eyedropper'），
+   * 因此填色分流改为显式判 'fill'；目标仍恒为 editFillTarget()，绝不取画布命中项。 */
+  ok(/editFillTarget\(\)[\s\S]{0,400}tool === 'fill'/.test(pick),
     'E6b 填色目标恒为 editFillTarget（不取画布命中项）');
   /* Q2：空白点击保持原选中 —— 代码里不得出现「未命中就清空」 */
   ok(!/else \{[^}]*activePatternId = null/.test(pick), 'Q2 空白点击不清空 activePatternId');
@@ -156,7 +158,10 @@ function mkState(over) {
   const main = fs.readFileSync(path.join(ROOT, 'js/main.js'), 'utf8');
   const hover = (main.match(/onHover\(clientX, clientY\) \{[\s\S]*?\n    \},/) || [])[0] || '';
   ok(!/activePatternId\s*=/.test(hover), 'E8 onHover 不再改写 activePatternId');
-  ok(/if \(!state\.regionPickMode\) return;/.test(hover), 'E8 onHover 仅在区域模式执行');
+  /* 2026-12-02 填色续写：工具模式下同样需要悬停高亮（否则只能盲点），
+   * 门控从「仅 regionPickMode」扩成「regionPickMode 或 工具开启」，两者互斥进入。 */
+  ok(/if \(state\.regionPickMode\)[\s\S]{0,400}fillToolActive\(/.test(hover),
+    'E8 onHover 在区域模式或工具模式下执行（且不劫持选中）');
 })();
 
 /* ================= H1–H4：旋转柄 DOM 结构 ================= */

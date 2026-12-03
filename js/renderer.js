@@ -55,6 +55,8 @@
   let lightProvider = null;   /* () => { lightDir:[x,y,z], fillDir:[x,y,z] }（main 注入，与 syncUniforms 同源） */
   let timeNeedsProvider = null; /* () => boolean：uTime 是否对本帧渲染有影响（main 注入） */
   let fillMode = false;
+  let fillCursorMode = null;  /* 工具光标：null | 'fill' | 'eyedropper'（与 fillMode 门控解耦） */
+  let onContextMenu = null;   /* 画布右键回调（main 注入；只做填色态下的取色） */
   let lastWrapW = 0;          /* 上次已知的容器尺寸（resize 时按比例保持用户视角） */
   let lastWrapH = 0;
   let fitRetry = 0;           /* 容器未布局时的 fit 重试句柄 */
@@ -323,7 +325,10 @@
     }, false);
     const idleCursor = () => {
       if (spaceDown) return 'grab';
-      return fillMode ? 'crosshair' : 'grab';
+      /* fillMode（拾取门控）优先；否则看工具光标模式：吸管 = copy，填色 = crosshair */
+      if (fillMode) return 'crosshair';
+      if (fillCursorMode) return fillCursorMode === 'eyedropper' ? 'copy' : 'crosshair';
+      return 'grab';
     };
 
     window.addEventListener('keydown', e => {
@@ -334,6 +339,10 @@
     });
 
     view.addEventListener('wheel', onWheel, { passive: false });
+    /* 右键：交给 main 决定是否取色（main 未开启工具时不 preventDefault，保留浏览器菜单） */
+    view.addEventListener('contextmenu', e => {
+      if (onContextMenu) onContextMenu(e);
+    });
     view.addEventListener('pointerdown', e => {
       const camera = e.button === 1 || (e.button === 0 && spaceDown);
       if (!camera && e.button !== 0) return; /* 右键不绑定任何动作 */
@@ -1022,6 +1031,21 @@
     if (app) app.view.style.cursor = fillMode ? 'crosshair' : 'grab';
   }
 
+  /* 工具光标：'fill' → 十字、'eyedropper' → copy、null → 工具关闭（不再接管光标）。
+   * 与 setFillMode 解耦：后者是"是否拾取填色"的门控，这里是"现在我拿的哪个工具"。
+   * 由 main.js 在 uploadPatternTextures 末尾统一调用（收口点），任意写路径后都一致。 */
+  function setFillCursor(mode) {
+    fillCursorMode = (mode === 'fill' || mode === 'eyedropper') ? mode : null;
+    if (app) app.view.style.cursor = drag ? 'grabbing' : idleCursorFor();
+  }
+  /* 外层的 idleCursor 是 init 内的闭包，这里用同一口径重算（避免把光标逻辑搬出 init） */
+  function idleCursorFor() {
+    if (spaceDown) return 'grab';
+    if (fillMode) return 'crosshair';
+    if (fillCursorMode) return fillCursorMode === 'eyedropper' ? 'copy' : 'crosshair';
+    return 'grab';
+  }
+
   /* 清空画布（移除图案且底座关闭时隐藏，避免旧纹理残留） */
   function clearSdf() {
     sdfInfo = null;
@@ -1243,7 +1267,7 @@
   NS.renderer = {
     init, setSdf, setBaseSdf, setBaseInner, clearSdf, fit, zoomBy, updateAa, viewCenter,
     alignPatterns, setPatternItem, setTextRegionLut, setPatternVisible,
-    setTextTexture, setTextMatIdTexture, setTextColorLut, setTextVisible, setPreviewAlpha,    readStats, diagnose, captureThumbnail, captureFrame, screenToSdfUv, setFillMode,
+    setTextTexture, setTextMatIdTexture, setTextColorLut, setTextVisible, setPreviewAlpha,    readStats, diagnose, captureThumbnail, captureFrame, screenToSdfUv, setFillMode, setFillCursor,
     setLayerVisibility, extentOf, setLightProvider: setLightProviderImpl, buildFrameCtx, syncFrameUniforms,
     setTimeNeedsProvider: setTimeNeedsProviderImpl,
     frameTargets,
@@ -1271,6 +1295,7 @@
     set onViewChange(fn) { onViewChange = fn; },
     set onPick(fn) { onPick = fn; },
     set onHover(fn) { onHover = fn; },
+    set onContextMenu(fn) { onContextMenu = fn; },
     set onLayerDragEnd(fn) { onLayerDragEnd = fn; },
     set onOverlayPointerDown(fn) { onOverlayPointerDown = fn; },
     set onLayerZoom(fn) { onLayerZoom = fn; },

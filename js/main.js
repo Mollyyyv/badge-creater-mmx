@@ -227,6 +227,58 @@
     return editTargetItem();
   }
 
+  /* ================= 填色/吸管：取点与工具态（唯一实现） =================
+   * 左键填色、悬停高亮、右键临时吸管、吸管工具四处共用 pickFillTarget，
+   * 禁止再在别处内联「screenToSdfUv → badgeToLayerUv → uvTransform → regionAt」。 */
+
+  /** 工具态：是否处于会接管画布左键的工具（填色 或 吸管）。三态见方案 D7 */
+  function fillToolActive(item) {
+    return !!(item && item.fill &&
+      (item.fill.tool === 'fill' || item.fill.tool === 'eyedropper'));
+  }
+
+  /** 图案层 UV → 区域 id。`at` 用于消化两条区域图 API 的签名差异：
+   *   regionFill.regionAt(region, u, v) / regionize.regionAt(rg, u, v) */
+  function uvToRegionId(sdf, regionLike, layerUv, at) {
+    const tr = NS.regionFill.uvTransform(sdf, regionLike);
+    return at(regionLike,
+      layerUv[0] * tr.scale[0] + tr.offset[0],
+      layerUv[1] * tr.scale[1] + tr.offset[1]);
+  }
+
+  /** 画布取点 → 区域 id（左键填色 / 悬停 / 吸管 共用，唯一实现）。
+   *  返回 { item, id, uv } 或 { error }（no-target / no-region / outside-pattern / id0） */
+  function pickFillTarget(clientX, clientY) {
+    try {
+      const t = editFillTarget();
+      if (!t) return { error: 'no-target' };
+      if (!t.region || !t.region.count || !t.sdf) return { error: 'no-region' };
+      const uv = NS.renderer.screenToSdfUv(clientX, clientY);
+      if (!uv) return { error: 'outside-pattern' };
+      const suv = badgeToLayerUv(uv, patternWorldTransform(t));
+      const id = uvToRegionId(t.sdf, t.region, suv, NS.regionFill.regionAt);
+      if (!id) return { error: 'id0' };
+      return { item: t, id, uv: [suv[0], suv[1]] };
+    } catch (e) {
+      console.warn('[fill] pickFillTarget 失败', e);
+      return { error: 'outside-pattern' };
+    }
+  }
+
+  /** 取点失败文案（mode='sample' 时用于吸管，措辞不同） */
+  function toastFillPickError(code, mode) {
+    const sample = mode === 'sample';
+    if (code === 'no-target') {
+      NS.ui.toast('请在「图案 · N」卡的参数浮窗里填色（整体层不提供填色）', 'warn');
+    } else if (code === 'no-region') {
+      NS.ui.toast('当前图案没有可填的封闭区域', 'warn');
+    } else if (code === 'outside-pattern') {
+      NS.ui.toast(sample ? '这里不在当前图案上，没有可吸取的颜色' : '这里不在当前图案上（只对当前图案填色）', 'warn');
+    } else {
+      NS.ui.toast(sample ? '该位置没有可吸取的颜色' : '该位置不是封闭区域（请点击线条围合的内部）', 'warn');
+    }
+  }
+
   /** 自动配色的种子（FNV-1a 32 位；与 svgSig 的哈希不同名、不同用途） */
   function hashSeed(str) {
     if (NS.colorize && typeof NS.colorize.hashSeed === 'function') return NS.colorize.hashSeed(str);
@@ -234,6 +286,127 @@
     let h = 0x811c9dc5;
     for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
     return h >>> 0;
+  }
+
+  /* ================= 自动配色基准（auto.baseEdit）与填色历史 =================
+   * 基准语义：「自动配色刚铺完时 fills 的逐键拷贝」。手改不该抹掉 auto（那样面板上
+   * 「已应用：敦煌」会整行消失，用户以为配色被撤销），而是记下基准、用差值算出
+   * 「手工改 N 处」，从而支持逐步撤销与一键还原。见方案 D1–D3。 */
+
+  /** 自动配色签名是否仍对应当前派生参数（svgSig + count + schemeId + seed）。
+   *  手改只改 fills、不改派生参数，所以手改后 sig 必须继续匹配。 */
+  function fillSigMatches(item) {
+    if (!item || !item.fill || !item.fill.auto || !NS.colorize) return false;
+    try {
+      const a = item.fill.auto;
+      const expect = NS.colorize.colorizeSignature({
+        svgSig: item.svgSig || '',
+        count: (item.region && item.region.count) || 0,
+        schemeId: a.schemeId,
+        seed: a.seed,
+      });
+      return expect === a.sig;
+    } catch (e) { return false; }
+  }
+
+  /** 旧档兜底：从 fill.history 的 autoBefore 条目推断基准（一期落盘无 baseEdit）。
+   *  同一 id 取**最早**一条 autoBefore 条目的 prev。无任何 autoBefore 条目 → null。 */
+  function autoBaseFromHistory(item) {
+    const h = (item && item.fill && item.fill.history) || [];
+    const base = {};
+    let found = false;
+    for (let i = 0; i < h.length; i++) {
+      const e = h[i];
+      if (!e || !e.autoBefore || e.id == null || e.id in base) continue;
+      base[e.id] = e.prev == null ? null : String(e.prev);
+      found = true;
+    }
+    if (!found) return null;
+    const out = {};
+    for (const k in base) if (base[k] != null) out[k] = base[k];
+    return Object.keys(out).length ? out : null;
+  }
+
+  /** 当前生效的基准（auto.baseEdit 优先，旧档回落历史推断） */
+  function fillAutoBase(item) {
+    const a = item && item.fill && item.fill.auto;
+    if (!a) return null;
+    if (a.baseEdit && typeof a.baseEdit === 'object') return a.baseEdit;
+    return autoBaseFromHistory(item);
+  }
+
+  /** 被手工改过的区域 id（升序）：fills 与基准不一致的键（含新增与删除） */
+  function fillAutoEditedIds(item) {
+    const base = fillAutoBase(item);
+    if (!base) return [];
+    const fills = (item.fill && item.fill.fills) || {};
+    const out = [];
+    for (const k in fills) if (fills[k] !== base[k]) out.push(Number(k));
+    for (const k in base) if (!(k in fills) && base[k] != null) out.push(Number(k));
+    const uniq = Array.from(new Set(out)).filter(n => Number.isFinite(n));
+    return uniq.sort((a, b) => a - b);
+  }
+
+  /** 准备基准：**必须在改 fills 之前调用**（否则基准会等于改后的值）。
+   *  返回基准对象或 null。sig 失配时视为"半套用"，置 auto=null 并返回 null（方案 R7）。 */
+  function ensureBaseEdit(item) {
+    const t = item || editFillTarget();
+    if (!t || !t.fill || !t.fill.auto) return null;
+    /* sig 失配（派生参数变了）时**不**清 auto：清掉会让「重新套用」失去依据，
+     * 用户也就无从修复。此时没有可信基准，返回 null，基准相关功能降级（方案 R7）。 */
+    if (!fillSigMatches(t)) return null;
+    const a = t.fill.auto;
+    if (a.baseEdit && typeof a.baseEdit === 'object') return a.baseEdit;
+    /* 基准 = **当前 fills**（= 自动配色刚铺完的那批颜色）。
+     * 不能优先用 autoBaseFromHistory：同一次会话里反复配色时，历史栈中仍留着
+     * 上一轮自动配色的 autoBefore 条目，会把基准推断成上一轮的颜色，
+     * 导致"改 1 块却显示手工改 11 处"。历史推断只用于**旧档**（一期落盘无 baseEdit）——
+     * 判定方式：fills 与历史推断完全一致时用历史（迁移），否则以当前 fills 为准。 */
+    const inferred = autoBaseFromHistory(t);
+    const fills = t.fill.fills || {};
+    let sameAsInferred = false;
+    if (inferred) {
+      const ik = Object.keys(inferred), fk = Object.keys(fills);
+      sameAsInferred = ik.length === fk.length && ik.every(k => inferred[k] === fills[k]);
+    }
+    a.baseEdit = sameAsInferred ? Object.assign({}, inferred) : Object.assign({}, fills);
+    return a.baseEdit;
+  }
+
+  /** 该区域当前是否仍等于自动配色基准 */
+  function isAutoBase(item, id) {
+    const a = item && item.fill && item.fill.auto;
+    if (!a || !a.baseEdit) return false;
+    const fills = item.fill.fills || {};
+    return a.baseEdit[String(id)] === fills[String(id)];
+  }
+
+  /** 记一条填色局部历史（LIFO，上限 500 条） */
+  function fillHistoryPush(item, entry) {
+    const h = item.fill.history || (item.fill.history = []);
+    h.push(entry);
+    if (h.length > 500) h.splice(0, h.length - 500);
+  }
+
+  /** 弹一条填色局部历史；id 越界（图案重建后区域数变化）则丢弃继续弹 */
+  function fillHistoryPop(item) {
+    const t = item || editFillTarget();
+    if (!t || !t.fill || !t.fill.history) return null;
+    const h = t.fill.history;
+    while (h.length) {
+      const e = h.pop();
+      if (!e) continue;
+      const count = (t.region && t.region.count) || 0;
+      if (e.id >= 1 && e.id <= count) return e;
+    }
+    return null;
+  }
+
+  /** 区域的人读标签（优先区域检查器里的命名） */
+  function regionKindLabel(item, id) {
+    const rg = item && item.regionGraph;
+    const r = rg && rg.regions && rg.regions[id - 1];
+    return (r && r.name) ? r.name : ('区域 ' + id);
   }
 
   /* 父（图案层整体）× 子（单项）变换合成：与「整体层」同语义。
@@ -2789,6 +2962,9 @@
         NS.ui.updateFill();
       } else if (k === 'k') {
         handlers.onFillTool('fill');
+      } else if (k === 'i') {
+        /* 吸管工具（与 K=填色、V=退出 相邻） */
+        handlers.onFillTool('eyedropper');
       } else if (k === '1') {
         applyParam('layerMode', 'pattern');
       } else if (k === '2') {
@@ -3300,6 +3476,12 @@
     }
     NS.renderer.setPatternItem(index, tex);
     NS.renderer.setPatternVisible(index, item.visible !== false);
+    /* 光标收口（方案 D9）：任意会走到这里的写路径（填色、撤销、载入、删图案、恢复）之后，
+     * 光标都跟当前工具态一致，不必在 9 处 setFillMode(false) 旁各写一遍。 */
+    if (NS.renderer.setFillCursor) {
+      const editTarget = editFillTarget();
+      NS.renderer.setFillCursor(item === editTarget && fillToolActive(item) ? item.fill.tool : null);
+    }
   }
 
   /* 逐项同步图案 Pass 的 uniform：槽位对齐 + 世界变换 + 显隐 */
@@ -3596,6 +3778,10 @@
     getEditTargetMaterialInfo() { return editTargetMaterial(); },
     getEditTargetTexInfo() { return editTargetTex(); },
     getEditFillTarget() { return editFillTarget(); },
+    /* 面板只读派生：手改区域 / 基准 / 签名匹配（UI 不得改返回值） */
+    fillAutoEditedIds(item) { try { return fillAutoEditedIds(item || editFillTarget()); } catch (e) { return []; } },
+    fillAutoBase(item) { try { return fillAutoBase(item || editFillTarget()); } catch (e) { return null; } },
+    fillSigMatches(item) { try { return fillSigMatches(item || editFillTarget()); } catch (e) { return false; } },
     /* 连续拖拽手势（如旋转柄）：开一次事务，期间的写入全部 merge 成 1 条撤销 */
     onBeginGesture(label) {
       if (!history) return;
@@ -3651,19 +3837,22 @@
 
     /* ---- 区域填色（唯一目标 = editFillTarget()：图案态的面板目标；整体态没有填色） ---- */
 
-    /* 填色工具开关；再次点击 = 退出。仅在图案参数浮窗（目标为某个图案项）下可用 */
+    /* 工具开关（三态）：'fill' 填色 / 'eyedropper' 吸管；再次点同一工具 = 关闭。
+     * 只有 'fill' 才开启拾取门控——吸管态下左键绝不能落入填色分支。 */
     onFillTool(tool) {
       const t = editFillTarget();
       if (!t) {
         NS.ui.toast('请在「图案 · N」卡的参数浮窗里填色（整体层不提供填色）', 'warn');
         return;
       }
-      if (!t.region) {
+      const want = tool === 'eyedropper' ? 'eyedropper' : 'fill';
+      if (!t.region || !t.region.count) {
         NS.ui.toast('当前图案没有可填的封闭区域', 'warn');
         return;
       }
-      t.fill.tool = t.fill.tool === tool ? 'off' : tool;
-      NS.renderer.setFillMode(t.fill.tool !== 'off');
+      t.fill.tool = t.fill.tool === want ? 'off' : want;
+      NS.renderer.setFillMode(t.fill.tool === 'fill');
+      applyPaint(t);              /* 顺带刷新光标（setFillCursor 收口在 uploadPatternTextures） */
       NS.ui.updateFill();
     },
 
@@ -3675,60 +3864,70 @@
       NS.ui.updateFill();
     },
 
-    /* 画布取点：SDF UV → 图案层 UV → 区域图 UV → 区域 id。
-     * 目标恒为 editFillTarget()（不取画布命中项，否则会填到别的图案）。
+    /* 手工填一块（唯一入口）。目标恒为 editFillTarget()：不取画布命中项，否则会填到别的图案。
      * 「无颜色」= 该面域填充置空（不写入 Albedo、透出底层），线条材质不受影响。
-     * 手工填色 = 显式取消自动配色（auto 置 null，fills 保留）。 */
-    onFillPick(p) {
-      const t = editFillTarget();
-      if (!t || t.fill.tool === 'off' || !t.region || !t.sdf) return;
-      const uv = NS.renderer.screenToSdfUv(p.clientX, p.clientY);
-      if (!uv) return;
-      const suv = badgeToLayerUv(uv, patternWorldTransform(t));
-      const tr = NS.regionFill.uvTransform(t.sdf, t.region);
-      const id = NS.regionFill.regionAt(
-        t.region,
-        suv[0] * tr.scale[0] + tr.offset[0],
-        suv[1] * tr.scale[1] + tr.offset[1]
-      );
-      if (!id) {
-        NS.ui.toast('该位置不是封闭区域（请点击目标图案线条围合的内部）', 'warn');
+     * 自动配色**保留**（只记基准），因此手改后可逐步撤销、也可一键还原。
+     * 撤销粒度：每次点击 1 条；标签带区域 id → 不同区域不会被 merge 合并（js/history.js 只按 label + 600ms 合并）。 */
+    onFillPickAt(p, opts) {
+      const o = opts || {};
+      const pick = pickFillTarget(p.clientX, p.clientY);
+      if (pick.error) { toastFillPickError(pick.error, o.mode); return; }
+      const t = pick.item;
+      if (!o.force && t.fill.tool !== 'fill') return;   /* 吸管态/关闭态不走填色 */
+      const id = pick.id;
+      const color = t.fill.color || '#C0392B';
+      if (color !== 'none' && !/^#[0-9a-fA-F]{6}$/.test(color)) {
+        NS.ui.toast('当前填色不是合法色值', 'warn');
         return;
       }
-      const color = t.fill.color || '#C0392B';
       const prev = t.fill.fills[id] || null;
       if (color === 'none') {
         if (!prev) { NS.ui.toast('该区域已是无颜色', 'warn'); return; }
-        delete t.fill.fills[id];
-      } else {
-        if (prev === color) return;
-        t.fill.fills[id] = color;
+      } else if (prev === color) {
+        return;
       }
-      /* 手工改动 = 自动配色作废（面板显示「手工填色」） */
-      t.fill.auto = null;
-      t.fill.history.push({ id, prev });
-      applyPaint(t);
+      /* 基准必须在改 fills **之前**落盘，否则基准 = 改后的值，「手工改 N 处」永远为 0 */
+      ensureBaseEdit(t);
+      const autoBefore = isAutoBase(t, id);
+      const label = '填色 · ' + regionKindLabel(t, id);
+      withHistory(label, () => {
+        if (color === 'none') delete t.fill.fills[id];
+        else t.fill.fills[id] = color;
+        fillHistoryPush(t, {
+          id, prev, next: color === 'none' ? 'none' : color, label, autoBefore,
+        });
+        applyPaint(t);
+      }, { merge: true });
     },
 
-    onFillUndo() {
-      const t = editFillTarget(); if (!t) return;
-      const last = t.fill.history && t.fill.history.pop();
+    /* 兼容旧调用点：手势入口一律走 onFillPickAt */
+    onFillPick(p) {
+      return handlers.onFillPickAt(p, {});
+    },
+
+    onFillUndo(itemId) {
+      const t = itemId ? patternById(itemId) : editFillTarget(); if (!t) return;
+      const last = fillHistoryPop(t);
       if (!last) { NS.ui.toast('没有可撤销的填色操作', 'warn'); return; }
-      if (last.prev == null) delete t.fill.fills[last.id];
-      else t.fill.fills[last.id] = last.prev;
-      applyPaint(t);
+      withHistory('填色·撤销', () => {
+        if (last.prev == null) delete t.fill.fills[last.id];
+        else t.fill.fills[last.id] = last.prev;
+        applyPaint(t);
+      }, { merge: true });
     },
 
-    onFillClear() {
-      const t = editFillTarget(); if (!t) return;
+    onFillClear(itemId) {
+      const t = itemId ? patternById(itemId) : editFillTarget(); if (!t) return;
       if (!NS.regionFill.fillCount(t.fill.fills)) {
         NS.ui.toast('当前没有填色', 'warn');
         return;
       }
-      t.fill.fills = {};
-      t.fill.history = [];
-      t.fill.auto = null;
-      applyPaint(t);
+      withHistory('清空全部填色', () => {
+        t.fill.fills = {};
+        t.fill.history = [];
+        t.fill.auto = null;
+        applyPaint(t);
+      });
       NS.ui.toast('已清空全部填色', 'ok');
     },
 
@@ -3745,6 +3944,62 @@
         t.fill.auto = null;
         applyPaint(t);
       });
+    },
+
+    /* 全部还原为自动配色：把 fills 退回基准（手改留在历史里可再撤回） */
+    onFillRevertToAuto(itemId) {
+      const t = itemId ? patternById(itemId) : editFillTarget(); if (!t) return;
+      const a = t.fill.auto;
+      if (!a) { NS.ui.toast('当前没有自动配色可还原', 'warn'); return; }
+      const base = a.baseEdit || autoBaseFromHistory(t);
+      if (!base || !Object.keys(base).length) {
+        NS.ui.toast('没有可还原的自动配色基准（可先「重新套用」）', 'warn');
+        return;
+      }
+      if (!fillAutoEditedIds(t).length) { NS.ui.toast('没有手工改动需要还原', 'warn'); return; }
+      withHistory('还原为自动配色', () => {
+        t.fill.fills = Object.assign({}, base);
+        /* 还原后基准 = 已还原的这批颜色本身（而不是置 null）：
+         * 置 null 会让 fillAutoEditedIds 回落到从历史上限推断，把刚还原的区域又算成"手工改"。 */
+        t.fill.auto.baseEdit = Object.assign({}, t.fill.fills);
+        applyPaint(t);
+      });
+      NS.ui.toast('已还原为自动配色的颜色（可撤销）', 'ok');
+    },
+
+    /* 重新套用：按当前方案与亮度重跑 colorize（覆盖手改，1 条历史）。sig 失配时也用它修复。 */
+    onAutoColorReapply(itemId) {
+      const t = itemId ? patternById(itemId) : editFillTarget(); if (!t) return;
+      const a = t.fill.auto;
+      if (!a) { NS.ui.toast('当前没有自动配色可重新套用', 'warn'); return; }
+      if (!NS.colorize) { NS.ui.toast('自动配色模块未加载', 'warn'); return; }
+      const reg = t.region;
+      if (!reg || !reg.count) { NS.ui.toast('该图案没有可填的封闭区域', 'warn'); return; }
+      const scheme = NS.palettes && NS.palettes.byId(a.schemeId);
+      let res;
+      try {
+        res = NS.colorize.colorize({
+          regions: (t.regionGraph && t.regionGraph.regions) || [],
+          count: reg.count,
+          schemeId: a.schemeId,
+          seed: a.seed,
+          res: reg.res,
+          variant: a.variant,
+          svgSig: t.svgSig || '',
+        });
+      } catch (e) { res = null; }
+      if (!res || !res.fills) { NS.ui.toast('重新套用失败，请重试', 'warn'); return; }
+      withHistory('重新套用自动配色', () => {
+        t.fill.fills = res.fills;
+        t.fill.auto = Object.assign({}, a, {
+          variant: res.variant, sig: res.sig, baseEdit: null,
+        });
+        state.patternPanel.autoSig = res.sig;
+        applyPaint(t);
+      });
+      const vLabel = res.variant === 1 ? '（更浅）' : res.variant === 2 ? '（更深）' : '（均衡）';
+      NS.ui.toast('已重新套用：' + ((scheme && scheme.name) || a.schemeId) + vLabel
+        + '（手工改动已覆盖，可 Ctrl+Z 撤回）', 'ok');
     },
 
     /* ---- 自动配色（每图案一套，见方案 03 册） ---- */
@@ -3778,6 +4033,8 @@
         t.fill.fills = res.fills;
         t.fill.auto = {
           schemeId: sid, seed: res.seed, variant: res.variant, syncMat, sig: res.sig,
+          /* 基准懒拷贝：配色刚铺完即"基准 = 当前 fills"，由 ensureBaseEdit 在下一次手填前落盘 */
+          baseEdit: null,
         };
         state.patternPanel.autoSig = res.sig;
         applyPaint(t);
@@ -3816,7 +4073,7 @@
       withHistory('自动配色 · ' + label, () => {
         t.fill.fills = res.fills;
         t.fill.auto = Object.assign({}, t.fill.auto, {
-          variant: res.variant, sig: res.sig,
+          variant: res.variant, sig: res.sig, baseEdit: null,
         });
         state.patternPanel.autoSig = res.sig;
         applyPaint(t);
@@ -3843,6 +4100,32 @@
       sync();
       NS.ui.updateFill();
       NS.ui.toast('已取消自动配色标记（填色保留）', 'ok');
+    },
+
+    /* ---- 吸管取色（双入口共用）：右键临时吸管 与 「吸管」工具左键 ---- */
+
+    /* 只换当前色（fill.color + itemColor），**永不**写 fills / history：选色不是编辑。 */
+    sampleFillColor(t, id) {
+      if (!t || !id) return false;
+      const base = fillAutoBase(t) || {};
+      const cur = t.fill.fills[id] || base[id]
+        || (t.fill.color && t.fill.color !== 'none' ? t.fill.color : '#C0392B');
+      handlers.onFillColor(cur);
+      NS.ui.toast('已吸取颜色 ' + String(cur).toUpperCase()
+        + (t.fill.tool === 'eyedropper' ? '（继续点可连续取色）' : '（左键点击其他区域即可填入）'), 'ok');
+      return true;
+    },
+
+    /* 右键：填色态下的临时吸管（取完仍可继续填色）。
+     * preventDefault 必须放在**取点成功之后**，否则工具开着但点在图案外时
+     * 会连浏览器右键菜单一起吞掉，用户无法右键刷新。 */
+    onCanvasContextMenu(e) {
+      const t = editFillTarget();
+      if (!t || !fillToolActive(t)) return;          /* 工具未开：完全放行浏览器菜单 */
+      const pick = pickFillTarget(e.clientX, e.clientY);
+      if (pick.error) { toastFillPickError(pick.error, 'sample'); return; }
+      e.preventDefault();
+      handlers.sampleFillColor(t, pick.id);
     },
 
     /* ---- 图案作用域（材质/纹路 跟随整体 ↔ 独立） ---- */
@@ -3906,7 +4189,25 @@
      *   2) 填色工具开着 → 填色（目标恒为 editFillTarget()，不是画布命中项）
      *   3) 命中图案 → 选中该图案并切「单项编辑」（点谁就改谁）；若浮窗开着某个图案则目标同步跟过去
      *   4) 点空白 → 保持原选中与编辑目标不变（二期 Q2 拍板） */
+    /* 画布左键分流（顺序即优先级）：
+     *   1) 工具模式（填色 / 吸管）→ **最高优先**：只要工具开着，左键就是工具，绝不是选区域。
+     *      注意 regionPickMode 在「填色」页签下恒为 true（见 onPatternPanelTab），
+     *      若把区域拾取放在它前面，工具分支会被永久遮蔽——点区域只会得到「已清空选择」。
+     *   2) 区域拾取模式 → 选区域，**不改面板目标**
+     *   3) 命中图案 → 选中该图案并切「单项编辑」（点谁就改谁）；若浮窗开着某个图案则目标同步跟过去
+     *   4) 点空白 → 保持原选中与编辑目标不变（二期 Q2 拍板） */
     onCanvasPick(p) {
+      /* 1) 工具优先（吸管必须先于填色：'eyedropper' 同样 `!== 'off'`，放后面会被误判成填色） */
+      const toolTarget = editFillTarget();
+      if (toolTarget && toolTarget.fill.tool === 'eyedropper') {
+        const pick = pickFillTarget(p.clientX, p.clientY);
+        if (pick.error) { toastFillPickError(pick.error, 'sample'); return; }
+        handlers.sampleFillColor(toolTarget, pick.id);   /* 保持在吸管态，可连续取色 */
+        return;
+      }
+      if (toolTarget && toolTarget.fill.tool === 'fill') { handlers.onFillPick(p); return; }
+
+      /* 2) 区域拾取 */
       if (state.regionPickMode) {
         const id = pickRegion(p.clientX, p.clientY);
         selectRegion(id, p.shiftKey);
@@ -3914,8 +4215,6 @@
         NS.ui.toast(id ? ('已选中区域 ' + (rg && rg.regions[id - 1] && (rg.regions[id - 1].name || id))) : '已清空选择', 'ok');
         return;
       }
-      const fillTarget = editFillTarget();
-      if (fillTarget && fillTarget.fill.tool !== 'off') { handlers.onFillPick(p); return; }
 
       const hit = topPatternAt(p.clientX, p.clientY);
       if (hit) {
@@ -3937,15 +4236,25 @@
       /* 空白点击：保持原选中与编辑目标 */
     },
 
-    /* 悬浮高亮：只在区域拾取模式下更新「当前图案」内的区域 hover。
+    /* 悬浮高亮：区域拾取模式 与 工具模式（填色/吸管）下都更新「当前图案」内的区域 hover。
+     * 工具模式也需要高亮——否则用户只能盲点，点偏了不知道该点哪里；
+     * 而 regionPickMode 只在『填色』页签下为真，点工具时恒为 false。
      * 悬浮是预览态，绝不能改写 activePatternId / patternEditTarget，
      * 否则鼠标划过别的图案时选中被劫持，随后的拖拽会改错对象。 */
     onHover(clientX, clientY) {
-      if (!state.regionPickMode) return;
-      const ap = activePattern();
-      if (!ap) return;
-      const id = pickRegion(clientX, clientY);
-      if (ap.selection.hover !== id) { ap.selection.hover = id; sync(); }
+      if (state.regionPickMode) {
+        const ap = activePattern();
+        if (!ap) return;
+        const id = pickRegion(clientX, clientY);
+        if (ap.selection.hover !== id) { ap.selection.hover = id; sync(); }
+        return;
+      }
+      /* 工具分支：与左键填色同一套取点，保证「悬停哪块就点哪块」 */
+      const t = editFillTarget();
+      if (!t || !fillToolActive(t)) return;
+      const pick = pickFillTarget(clientX, clientY);
+      const id = pick.error ? 0 : pick.id;
+      if (t.selection.hover !== id) { t.selection.hover = id; sync(); }
     },
 
     /* ---- 区域编辑（P1 区域级编辑）：本任务只暴露派发入口，T7 再接 UI ---- */
@@ -4345,6 +4654,8 @@
     };
     // 画布取点分流（填色/区域选中）+ 悬浮高亮
     NS.renderer.onPick = handlers.onCanvasPick;
+    /* 右键临时吸管（填色态）：renderer 只把事件转成坐标回调，不判断业务 */
+    NS.renderer.onContextMenu = handlers.onCanvasContextMenu;
     NS.renderer.onHover = handlers.onHover;
     // 图层交互：滚轮缩放当前图层 / 左键拖拽移动当前图层 / 相机适配取景
     NS.renderer.onLayerZoom = zoomLayersAt;
@@ -4414,6 +4725,14 @@
       if (NS.renderer && NS.renderer.syncFrameUniforms) NS.renderer.syncFrameUniforms(animClock > 0 ? animClock : undefined);
       return true;
     },
+    /* 填色/吸管只读调试面（测试与自动化冒烟用） */
+    pickFillTarget,
+    uvToRegionId,
+    fillToolActive,
+    fillAutoEditedIds,
+    fillAutoBase,
+    fillSigMatches,
+    historyStacks: () => (history ? history._stacks() : null),
   };
 
   /* 回归脚本 / 控制台使用的公开面：与模块内部同名，供 scripts/text-light-regression.mjs 调用。

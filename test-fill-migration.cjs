@@ -71,9 +71,24 @@ ok(/id="shape-tab-compose"/.test(html) && /id="shape-tab-fill"/.test(html), '两
 const IDS = ['btn-fill-tool', 'fill-color', 'fill-color-val', 'fill-schemes', 'fill-swatches',
   'btn-fill-none', 'btn-fill-undo', 'btn-fill-clear', 'fill-status'];
 for (const id of IDS) ok(new RegExp('id="' + id + '"').test(html), 'id 保留：' + id);
-const pick = (main.match(/onFillPick\(p\) \{[\s\S]*?\n    \},/) || [])[0] || '';
-ok(pick.length > 0 && !/topPatternAt\(/.test(pick), 'onFillPick 不取画布命中项（F8）');
-ok(/const t = editFillTarget\(\);/.test(pick), 'onFillPick 目标 = editFillTarget()（F9）');
+/* F8/F9（2026-12-02 改写为行为断言）：
+ * 一期用源码正则锁 onFillPick 的方法体形状；填色续写方案把取点抽成
+ * pickFillTarget / onFillPickAt 后方法体必然变形，故改为断言**语义**：
+ * 目标恒为 editFillTarget()、绝不按画布命中项（topPatternAt）决定目标。 */
+const pickAt = (main.match(/onFillPickAt\(p, opts\) \{[\s\S]*?\n    \},/) || [])[0] || '';
+ok(pickAt.length > 0, 'main 含 onFillPickAt（手工填色唯一入口）');
+ok(pickAt.length > 0 && !/topPatternAt\(/.test(pickAt), 'onFillPickAt 不取画布命中项（F8）');
+ok(/const pick = pickFillTarget\(/.test(pickAt), 'onFillPickAt 经 pickFillTarget 取点（F9）');
+const picker = (main.match(/function pickFillTarget\([\s\S]*?\n  \}/) || [])[0] || '';
+ok(picker.length > 0 && /const t = editFillTarget\(\)/.test(picker),
+  'pickFillTarget 的目标 = editFillTarget()（F9b）');
+ok(picker.length > 0 && !/topPatternAt\(/.test(picker), 'pickFillTarget 不取画布命中项（F9c）');
+const wrapStart = main.indexOf('onFillPick(p) {');
+ok(wrapStart > 0 && /onFillPickAt\(p/.test(main.slice(wrapStart, wrapStart + 200)),
+  'onFillPick 是 onFillPickAt 的薄封装（旧调用点仍可用）');
+/* 工具态三态：'off' | 'fill' | 'eyedropper'（2026-12-02 吸管双入口） */
+ok(/function fillToolActive\(/.test(main) && /'eyedropper'/.test(main),
+  '填色工具态为三态（含 eyedropper）');
 ok(/onPatternPanelTab\(tab\) \{/.test(main), 'main 含 onPatternPanelTab');
 ok(!/onParam\('regionPickMode'/.test(ui), "ui.js 不再直写 onParam('regionPickMode')（F10）");
 ok(!/let currentSchemeId/.test(ui), 'UI 不再自持方案页签状态（真源在 state.patternPanel）');

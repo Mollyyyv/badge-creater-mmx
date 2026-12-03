@@ -1073,10 +1073,18 @@ void main() {
               <button type="button" class="btn" id="btn-auto-color-cancel" style="margin-left:auto">取消自动配色</button>
             </div>
             <div class="fill-hint" id="auto-color-status">选择方案即一键填满该图案的全部可填区域，相邻区域尽量不同色（可撤销）。</div>
+            <!-- 自动配色之后的可逆操作：重新套用（覆盖手改）/ 全部还原（退回配色色） -->
+            <div class="btn-row auto-color-actions" id="auto-color-actions">
+              <button type="button" class="btn" id="btn-auto-color-reapply"
+                      title="按当前方案与亮度重新铺满全部区域（会覆盖手工改动，可撤销）">重新套用</button>
+              <button type="button" class="btn" id="btn-fill-reset-to-auto"
+                      title="把手工改过的区域退回自动配色的颜色（可撤销）">全部还原为配色</button>
+            </div>
 
             <div class="sec-subtitle">手工填色</div>
-            <div class="btn-row">
-              <button class="btn" id="btn-fill-tool" style="flex:1">填色</button>
+            <div class="btn-row" id="fill-tool-row">
+              <button class="btn" id="btn-fill-tool" title="填色：左键点封闭区域填入当前颜色；右键可临时吸色">填色</button>
+              <button class="btn" id="btn-fill-eyedropper" title="吸管：左键点任意区域吸取它的颜色（不修改填色）；快捷键 I">吸管</button>
             </div>
             <div class="fill-hint" id="fill-hint">开启后在画布上点击线条围合的内部即可填色；拖拽可移动图案层。</div>
             <div class="ctrl-row">
