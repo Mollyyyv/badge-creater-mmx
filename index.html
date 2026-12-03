@@ -897,7 +897,8 @@ void main() {
 <body>
 <div class="app">
   <!-- 启动失败出口：脚本加载失败 / 模块缺失 / WebGL 不可用时在此点名，避免只剩一句 TypeError -->
-  <div id="boot-error" class="boot-error" role="alert" hidden></div>
+  <div id="add-menu" class="add-menu" hidden role="menu" aria-label="版式预设"></div>
+<div id="boot-error" class="boot-error" role="alert" hidden></div>
   <header class="topbar">
     <button class="btn ghost nav-back" id="btn-back" title="返回砺安平台">‹ 返回砺安平台</button>
     <div class="brand">徽章渲染工作台<span class="brand-sub">砺安 · 徽章伪 3D</span></div>
@@ -1380,14 +1381,14 @@ void main() {
 <div id="text-anchor-sliders"></div>
           <div class="ctrl-row">
             <span class="lbl">布局</span>
-            <select id="sel-text-layout" style="flex:1" title="版式预设 = 新建一个图层；布局 = 修改当前框">
-              <optgroup label="版式预设（新建图层）">
-                <option value="preset:preset-v2-title-arch">主标题弧排</option>
-                <option value="preset:preset-v2-sub-straight">副标题直排</option>
-                <option value="preset:preset-v2-ring-brand">环字品牌名</option>
-                <option value="preset:preset-v2-year-diagonal">年份斜排</option>
-                <option value="preset:preset-v2-outline-emphasis">描边强调</option>
-                <option value="preset:preset-v2-min-flat">极简平涂</option>
+            <select id="sel-text-layout" style="flex:1" title="选择任一版式，套用到当前选中的文本框">
+              <optgroup label="版式（套用到当前框）">
+                <option value="preset-v2-title-arch">主标题弧排</option>
+                <option value="preset-v2-sub-straight">副标题直排</option>
+                <option value="preset-v2-ring-brand">环字品牌名</option>
+                <option value="preset-v2-year-diagonal">年份斜排</option>
+                <option value="preset-v2-outline-emphasis">描边强调</option>
+                <option value="preset-v2-min-flat">极简平涂</option>
               </optgroup>
               <optgroup label="布局（修改当前框）">
                 <option value="layout:straight">直排</option>
@@ -1668,6 +1669,7 @@ window.__bootScriptError = (function () {
 <script src="js/context-menu.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/layer-stack.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/text-gesture.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/add-menu.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/selection-overlay.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/text-float-panel.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/region-fill.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>

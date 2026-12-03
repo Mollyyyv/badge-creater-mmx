@@ -669,7 +669,16 @@
     getState = opts.getState;
     handlers = opts.handlers;
     const add = $('btn-layer-new-text');
-    if (add) add.addEventListener('click', () => handlers.onAddTextLayer(null));
+    if (add) {
+      /* 点击 = 原来的默认行为（建一个空白文本层） */
+      add.addEventListener('click', () => handlers.onAddTextLayer(null));
+      /* 悬停 = 弹出 11 项版式菜单，点项即按该预设新建层（2026-12-03） */
+      if (NS.addMenu && handlers.onAddTextLayerWithPreset) {
+        NS.addMenu.attach(add,
+          () => (handlers.getTextPresetMenu ? handlers.getTextPresetMenu() : []),
+          id => handlers.onAddTextLayerWithPreset(id));
+      }
+    }
     const more = $('btn-layer-more');
     if (more) more.addEventListener('click', () => handlers.onAddTextLayer(null));
     render();

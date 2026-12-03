@@ -738,9 +738,18 @@
     const addLayerBtn = $('btn-text-new');
     if (addLayerBtn) addLayerBtn.addEventListener('click', () => handlers.onAddTextLayer(null));
     const addBoxBtn = $('btn-text-add-box');
-    if (addBoxBtn) addBoxBtn.addEventListener('click', () => {
-      if (state.textSelection) handlers.onAddTextBox(state.textSelection);
-    });
+    if (addBoxBtn) {
+      /* 点击 = 原来的默认行为（在当前层加一个空白框） */
+      addBoxBtn.addEventListener('click', () => {
+        if (state.textSelection) handlers.onAddTextBox(state.textSelection);
+      });
+      /* 悬停 = 弹出 11 项版式菜单，点项即按该预设新建框（2026-12-03） */
+      if (NS.addMenu && handlers.onAddTextBoxWithPreset) {
+        NS.addMenu.attach(addBoxBtn,
+          () => (handlers.getTextPresetMenu ? handlers.getTextPresetMenu() : []),
+          id => handlers.onAddTextBoxWithPreset(id));
+      }
+    }
     const delBtn = $('btn-text-del');
     if (delBtn) delBtn.addEventListener('click', () => { if (state.textSelection) handlers.onRemoveTextLayer(state.textSelection); });
     const upBtn = $('btn-text-up');
@@ -924,19 +933,20 @@
       if (r) r.addEventListener('input', fire);
       if (n) n.addEventListener('change', fire);
     };
-    /* 布局下拉（11 项，2026-12-03）：值带前缀区分两种语义。
-     *   preset:<id> → 新建一个图层（版式预设）
-     *   layout:<kind> → 修改当前框的 layoutMode
-     * 原 #layout-chips 的 5 个按钮与下拉完全重复，已删除。 */
+    /* 布局下拉（11 项）：**全部套用到当前选中的文本框**，不新建任何东西。
+     * 2026-12-03 三期：上一版里 6 个版式预设走"新建图层"，与用户要求冲突；
+     * 现统一为单一路径 —— 6 个预设用裸 id、5 种布局用 layout: 前缀，
+     * 由 main.applyPresetToBox 统一解析（它两张表都查）。 */
     $('sel-text-layout').addEventListener('change', e => {
-      const v = String(e.target.value || '');
-      if (v.startsWith('preset:')) {
-        if (handlers.onAddTextLayerPreset) handlers.onAddTextLayerPreset(v.slice(7));
-        /* 预设会新建并选中新图层：回显刷新为新框的 layout:<kind> */
-        updateTextPanel();
-      } else if (v.startsWith('layout:')) {
-        setP('layoutMode', v.slice(7));
+      const presetId = String(e.target.value || '');
+      const l = currentTextLayer();
+      const b = currentTextBox();
+      if (!l || !b) {
+        if (NS.ui && NS.ui.toast) NS.ui.toast('请先选中一个文本框', 'warn');
+        updateTextPanel();     /* 复位到当前实际布局 */
+        return;
       }
+      if (handlers.onApplyPresetToBox) handlers.onApplyPresetToBox(l.id, b.id, presetId);
     });
     const orientChips = $('text-orient-chips');
     if (orientChips) orientChips.addEventListener('click', e => {

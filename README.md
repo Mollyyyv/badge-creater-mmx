@@ -74,10 +74,16 @@
   - **量程修正**：「最大长度」滑块原为 `0..2`，而数据默认 48、上限 120——一拖就被压到 ≤2，「调大」失效。现改为 `0..120 step 1`，与 `CONST.maxDistCap` 一致。
   - 参数：`textShadow = {on, maxDist(0..120), alpha(0..0.8), color, offsetX/Y}`（旧 `len/maxLenRatio` 快照读取时自动换算）。
   - **已删除两个死控件**：「软度」（`shadowBlur`）与「材质字也投影」（`shadowLight`）——两者在全库**从未被读取**，其中「材质字也投影」按用户要求删除；材质字是否投影统一由**启用平涂阴影**控制。
-- **布局选择（2026-12-03 整合）**：`#sel-text-layout` 一个下拉涵盖 **11 种**，用两个 `optgroup` 区分语义：
-  - **版式预设（新建图层）**：主标题弧排 / 副标题直排 / 环字品牌名 / 年份斜排 / 描边强调 / 极简平涂 —— 值为 `preset:<id>`，选中即新建一个图层；
-  - **布局（修改当前框）**：直排 / 上弧线 / 下弧线 / 整圈环字 / 斜排 —— 值为 `layout:<kind>`，选中即改当前框的 `layoutMode`。
-  - 原「布局快捷 chip」与下拉完全重复、原 6 个预设按钮也与下拉重复，均已删除（全库 0 残留）。
+- **图层区「＋文本层 / ＋文本框」悬停版式菜单（2026-12-03）**：鼠标悬停这两个按钮 150ms，弹出含 **11 项**的版式菜单（6 个版式预设 + 5 种布局），点击任意一项即按该预设**新建**。移出后 200ms 才收起——这段延迟是给"从按钮移进菜单"留穿越时间，否则菜单会在鼠标到达前消失。
+  - `＋文本层` → 新建一个**文本层**（内含 1 个按预设初始化的框）并进入编辑态；**任何图层状态下都一样**（用户裁决：总是新建层）；
+  - `＋文本框` → 在当前文本层**新建一个框**（需先处于文本层，否则 toast 提示）；
+  - 两者新建后都是"选中 1 个框 + `layerMode='text'` + 光标在框内"，观感一致。
+  - 全应用只有一个 `#add-menu` 节点，两按钮共享（`js/add-menu.js`）。
+- **布局下拉 11 项全部「套用到当前框」（2026-12-03 三期）**：`#sel-text-layout` 的 11 项**都只修改当前选中的文本框**，不再新建任何图层。
+  - 6 个版式预设（值为裸 id）与 5 种布局（值为 `layout:<kind>`）走同一条 `applyPresetToBox` 路径。
+  - **只搬 20 个框级字段**（内容/字体/字号/字重/填充/描边/轮廓/阴影/材质/布局等），**不碰** 12 个字段（`rect`/`rotation`/`scale` 等几何、`name`/`z`/`id` 等身份）——套版式不会让框飞走或改掉图层属性。
+  - **不覆盖已有文字**：只有空框才写入预设的示例文案。
+  - 白名单必须**显式列出**：`defaultBox` 里的 `name`/`z` 与图层级 `name`/`z` 同名但语义不同（框名/框序 vs 图层名/层序），按名字排除会误伤。
 - **文本边界（画布全域）**：文本 atlas 覆盖**整个画布 0..1**，`compositeAtlas` 只按像素越界裁剪、不做内容裁剪；文本框可以跨越画布边缘（跨边部分照常渲染，只是画布外不可见）。视口丢失时画布右下角出现「定位到文字」胶囊，`fit` 取景自动并入文本包围盒。
 - **框随文字**：`fit='text'` 默认，字号/内容/布局变化后自动更新包围盒；手动缩放后仍保持 `fit='text'`（不把框当裁剪边界），固定框越界也会自动切回；
 - **旋转/缩放**：旋转按「起始角 + 增量」+ 真实 DOM 中心，抓任意点不跳角，Shift 15°；8 手柄缩放联动字号（角默认自由、Shift 等比；边手柄非等比时按 `stretchX/Y` 拉伸字形）；
@@ -124,7 +130,10 @@ node test-text-ramp-exec.cjs       # 把 GLSL 的 featureColor/ramp9 转译执�
 node test-text-materials-shape.cjs # 色数分布 [5,5,5,5,9,9,5] + STRIDE=9 + 重采样反例保护
 node test-text-float-panel.cjs     # 整块属性搬进浮窗：控件归属 + 白底静态断言 + 跟框/失选隐藏/多选隐藏
 node test-text-float-drag.cjs      # 浮窗拖动：跟手/3px 阈值/clamp/每框记忆/拖动中抑制相机回调/双击复位
-node test-text-layout-select.cjs   # 布局下拉 11 项 + optgroup 语义分组 + preset:/layout: 前缀分流
+node test-text-layout-select.cjs   # 布局下拉 11 项全部套用到当前框（不再新建）
+node test-add-menu.cjs             # 两按钮悬停 11 项菜单：150/200ms 时序、单节点复用、移入不消失
+node test-text-add-layer-modes.cjs # ＋文本层 四种图层状态都新建层，且新层恰好 1 框、进入编辑态
+node test-preset-apply-to-box.cjs  # 预设套框：20 字段白名单 + 12 字段不搬 + 不覆盖已有文字
 node test-text-material-sync-removed.cjs # 「同层/全部」全链路 0 残留 + 多选批量仍可用
 node test-text-atlas-matid.cjs     # atlas 产出每像素材质索引图 + 笔画半宽 halfWidthPx
 node test-text-filter-decouple.cjs # 文本 Pass 与图案 Pass 是两套独立 filter/uniform

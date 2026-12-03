@@ -1108,6 +1108,157 @@
     return layer;
   }
 
+  /* ================= 版式预设 → 框（2026-12-03） =================
+   *
+   * 三个入口：
+   *   addTextLayerWithPreset(id)          新建文本层（含 1 个按预设初始化的框）
+   *   addTextBoxWithPreset(id)            在当前文本层新建一个框
+   *   applyPresetToBox(layer, box, id)    把预设的框级字段套到**已有**框（不新建）
+   *
+   * 字段白名单为什么必须显式列出：
+   *   defaultBox 里有 name / z 两个字段，与**图层级**的 name / z 同名但语义不同
+   *  （框名/框序 vs 图层名/层序）。若按「排除图层字段名」判断，会把框自身的
+   *  name/z 误判为图层字段而漏搬，或反过来误改图层。故用显式两表，合计 32 项，
+   *  与 defaultBox 实际字段数一致（无遗漏、无交叠）。
+   */
+
+  /* 允许从预设搬运到框的字段（框级 / 版式语义） */
+  const BOX_PRESET_KEYS = [
+    'content', 'font', 'fontId', 'weight', 'fontSize', 'letterSpacing', 'lineHeight',
+    'align', 'valign', 'autoShrink', 'overflow', 'fill', 'stroke', 'outline',
+    'shadow', 'material', 'matId', 'gradBoost', 'heightOffset', 'layout',
+  ];
+  /* 明确不搬运：框的身份、几何、显隐、历史兼容 */
+  const NOT_MOVED_KEYS = [
+    'id', 'name', 'z', 'visible', 'locked',
+    'rect', 'fit', 'rotation', 'scale', 'stretchX', 'stretchY',
+    'legacy',
+  ];
+
+  /* 5 种布局：建模为「内建预设」，与 6 个版式预设同构，
+   * 这样「布局」下拉的 11 项走同一条 applyPresetToBox 路径，没有第二套分支。 */
+  const LAYOUT_PRESETS = [
+    { id: 'layout:straight', name: '直排', boxes: [{ layout: { kind: 'straight' } }] },
+    { id: 'layout:archUp', name: '上弧线', boxes: [{ layout: { kind: 'archUp' } }] },
+    { id: 'layout:archDown', name: '下弧线', boxes: [{ layout: { kind: 'archDown' } }] },
+    { id: 'layout:ring', name: '整圈环字', boxes: [{ layout: { kind: 'ring' } }] },
+    { id: 'layout:diagonal', name: '斜排', boxes: [{ layout: { kind: 'diagonal' } }] },
+  ];
+
+  /**
+   * 按 id 取预设的**首框 patch**。6 个版式预设与 5 种内建布局都能解析。
+   * @returns {object|null} patch（可含 BOX_PRESET_KEYS 中的任意字段）
+   */
+  function resolvePresetPatch(presetId) {
+    const id = String(presetId || '');
+    const lay = LAYOUT_PRESETS.find(x => x.id === id);
+    if (lay) return lay.boxes[0];
+    const pre = TEXT_PRESETS_V2.find(p => p.id === id);
+    if (pre && pre.boxes && pre.boxes[0]) return pre.boxes[0];
+    return null;
+  }
+
+  /** 把 patch 的框级字段写进 box（就地修改）。content 仅在框为空时写入。 */
+  function applyPatchToBox(box, patch) {
+    if (!box || !patch) return false;
+    for (const k of BOX_PRESET_KEYS) {
+      if (!(k in patch)) continue;
+      if (k === 'content') {
+        /* 不覆盖用户已输入的文字；只有空框才写入预设示例文案 */
+        if (!box.content) box.content = patch.content;
+        continue;
+      }
+      if (k === 'layout') {
+        box.layout = Object.assign({}, NS.textLayers.defaultBox('x').layout, box.layout || {}, patch.layout || {});
+        continue;
+      }
+      const v = patch[k];
+      box[k] = (v && typeof v === 'object') ? JSON.parse(JSON.stringify(v)) : v;
+    }
+    return true;
+  }
+
+  /**
+   * 新建文本层，其首框按 presetId 初始化；选中该框并进入编辑态。
+   *
+   * 三种图层状态下行为**完全相同**（用户 2026-12-03 裁决：总是新建层）：
+   *   ① 当前在某个文本层 ② 当前无文本层 ③ 当前在其他图层
+   * 因为本函数无条件 push 新层并切到 text 模式，与调用前的 layerMode 无关。
+   *
+   * @returns {object|null} 新建的文本层
+   */
+  function addTextLayerWithPreset(presetId) {
+    const patch = resolvePresetPatch(presetId);
+    if (!patch) { NS.ui.toast('未知版式：' + presetId, 'warn'); return null; }
+    if (state.textLayers.length >= TEXT_MAX) {
+      NS.ui.toast('文本图层最多 ' + TEXT_MAX + ' 层', 'warn');
+      return null;
+    }
+    const id = nextTextId();
+    const layer = NS.textLayers.defaultLayer(id);
+    /* 用自带的第一个框套预设（defaultLayer 本身就有 1 个框，不再新建第二个） */
+    const b0 = layer.boxes && layer.boxes[0];
+    if (!b0) { NS.ui.toast('新建文本层失败：无默认文本框', 'warn'); return null; }
+    applyPatchToBox(b0, patch);
+    NS.textLayers.clampLayer(layer);
+    layer.z = 10 + state.textLayers.length;
+    state.textLayers.push(layer);
+    state.textSelection = layer.id;
+    state.selectedBoxIds = [b0.id];
+    state.layerMode = 'text';
+    for (const pi of state.patternItems) pi.fill.tool = 'off';
+    NS.renderer.setFillMode(false);
+    if (NS.renderer.setLayerAlpha) NS.renderer.setLayerAlpha(1, 1);
+    refreshTextLayer(layer.id, true);
+    sync();
+    NS.ui.updateLayerBar();
+    NS.ui.updateTextPanel();
+    syncFloatPanel();
+    /* 与「＋文本框」观感一致的关键：聚焦输入框（addTextBox 已有此行为） */
+    if (NS.ui.focusTextEditor) NS.ui.focusTextEditor();
+    return layer;
+  }
+
+  /**
+   * 在当前文本层新建一个框，并用 presetId 初始化。
+   * @returns {object|null} 新建的框
+   */
+  function addTextBoxWithPreset(presetId) {
+    const patch = resolvePresetPatch(presetId);
+    if (!patch) { NS.ui.toast('未知版式：' + presetId, 'warn'); return null; }
+    const l = findTextLayer(state.textSelection);
+    if (!l) { NS.ui.toast('请先进入一个文本图层', 'warn'); return null; }
+    const box = addTextBox(l.id, patch);
+    return box;
+  }
+
+  /**
+   * 把预设的框级字段套到**已有**的框上（不新建任何东西）。
+   * 「布局」下拉的 11 项都走这里。
+   *
+   * 不搬运：id/name/z/visible/locked（身份显隐）、rect/fit/rotation/scale/stretchX/Y（几何）、
+   *          legacy —— 套版式不该让框飞走或改掉图层属性。
+   *
+   * @returns {boolean} 是否成功
+   */
+  function applyPresetToBox(layerId, boxId, presetId) {
+    const patch = resolvePresetPatch(presetId);
+    if (!patch) { NS.ui.toast('未知版式：' + presetId, 'warn'); return false; }
+    const l = findTextLayer(layerId);
+    if (!l) { NS.ui.toast('请先选中一个文本框', 'warn'); return false; }
+    const b = (l.boxes || []).find(x => x.id === boxId);
+    if (!b) { NS.ui.toast('请先选中一个文本框', 'warn'); return false; }
+    applyPatchToBox(b, patch);
+    NS.textLayers.clampBox(b);
+    syncLayerMirror(l);
+    refreshBox(l, b, true);
+    syncTextPass();
+    sync();
+    NS.ui.updateTextPanel();
+    syncFloatPanel();
+    return true;
+  }
+
   function addTextLayer(preset) {
     if (state.textLayers.length >= TEXT_MAX) {
       NS.ui.toast('文本图层最多 ' + TEXT_MAX + ' 层', 'warn');
@@ -3820,9 +3971,31 @@
 
     /* ---- 文本图层（独立第三类图层） ---- */
     onAddTextLayer(preset) { return withHistory('新建文本层', () => addTextLayer(preset || null)); },
+    /* 图层区两个「＋」按钮的悬停菜单项（6 个版式预设 + 5 种布局 = 11 项）。
+     * 只返回展示数据，不含任何副作用。 */
+    getTextPresetMenu() {
+      const out = [];
+      for (const p of TEXT_PRESETS_V2) {
+        out.push({ id: p.id, name: p.name, desc: p.desc || '' });
+      }
+      for (const L of LAYOUT_PRESETS) {
+        out.push({ id: L.id, name: L.name, desc: '布局 · 套用到文本框' });
+      }
+      return out;
+    },
+    /* 2026-12-03：图层区「＋文本层」「＋文本框」的悬停下拉 */
+    onAddTextLayerWithPreset(presetId) {
+      return withHistory('新建文本层（版式）', () => addTextLayerWithPreset(presetId));
+    },
+    onAddTextBoxWithPreset(presetId) {
+      return withHistory('新建文本框（版式）', () => addTextBoxWithPreset(presetId));
+    },
+    /* 「布局」下拉 11 项：套用到当前选中文本框，不新建任何东西 */
+    onApplyPresetToBox(layerId, boxId, presetId) {
+      return withHistory('套用版式', () => applyPresetToBox(layerId, boxId, presetId));
+    },
     /* 文字预设 v2（F1）：按 id 取预设 → 纯函数构造层 → 一次事务写入。
-     * 2026-12-03：原 getTextPresetsV2() 只服务于已删除的预设按钮，
-     * 现在预设统一走「布局」下拉（值 preset:<id> → 本函数），故一并移除。 */
+     * 2026-12-03：原 getTextPresetsV2() 只服务于已删除的预设按钮，故一并移除。 */
     onAddTextLayerPreset(presetId) {
       const pre = TEXT_PRESETS_V2.find(p => p.id === presetId);
       if (!pre) return null;
