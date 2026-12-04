@@ -335,7 +335,17 @@
   async function buildField(rows, N, maxHw, onProgress) {
     const field = new Float32Array(N * N);
     let inside = 0;
-    const yieldFrame = () => new Promise(r => setTimeout(r, 0));
+    /* 让出策略与 sdf.js#edt2dAsync 同款：累计满 25ms 时间片才 yield 一次。
+     * 旧写法每 64 行 new 一个 setTimeout(0)，被浏览器 4ms 下限 + 后台节流放大到数百 ms，
+     * 1024²/2048² 的描边 SDF 会因此从几百毫秒变成十几秒。 */
+    const SLICE_MS = 25;
+    const now = () => ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now());
+    let sliceStart = now();
+    const maybeYield = async () => {
+      if (now() - sliceStart < SLICE_MS) return;
+      await new Promise(r => setTimeout(r, 0));
+      sliceStart = now();
+    };
     for (let y = 0; y < N; y++) {
       const cands = rows[y];
       const off = y * N;
@@ -367,8 +377,8 @@
         if (f > 0) inside++;
         field[off + x] = f;
       }
-      if ((y & 63) === 63) {
-        await yieldFrame();
+      if ((y & 15) === 15) {
+        await maybeYield();
         if (onProgress) onProgress((y + 1) / N);
       }
     }

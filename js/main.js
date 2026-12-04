@@ -1030,7 +1030,12 @@
    * 为什么需要：refreshBox 只在"形状级脏"时才重烘，而 bakeBox 会在 layoutBox 里把
    * fit:'text' 的框 rect 改写成内容包围盒 —— 内容变短后 rect 变了、位图还是旧的大图；
    * 若该层不是当前激活层，就没有任何路径触发重烘，缩略图会把旧位图按新 rect 拉变形。
-   * 约束：不写历史、不调 sync()（否则会形成 sync → 缩略图 → 补烘 的循环），重入直接放弃。 */
+   * 约束：不写历史；重入直接放弃。
+   *
+   * **必须补一次重合成**：refreshBox 会把 state.textAtlas 置空（要求下次重建），
+   * 若这里只烘不合，图集就永久停在 null —— 表现为「打完字画布上却没有文字」，
+   * 导出随之也丢字。补的是 rebuildAtlas（只做 CPU 重合成 + 换纹理），不是 sync()，
+   * 因此不会形成 sync → 缩略图 → 补烘 的循环。 */
   let boxBakeBusy = false;
   /* 特征色表是否已上传到 GPU（材质表是静态的，上传一次就够） */
   let colorLutUploaded = false;
@@ -1042,35 +1047,49 @@
     if (!b) return null;
     boxBakeBusy = true;
     try {
-      return refreshBox(l, b, true) || null;
+      const out = refreshBox(l, b, true) || null;
+      if (state.textAtlas == null) rebuildAtlas();   /* 内容已失效 → 立即重合成，避免图集停在 null */
+      return out;
+    } catch (err) {
+      console.warn('[文本框] 补烘后重合成失败：', err);
+      return null;
     } finally {
       boxBakeBusy = false;
     }
   }
 
   /* 合成一张 RGBA → 单张纹理。签名未变复用旧纹理，零上传。
-   * 不再对非活动文本层做 ghost：未隐藏图层始终满透明度渲染，交互隔离只靠命中层。 */
+   * 不再对非活动文本层做 ghost：未隐藏图层始终满透明度渲染，交互隔离只靠命中层。
+   * 重入保护：ensureAtlasRes 在分辨率跨档时会 refreshBox → syncBoxBake → rebuildAtlas，递归一次即返回，
+   * 外层那次合并完成后图集已是最新。 */
+  let atlasBuilding = false;
   function rebuildAtlas(exclude) {
-    ensureAtlasRes();
-    const ex = typeof exclude === 'string' ? { boxId: exclude } : (exclude || null);
-    const res = state.textAtlasRes || TEXT_ATLAS_FALLBACK;
-    const out = NS.textBake.compositeAtlas(state.textLayers, state.boxBaked, res, {
-      exclude: ex,
-      buffer: state.atlasBuf,
-    });
-    state.atlasBuf = out.pixels;
-    const prev = state.textAtlas;
-    if (prev && prev.sig === out.sig) {
-      NS.renderer.setTextTexture(prev);
-      /* 签名不变只说明几何/内容没变；材质索引图可能仍在 prev 上（v2 恒产出），
-       * 但 prev.matId 属于上一轮 atlas，要确保它已绑上。 */
-      syncAtlasMatId(prev);
-      return prev;
+    if (atlasBuilding) return state.textAtlas;
+    atlasBuilding = true;
+    try {
+      ensureAtlasRes();
+      const ex = typeof exclude === 'string' ? { boxId: exclude } : (exclude || null);
+      const res = state.textAtlasRes || TEXT_ATLAS_FALLBACK;
+      const out = NS.textBake.compositeAtlas(state.textLayers, state.boxBaked, res, {
+        exclude: ex,
+        buffer: state.atlasBuf,
+      });
+      state.atlasBuf = out.pixels;
+      const prev = state.textAtlas;
+      if (prev && prev.sig === out.sig) {
+        NS.renderer.setTextTexture(prev);
+        /* 签名不变只说明几何/内容没变；材质索引图可能仍在 prev 上（v2 恒产出），
+         * 但 prev.matId 属于上一轮 atlas，要确保它已绑上。 */
+        syncAtlasMatId(prev);
+        return prev;
+      }
+      state.textAtlas = out;
+      NS.renderer.setTextTexture(out);   /* 主纹理与 matId 一起绑（renderer 内部处理 out.matId） */
+      state.atlasMatId = out.matId || null;
+      return out;
+    } finally {
+      atlasBuilding = false;
     }
-    state.textAtlas = out;
-    NS.renderer.setTextTexture(out);   /* 主纹理与 matId 一起绑（renderer 内部处理 out.matId） */
-    state.atlasMatId = out.matId || null;
-    return out;
   }
 
   /* 签名复用路径专用：主纹理没重建，但 matId 索引图仍需确保已绑上。 */
@@ -1119,6 +1138,45 @@
     return out;
   }
 
+  /**
+   * 文本 Pass 的全部可调 uniform（**唯一来源**，预览 syncTextPass 与导出 exportJob 共用）。
+   *
+   * 历史教训：导出侧曾自行调用 textMatUniforms 并写死 aaPx/time，而文本片元读的是
+   * uMatOn/uStrokeHalfPx/uGradStrength/uGradContrast/uGradBias/uLightDir2 ——
+   * 导出文字因此用的是「默认渐变参数 + 冻结的光向」，与画布不一致。
+   * 现在两边都只从这里取，改一处即两边同时改。
+   *
+   * @param {number[]} [lightDir] 已归一化的光向（缺省取渲染器当前光向）
+   * @returns {{grad:object, shadow:object}}
+   */
+  function textPassUniforms(lightDir) {
+    const gm = currentGradientParams();
+    const sp = NS.textShadow.params(state.textShadow);
+    const ld = (Array.isArray(lightDir) && lightDir.length === 3)
+      ? lightDir
+      : ((NS.renderer.currentLightDir && NS.renderer.currentLightDir())
+        || NS.lighting.lightDirFromPointer(state.light.px, state.light.py));
+    return {
+      grad: {
+        matOn: state.textMatOn !== false,
+        halfPx: gm.halfPx,
+        strength: gm.strength,
+        contrast: gm.contrast,
+        bias: gm.bias,
+        unlit: state.unlit,
+        /* 阴影方向必须与渲染器 tick 下发的光向同源（provider），否则拖光照时阴影不动 */
+        lightDir: ld,
+      },
+      shadow: {
+        on: !!sp.on,
+        maxDistPx: sp.maxDistPx,
+        alpha: sp.alpha,
+        color: sp.color,
+        offsetUv: sp.offsetUv
+      },
+    };
+  }
+
   /* 把文本层栈同步到文本 Pass：可见层列表 → uTextOn；像素走 rebuildAtlas */
   function syncTextPass() {
     if (!NS.renderer || !NS.renderer.textUniforms) return;
@@ -1131,29 +1189,14 @@
     }
     const slots = NS.shader.syncTextLayers(u, state.textLayers);
     state.shaderTextSlots = slots;
-    /* 文本阴影：单层灰色复制偏移，在唯一的文本 uniform 汇点下发。
-     * 参数换算（旧 maxLenRatio/len → maxDist）在 NS.textShadow.params（纯函数）。 */
-    const sp = NS.textShadow.params(state.textShadow);
-    u.uTextShadowOn = sp.on ? 1 : 0;
-    u.uTextShadowMaxDist = sp.maxDistPx;
-    u.uTextShadowAlpha = sp.alpha;
-    u.uTextShadowColor = sp.color;
-    u.uTextShadowOffset = sp.offsetUv;
-    /* 文本渐变参数（2026-12-03 v2）：材质总开关 + 笔画半宽 + 立体强度/对比/偏移。
-     * 取代旧的 textMatUniforms（它写的是 v1 已有的 uTextMatOn/uTextNormalKernel，
-     * 这两个字段在 v2 独立文本片元里已不存在）。 */
-    const gm = currentGradientParams();
-    NS.shader.syncTextGradientUniforms(u, {
-      matOn: state.textMatOn !== false,
-      halfPx: gm.halfPx,
-      strength: gm.strength,
-      contrast: gm.contrast,
-      bias: gm.bias,
-      unlit: state.unlit,
-      /* 阴影方向必须与渲染器 tick 下发的光向同源（provider），否则拖光照时阴影不动 */
-      lightDir: (NS.renderer.currentLightDir && NS.renderer.currentLightDir())
-        || NS.lighting.lightDirFromPointer(state.light.px, state.light.py),
-    });
+    /* 文本 Pass 的参数（渐变 + 阴影）一律来自 textPassUniforms（唯一来源，导出同源） */
+    const tp = textPassUniforms();
+    NS.shader.syncTextGradientUniforms(u, tp.grad);
+    u.uTextShadowOn = tp.shadow.on ? 1 : 0;
+    u.uTextShadowMaxDist = tp.shadow.maxDistPx;
+    u.uTextShadowAlpha = tp.shadow.alpha;
+    u.uTextShadowColor = tp.shadow.color;
+    u.uTextShadowOffset = tp.shadow.offsetUv;
     if (!slots.length) {
       state.textAtlas = null;
       NS.renderer.setTextTexture(null);
@@ -2839,7 +2882,145 @@
     return ext;
   }
 
-  /* ================= 图层交互 ================= */
+  /* ================= 导出配方（所见即所得的唯一装配点） ================= */
+
+  /**
+   * 相机取景模型（预览与导出同一来源）。
+   *
+   * **铁律**：导出的相机不得复用「预览画布此刻的 viewScale/viewOffset」。
+   * 那组数值是按画布容器（例如 926×847 非正方形）算出来的；导出视口是 res×res 正方形，
+   * 直接套用会把「按容器高度适配」的缩放带进正方形，导致上下被裁、主体偏大。
+   * 导出必须在**正方形视口**上用同一套公式重算，再叠加用户的缩放/平移意图（仅 canvas 档）。
+   *
+   * @param {object} [o]
+   * @param {number} [o.res]      导出分辨率（缺省 = 画布口径）
+   * @param {number} [o.sdfRes]   本次渲染的 SDF 边长（导出时按档位传入）
+   * @param {'canvas'|'crop'} [o.range]
+   * @param {number[]} [o.extent] 内容包围盒（缺省用 layerExtent()）
+   * @returns {object} { viewScale, viewOffset, aaPx, display, posX, posY }
+   */
+  function viewModelFor(o) {
+    const opt = o || {};
+    const res = opt.res;
+    const range = opt.range === 'canvas' ? 'canvas' : 'crop';
+    const rect = opt.extent || layerExtent();
+    if (res) {
+      /* 导出：正方形视口 + 与预览同一套 fitDisplay/uniformFromGeometry（NS.viewModel.forExport） */
+      const v = NS.viewModel.forExport(rect, res, opt.sdfRes || res);
+      if (range !== 'canvas') return v;
+      /* canvas 档：在正方形视口上叠加用户的相机缩放（画布上是「以画布中心为锚」的缩放） */
+      const zoom = Math.max(0.15, Math.min(24, Number(NS.renderer && NS.renderer.zoom) || 1));
+      if (Math.abs(zoom - 1) < 1e-6) return v;
+      const scale = [v.viewScale[0] * zoom, v.viewScale[1] * zoom];
+      /* 画布中心保持不动：徽章 UV 中心映射到的屏幕位置不变 → offset' = 0.5 − 0.5·scale' */
+      return Object.assign({}, v, {
+        viewScale: scale,
+        viewOffset: [0.5 - 0.5 * scale[0], 0.5 - 0.5 * scale[1]],
+      });
+    }
+    /* 画布口径：直接取渲染器此刻的相机数值（含用户 zoom / 平移），再补 AA */
+    const v = NS.renderer && NS.renderer.getViewUniforms ? NS.renderer.getViewUniforms() : null;
+    if (!v) return NS.viewModel.compute({ viewport: { w: 1, h: 1 }, rect, sdfRes: 1024 });
+    const sdfRes = (NS.renderer.sdfInfo && NS.renderer.sdfInfo.res) || 1024;
+    return {
+      viewScale: v.scale,
+      viewOffset: v.offset,
+      aaPx: NS.renderer.aaPx,
+      display: v.scale[0] * (NS.renderer.wrapEl ? NS.renderer.wrapEl.clientWidth : 1),
+      posX: 0, posY: 0,
+      sdfRes,
+    };
+  }
+
+  /**
+   * 抓取「导出配方」：在点击导出的瞬间把预览正在用的相机、光向、时间、
+   * 文本 Pass 参数、图层显隐与调试视图一次性快照，交给 exporter 直接消费。
+   *
+   * 为什么必须这样做：exporter 是一条独立的离屏管线，任何「它自己从 state 推导」的量
+   * （光向、AA、时间、文本渐变、调试视图）都会与实时 tick 已经下发给画布的值产生漂移。
+   *
+   * @param {{res:number, sdfRes:number, range?:string, extent?:number[], baseOut?:object}} o
+   */
+  function exportJob(o) {
+    const opt = o || {};
+    const range = opt.range === 'canvas' ? 'canvas' : 'crop';
+    /* 取景包围盒：优先用 exporter 在拿到真实底板后回算的 ext；否则用预览的联合包围盒 */
+    const extentOfBase = (baseOut) => exportExtent(baseOut || null);
+    const job = {
+      range,
+      res: opt.res,
+      refresh(next) {
+        const o2 = next || {};
+        if (o2.res) job.res = o2.res;
+        const res = job.res;
+        /* sdfRes 决定 AA 与纹理采样密度；缺省按 §4.3 档位（>2048 的 SDF 以 2048 生成） */
+        const sdfRes = o2.sdfRes || (res > 2048 ? 2048 : res);
+        const ext = (o2.extent) || extentOfBase(o2.baseOut);
+        /* canvas 档复刻当前相机的缩放意图（在正方形视口上重算），crop 档用适配视图 */
+        const v = viewModelFor({ extent: ext, res, sdfRes, range });
+        job.view = Object.assign({}, v, {
+          aaPx: NS.viewModel.aaFromDensity(sdfRes, res),
+          sdfRes,
+        });
+        job.extent = ext;
+        job.sdfRes = sdfRes;
+        /* 光向：与 renderer.tick 同一 provider（含光照动画的临时光向） */
+        const lit = lightProviderCtx();
+        const dir = lit.lightDir;
+        job.frame = {
+          lightDir: dir,
+          fillDir: lit.fillDir,
+          time: exportTimeNeeds() ? exportClock() : 0,
+          aaPx: job.view.aaPx,
+        };
+        job.textPass = textPassUniforms(dir);
+        return job;
+      },
+      worldTransform: patternWorldTransform,
+      resolveItem: it => ({
+        mat: effectiveMaterial(it),
+        tex: effectiveTex(it),
+        matPriority: effectiveMatPriority(it),
+      }),
+      colorizeMatOf,
+      flags: exportFlags(),
+      textAtlasRes: state.textAtlasRes || TEXT_ATLAS_FALLBACK,
+      previewBaked: state.boxBaked || null,
+    };
+    job.refresh({ res: opt.res, sdfRes: opt.sdfRes, extent: opt.extent, baseOut: opt.baseOut });
+    return job;
+  }
+
+  /* 材质是否依赖 uTime（全息幻彩 / 光照动画）——与 renderer.setTimeNeedsProvider 同一判据 */
+  function exportTimeNeeds() {
+    if (animClock > 0) return true;
+    if (state.mat && state.mat.hueShiftSpeed > 0) return true;
+    return state.patternItems.some(p => {
+      const m = effectiveMaterial(p);
+      return !!(m && m.hologram && m.hueShiftSpeed > 0);
+    });
+  }
+
+  /* 导出取「导出瞬间」的预览时钟（与 tick 同源），保证全息色相与画面一致 */
+  function exportClock() {
+    if (animClock > 0) return animClock;
+    if (NS.renderer.currentTime) return NS.renderer.currentTime();
+    return performance.now() / 1000;
+  }
+
+  /* 图层显隐 + 调试视图，口径与 sync()/renderStateSnapshot() 完全一致 */
+  function exportFlags() {
+    const dbg = state.baseDebug || 0;
+    return {
+      unlit: state.unlit ? 1 : 0,
+      debug: state.debug ? 1 : 0,
+      baseDebug: dbg,
+      textVisible: state.textVisible !== false,
+      baseVisible: state.baseVisible !== false,
+      patternVisible: dbg !== 1 && dbg !== 2,
+      baseShown: !!(state.baseVisible !== false && state.base.enabled) && dbg !== 3,
+    };
+  }
 
   /* 当前模式下的可操作变换对象（拖拽 / 滚轮作用的真实对象，二维可写）：
    *  整体层：图案组 + 底板（联合变换）
@@ -2856,12 +3037,18 @@
 
   /* 图案栈联合包围盒（徽章 UV）：各项自身 extent 按各自世界变换取并集。
    * 注意「可见」口径：只算 visible !== false 且已生成 SDF 的项 —— 与渲染器实际画出来的项一致，
-   * 否则尚未建好 SDF 的图案会把相机推开，导致「画布空一块但取景变大」。 */
+   * 否则尚未建好 SDF 的图案会把相机推开，导致「画布空一块但取景变大」。
+   * 半径口径：用该项 SDF 的真实内容半径 badgeRadiusPx/res（与 layer-frame.sdfRadius、
+   * 虚线框、缩放同一口径），而不是固定 0.5 —— 固定 0.5 会把取景放宽 1/0.435 ≈ 2.3 倍，
+   * 导出图主体随之变小（这正是「导出与画布不一致」的一个来源）。 */
   function patternStackExtent() {
     let e = null;
     for (let i = 0; i < state.patternItems.length; i++) {
       if (!patternShown(i)) continue;
-      const x = NS.renderer.extentOf(patternWorldTransform(state.patternItems[i]), 0.5);
+      const it = state.patternItems[i];
+      const r = (NS.layerFrame && NS.layerFrame.sdfRadius)
+        ? NS.layerFrame.sdfRadius(it.sdf) : 0.5;
+      const x = NS.renderer.extentOf(patternWorldTransform(it), r);
       if (!x) continue;
       e = e ? [Math.min(e[0], x[0]), Math.min(e[1], x[1]), Math.max(e[2], x[2]), Math.max(e[3], x[3])] : x;
     }
@@ -3675,22 +3862,19 @@
       const res = document.getElementById('sel-export-res');
       const bg = document.getElementById('sel-export-bg');
       const q = document.getElementById('sel-export-quality');
+      const rangeEl = document.getElementById('sel-export-range');
+      const size = res ? Number(res.value) : state.exportRes;
+      const range = rangeEl && rangeEl.value === 'canvas' ? 'canvas' : 'crop';
+      /* 配方必须在点击的同一时刻抓取（此时画布已同步到最新状态），
+       * 之后 exporter 只消费它、不再从 state 推导任何画面参数。 */
+      const job = exportJob({ res: size, range });
       NS.exporter.exportPng(state, {
         format: fmt ? fmt.value : 'png',
-        size: res ? Number(res.value) : state.exportRes,
+        size,
         background: bg ? bg.value : 'transparent',
         quality: q ? Number(q.value) : 0.92,
-      }, {
-        extentOf: exportExtent,
-        worldTransform: patternWorldTransform,
-        /* 逐图案作用域解析（预览 syncPatterns 用同一组函数，保证导出一致） */
-        resolveItem: it => ({
-          mat: effectiveMaterial(it),
-          tex: effectiveTex(it),
-          matPriority: effectiveMatPriority(it),
-        }),
-        colorizeMatOf,
-      });
+        range,
+      }, job);
     },
 
     /* 模式切换：重建几何 + 300ms 防抖全量重算（文档 3.2.2）。
@@ -4550,6 +4734,7 @@
       ['textLayers', () => !!(NS.textLayers && typeof NS.textLayers.serialize === 'function')], 'js/text-layers.js',
       ['textBake', () => !!(NS.textBake && typeof NS.textBake.compositeAtlas === 'function')], 'js/text-bake.js',
       ['layerFrame', () => !!(NS.layerFrame && typeof NS.layerFrame.frameRect === 'function')], 'js/layer-frame.js',
+      ['viewModel', () => !!(NS.viewModel && typeof NS.viewModel.forExport === 'function')], 'js/view-model.js',
       ['exporter', () => !!(NS.exporter && typeof NS.exporter.exportPng === 'function')], 'js/exporter.js',
       ['help', () => !!NS.help], 'js/help.js',
       ['palettes', () => !!NS.palettes], 'js/palettes.js',
@@ -4741,6 +4926,10 @@
   NS.applyParam = applyParam;
   NS.lightDirFromPointer = (px, py) => NS.lighting.lightDirFromPointer(px, py);
   NS.exportExtent = exportExtent;
+  /* 导出配方与相机模型的只读出口（回归脚本 / 控制台用） */
+  NS.exportJob = exportJob;
+  NS.viewModelFor = viewModelFor;
+  NS.exportFlags = exportFlags;
   NS.litDebug = { lightProviderCtx, textNeedsLocate };
   /* 只读状态访问（启动诊断浮层 / 控制台排查用） */
   NS.getState = () => state;

@@ -17,6 +17,13 @@
 
   const isNum = v => typeof v === 'number' && isFinite(v);
 
+  /* 单框是否有可见内容：content 去掉空白后非空。
+   * 唯一判据（取景 / 导出内容判定都调它），禁止各处再写 `(l.content || '').trim()`。 */
+  function boxHasContent(b) {
+    if (!b) return false;
+    return String(b.content == null ? '' : b.content).replace(/\s+/g, '').length > 0;
+  }
+
   /* 单框旋转后的 AABB：与 renderer.extentOf 同式
    * （半宽 = (|cos|·w + |sin|·h)/2，半高 = (|sin|·w + |cos|·h)/2） */
   function boxRect(b) {
@@ -35,6 +42,11 @@
 
   /**
    * 所有可见文本的包围盒。
+   *
+   * **空框不算内容**：新建/清空后的文本框 content 为空，只有一个默认小 rect；
+   * 若把它算进取景，画布会为一团看不见的东西缩小（导出更是会把主体压小）。
+   * 「有无内容」唯一判据 = content 去掉空白后非空。
+   *
    * @param layers TextLayer[]
    * @param opts   { includeHidden?: boolean, pad?: number }
    * @returns { x0, y0, x1, y1 } | null
@@ -49,6 +61,7 @@
       for (const b of (l.boxes || [])) {
         if (!b) continue;
         if (!o.includeHidden && b.visible === false) continue;
+        if (!boxHasContent(b)) continue;
         const r = boxRect(b);
         if (r) rects.push(r);
       }
@@ -183,7 +196,7 @@
   }
 
   NS.textExtent = {
-    contentExtent, unionAll, overlaps, viewRect, boxRect, clampToCanvas,
+    contentExtent, unionAll, overlaps, viewRect, boxRect, clampToCanvas, boxHasContent,
     DRAG_LIMIT_PX2048, DRAG_LIMIT_UV, clampToDragBounds, clampGroupToDragBounds,
     DEFAULTS,
   };

@@ -50,9 +50,11 @@ ok(/function layerExtent\(\)[\s\S]{0,200}layerExtentFrom\(EXTENT_ALL\)/.test(mai
 ok(/const EXTENT_ALL = \{ patterns: true, base: true, text: true \}/.test(main), 'layerExtent 默认集合含图案/底板/文本');
 ok(/if \(s\.text\) \{[\s\S]{0,200}textExtentRect\(\)/.test(main), 'layerExtentFrom 真的用文本盒做并集');
 ok(/if \(s\.base && state\.base\.enabled && state\.baseSdf\)/.test(main), 'layerExtentFrom 底板按开关并入');
+/* 取景函数已统一：exportExtent 现在只提供「内容包围盒」，
+ * 相机本身由 NS.viewModel.forExport 计算（main.exportJob 装配，见 test-view-model.cjs）。 */
 ok(/function exportExtent\(baseOut\)/.test(main) && /contentExtent/.test(main), '导出取景 exportExtent 并入文本盒');
-ok(/extentOf: exportExtent/.test(main), '导出调用时注入 exportExtent');
-ok(/opts && typeof opts\.extentOf === 'function'/.test(exporter), 'exporter 支持外部取景函数');
+ok(/const job = exportJob\(/.test(main) && /NS\.exporter\.exportPng\(state, \{/.test(main), '导出调用时抓取 exportJob 配方');
+ok(/NS\.viewModel\.forExport/.test(exporter), 'exporter 用 NS.viewModel.forExport 取景（与预览同式）');
 
 /* ---------- ④ 同一份包围盒定义 ---------- */
 const ext = read('js/text-extent.js');

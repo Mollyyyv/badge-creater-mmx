@@ -1599,6 +1599,13 @@ void main() {
       </select>
     </label>
     <label class="ep-row">
+      <span class="ep-lbl">范围</span>
+      <select id="sel-export-range" title="输出范围：透明裁切 = 主体居中、四周裁紧；画布 = 与画布视口 1:1 复刻（含空白与当前缩放）">
+        <option value="crop" selected>透明裁切（主体居中）</option>
+        <option value="canvas">画布（与画布 1:1）</option>
+      </select>
+    </label>
+    <label class="ep-row">
       <span class="ep-lbl">背景</span>
       <select id="sel-export-bg" title="导出背景">
         <option value="transparent" selected>透明</option>
@@ -1615,6 +1622,7 @@ void main() {
       <span class="ep-lbl">文件名</span>
       <code id="export-name-preview">徽章-2048px.png</code>
     </div>
+    <p class="ep-hint" id="export-range-hint">透明裁切：主体居中、四周裁紧（构图与画布同比例，主体略放大）</p>
     <p class="ep-hint">导出按当前图层显隐生成（所见即所得）；大分辨率会重新生成 SDF，耗时更长。</p>
   </div>
   <div class="ep-ops">
@@ -1685,6 +1693,8 @@ window.__bootScriptError = (function () {
 <script src="js/materials.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/lighting.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/shader.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<!-- 相机取景模型（唯一真源）：预览 renderer 与导出 exporter 都从这里取数，必须排在二者之前 -->
+<script src="js/view-model.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/renderer.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/export-config.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/exporter.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>

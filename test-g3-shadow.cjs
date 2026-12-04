@@ -36,7 +36,10 @@ const tbody = tFrag.replace(/\/\*[\s\S]*?\*\//g, ' ');
 
 /* ---------- ① 参数链路 ---------- */
 ok(/const sp = NS\.textShadow\.params\(state\.textShadow\)/.test(main), 'main 用 NS.textShadow.params 换算（单参）');
-ok(/u\.uTextShadowMaxDist = sp\.maxDistPx/.test(main) && /u\.uTextShadowOffset = sp\.offsetUv/.test(main), '最大偏移/偏移下发');
+/* 阴影参数收敛到 textPassUniforms()（预览与导出同一来源），再逐项下发到 uniform */
+ok(/maxDistPx: sp\.maxDistPx/.test(main) && /offsetUv: sp\.offsetUv/.test(main), '最大偏移/偏移进入 textPassUniforms');
+ok(/u\.uTextShadowMaxDist = tp\.shadow\.maxDistPx/.test(main) && /u\.uTextShadowOffset = tp\.shadow\.offsetUv/.test(main),
+  '预览文本 Pass 从 textPassUniforms 下发最大偏移/偏移');
 ok(/uTextShadowMaxDist: 48/.test(shader), 'uniform 默认 maxDist 48');
 
 /* ---------- ② 单层偏移实现 ---------- */

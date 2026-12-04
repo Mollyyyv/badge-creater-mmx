@@ -1844,11 +1844,13 @@
     const res = $('sel-export-res');
     const bg = $('sel-export-bg');
     const q = $('sel-export-quality');
+    const rg = $('sel-export-range');
     return {
       format: fmt ? fmt.value : 'png',
       size: res ? Number(res.value) : 2048,
       background: bg ? bg.value : 'transparent',
       quality: q ? Number(q.value) : 0.92,
+      range: rg ? rg.value : 'crop',
     };
   }
 
@@ -1864,6 +1866,7 @@
     const fmt = $('sel-export-format');
     const bg = $('sel-export-bg');
     const q = $('sel-export-quality');
+    const rg = $('sel-export-range');
     if (!fmt) return;
     const format = fmt.value;
     const isJpeg = format === 'jpeg';
@@ -1873,14 +1876,22 @@
     }
     if (q) q.disabled = format === 'png';
     const cfg = NS.exportConfig.normalizeExportConfig(currentExportConfig());
+    if (rg) rg.value = cfg.range;
     const preview = $('export-name-preview');
     if (preview) preview.textContent = cfg.filename;
+    /* 范围说明：画布档会带上当前缩放/平移与画布空白，裁切档只保证主体居中 */
+    const hint = $('export-range-hint');
+    if (hint) {
+      hint.textContent = cfg.range === 'canvas'
+        ? '画布：与画布视口 1:1（含当前缩放/平移与空白区域）'
+        : '透明裁切：主体居中、四周裁紧（构图与画布同比例，主体略放大）';
+    }
     const confirm = $('btn-export-confirm');
     if (confirm) confirm.textContent = '导出 ' + String(cfg.format).toUpperCase() + ' · ' + cfg.size + 'px';
     try {
       localStorage.setItem(EXPORT_PREF_KEY, JSON.stringify({
         format: cfg.format, size: cfg.size,
-        background: cfg.background, quality: cfg.quality,
+        background: cfg.background, quality: cfg.quality, range: cfg.range,
       }));
     } catch (e) { /* 忽略 */ }
   }
@@ -1934,10 +1945,13 @@
       const res = $('sel-export-res');
       const bg = $('sel-export-bg');
       const q = $('sel-export-quality');
+      const rg = $('sel-export-range');
       if (fmt && ['png', 'jpeg', 'webp'].includes(pref.format)) fmt.value = pref.format;
       if (res && [1024, 2048, 4096].includes(Number(pref.size))) res.value = String(pref.size);
       if (bg && ['transparent', 'white'].includes(pref.background)) bg.value = pref.background;
       if (q && Number.isFinite(Number(pref.quality))) q.value = String(pref.quality);
+      /* 旧偏好没有 range 字段 → 保持 DOM 默认 'crop'（与历史透明 PNG 行为最接近） */
+      if (rg && NS.exportConfig.RANGES.includes(pref.range)) rg.value = pref.range;
     }
     syncExportUI();
 
@@ -1954,7 +1968,7 @@
       handlers.onExport();
     });
 
-    for (const id of ['sel-export-format', 'sel-export-res', 'sel-export-bg', 'sel-export-quality']) {
+    for (const id of ['sel-export-format', 'sel-export-res', 'sel-export-bg', 'sel-export-quality', 'sel-export-range']) {
       const elx = $(id);
       if (!elx) continue;
       elx.addEventListener('change', () => {

@@ -101,6 +101,7 @@ function loadRenderer() {
   sandbox.self = window;
   const ctx = vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(path.join(ROOT, 'js/shader.js'), 'utf8'), ctx, { filename: 'js/shader.js' });
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'js/view-model.js'), 'utf8'), ctx, { filename: 'js/view-model.js' });
   vm.runInContext(fs.readFileSync(path.join(ROOT, 'js/renderer.js'), 'utf8'), ctx, { filename: 'js/renderer.js' });
   return { R: window.Badge.renderer, NS: window.Badge, PIXI };
 }

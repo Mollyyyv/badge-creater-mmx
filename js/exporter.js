@@ -17,6 +17,9 @@
   let exportTextSprite = null;
   let exportTextTexture = null;
   let exportTextColorTexture = null;
+  /* 每像素材质索引图 + 特征色表（256×1）：文本片元的两个必绑纹理，缺任一个字面就退化成纯色 */
+  let exportTextMatIdTexture = null;
+  let exportColorLutTexture = null;
   let exportBaseTexture = null;
   /* 文本 Pass 共享的材质 LUT（材质预设行全局，区域高度行取首图案） */
   let exportRegionLutTexture = null;
@@ -117,14 +120,16 @@
       antialias: true,
       resolution: 1,
     });
-    /* 三 Pass：底板 + 图案（池）+ 文本，与预览同一份着色器（uPass 分流） */
+    /* 三 Pass：底板（uPass 0）+ 图案池（uPass 1）+ 文本（独立文本片元） */
     const patternUniforms = NS.shader.createUniforms();
     const baseUniforms = NS.shader.createUniforms();
-    const textUniforms = NS.shader.createUniforms();
+    /* 文本 Pass 的 uniform **必须**用 createTextUniforms()：它声明的是文本片元的全部 uniform
+     * （uTextColorTex/uTextMatIdTex/uColorLut/uTextDistUv/…）。旧版错误地复用 createUniforms()，
+     * 那套是图案片元的声明，文本片元需要的键全部缺失 → 导出文本层参数一律为默认值。 */
+    const textUniforms = NS.shader.createTextUniforms();
     patternUniforms.uPass = 1;
     baseUniforms.uPass = 0;
-    textUniforms.uPass = 2;
-    [patternUniforms, baseUniforms, textUniforms].forEach(u => {
+    [patternUniforms, baseUniforms].forEach(u => {
       u.uSdfTex = PIXI.Texture.WHITE;
       u.uBaseSdfTex = PIXI.Texture.WHITE;
       u.uBaseInnerTex = PIXI.Texture.WHITE;
@@ -135,11 +140,29 @@
       u.uRegionLut = PIXI.Texture.WHITE;
       u.uTextTex = PIXI.Texture.WHITE;
     });
+    /* 文本片元的纹理占位（与 renderer.init 同款） */
+    textUniforms.uTextTex = PIXI.Texture.WHITE;
+    textUniforms.uTextColorTex = PIXI.Texture.WHITE;
+    textUniforms.uTextMatIdTex = PIXI.Texture.WHITE;
+    textUniforms.uColorLut = PIXI.Texture.WHITE;
     const frag = NS.shader.stripPrecisionLine(NS.shader.readFragmentSrc());
+    /* 文本 Pass 必须用**独立文本片元**（与预览 renderer 一致）。
+     * 历史 bug：这里曾错用图案片元 `frag`（uPass=2 在图案片元里没有分支），
+     * 导出结果是「用图案 SDF 的整套光照去画文本层」——画出一层带浮雕与边缘高光的实心形状，
+     * 并且因为采样 uSdfTex（图案场）而在文本框范围内输出不透明像素，整张导出图看起来像被方形裁掉。
+     * 预览之所以正常，是因为 preview/renderer 用的是 readTextFragmentSrc()。 */
+    let textFrag = null;
+    try {
+      textFrag = NS.shader.stripPrecisionLine(NS.shader.readTextFragmentSrc());
+    } catch (e) {
+      console.warn('[导出] 文本片元缺失，文本层将不参与导出：', e);
+    }
     exportBaseFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, baseUniforms);
     exportBaseFilter.resolution = 0;
-    exportTextFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, frag, textUniforms);
-    exportTextFilter.resolution = 0;
+    if (textFrag) {
+      exportTextFilter = new PIXI.Filter(NS.shader.VERTEX_SRC, textFrag, textUniforms);
+      exportTextFilter.resolution = 0;
+    }
 
     exportBaseSprite = new PIXI.Sprite(PIXI.Texture.WHITE);
     exportBaseSprite.position.set(0, 0);
@@ -200,13 +223,16 @@
     if (sdf) f.uSdfSize = sdf.res;
   }
 
-  /* P0-7 导出归一：按 alpha 包围盒裁切 → 6% 对称留白重排；alpha<8 像素清理。
-   * 返回新的 RGBA 数组（res×res×4），保证四边留白一致、无黑边/贴边。 */
-  function normalizeExport(pixels, res) {
+  /* range='crop' 的像素层处理：把 alpha 包围盒**只平移**到图心，不做任何缩放。
+   * 为什么只平移：取景已经在相机层（NS.viewModel.forExport）与画布统一；
+   * 像素层再缩放会把「相机给出的构图」二次改变，并让半透明边缘（阴影/抗锯齿）随缩放膨胀
+   * —— 旧 normalizeExport 的裁边+缩放正是导出图出现方形边界、内容外扩的根因。 */
+  function centerByAlpha(pixels, res) {
     let minX = res, minY = res, maxX = -1, maxY = -1;
     for (let y = 0; y < res; y++) {
+      const row = y * res;
       for (let x = 0; x < res; x++) {
-        if (pixels[(y * res + x) * 4 + 3] > 8) {
+        if (pixels[(row + x) * 4 + 3] > 8) {
           if (x < minX) minX = x;
           if (x > maxX) maxX = x;
           if (y < minY) minY = y;
@@ -214,43 +240,33 @@
         }
       }
     }
-    if (maxX < 0) return pixels; // 全透明：保持原样
-
-    const cw = maxX - minX + 1;
-    const ch = maxY - minY + 1;
-    const pad = 0.06;
-    const scale = Math.min((res * (1 - 2 * pad)) / cw, (res * (1 - 2 * pad)) / ch);
-    const dw = Math.max(1, Math.round(cw * scale));
-    const dh = Math.max(1, Math.round(ch * scale));
-    const ox = Math.round((res - dw) / 2);
-    const oy = Math.round((res - dh) / 2);
-
-    const src = document.createElement('canvas');
-    src.width = cw; src.height = ch;
-    const sctx = src.getContext('2d');
-    const simg = sctx.createImageData(cw, ch);
-    for (let y = 0; y < ch; y++) {
-      const sy = minY + y;
-      for (let x = 0; x < cw; x++) {
-        const si = (sy * res + (minX + x)) * 4;
-        const di = (y * cw + x) * 4;
-        simg.data[di] = pixels[si];
-        simg.data[di + 1] = pixels[si + 1];
-        simg.data[di + 2] = pixels[si + 2];
-        simg.data[di + 3] = pixels[si + 3];
+    if (maxX < 0) return pixels;   /* 全透明：保持原样 */
+    const shift = NS.viewModel.centeringShift([minX, minY, maxX, maxY], res);
+    if (shift.dx === 0 && shift.dy === 0) return pixels;
+    const out = new pixels.constructor(pixels.length);
+    for (let y = 0; y < res; y++) {
+      const ty = y + shift.dy;
+      if (ty < 0 || ty >= res) continue;
+      for (let x = 0; x < res; x++) {
+        const tx = x + shift.dx;
+        if (tx < 0 || tx >= res) continue;
+        const s = (y * res + x) * 4, d = (ty * res + tx) * 4;
+        out[d] = pixels[s]; out[d + 1] = pixels[s + 1];
+        out[d + 2] = pixels[s + 2]; out[d + 3] = pixels[s + 3];
       }
     }
-    sctx.putImageData(simg, 0, 0);
-
-    const outCanvas = document.createElement('canvas');
-    outCanvas.width = res; outCanvas.height = res;
-    const octx = outCanvas.getContext('2d');
-    octx.clearRect(0, 0, res, res);
-    octx.imageSmoothingEnabled = true;
-    octx.imageSmoothingQuality = 'high';
-    octx.drawImage(src, 0, 0, cw, ch, ox, oy, dw, dh);
-    return octx.getImageData(0, 0, res, res).data;
+    return out;
   }
+
+  /* 文本图集档位钳制：只允许 1024/2048/4096，且不超过显卡上限（超限时向下取最近合法档） */
+  function clampTextRes(res, maxTex) {
+    const cap = Math.max(256, Math.min(4096, Number(maxTex) || 4096));
+    const cascades = [4096, 2048, 1024];
+    const want = Number(res) || 2048;
+    for (const c of cascades) { if (c <= cap && c <= want + 1e-6) return c; }
+    return cascades[cascades.length - 1];
+  }
+
 
   async function renderCanvasBlob(canvas, config) {
     let src = canvas;
@@ -270,11 +286,19 @@
     return { blob, name: config.filename };
   }
 
-  async function exportPng(state, input, opts) {
+  /**
+   * 导出入口。
+   * @param {object} state 全局状态（只读；唯一真源仍是 main）
+   * @param {object} input 导出配置（格式/尺寸/质量/背景/输出范围/文件名）
+   * @param {object} job   导出配方（main.exportJob() 抓取）：相机、光向、时间、文本 Pass 参数、
+   *                       图层显隐与调试视图。**exporter 不再自行从 state 推导这些量。**
+   */
+  async function exportPng(state, input, job) {
     if (state.exporting) return;
     const config = NS.exportConfig
       ? NS.exportConfig.normalizeExportConfig(input)
-      : { format: 'png', size: state.exportRes || 2048, quality: 1, background: 'transparent', filename: `徽章-${state.exportRes || 2048}px.png` };
+      : { format: 'png', size: state.exportRes || 2048, quality: 1, background: 'transparent', range: 'crop', filename: `徽章-${state.exportRes || 2048}px.png` };
+    const plan = job || {};
     state.exporting = true;
     const res = config.size;
     state.exportRes = res;
@@ -302,9 +326,12 @@
     try {
       ensureExportRenderer();
 
-      /* 无图案且底座关闭：无可导出内容（图案栈：任一可见图案即可导出） */
+      /* 无图案且底座关闭：无可导出内容（图案栈：任一可见图案即可导出）
+       * 「有文本内容」的统一判据是 NS.textExtent.boxHasContent（空格不算内容） */
       const hasVisiblePattern = (state.patternItems || []).some(p => p && p.visible !== false);
-      if (!hasVisiblePattern && !state.base.enabled && !(state.textLayers && state.textLayers.some(l => l.visible !== false && (l.content || '').trim()))) {
+      const hasText = (state.textLayers || []).some(l => l && l.visible !== false
+        && (l.boxes || []).some(b => b && b.visible !== false && NS.textExtent.boxHasContent(b)));
+      if (!hasVisiblePattern && !state.base.enabled && !hasText) {
         NS.ui.toast('无图案可导出（请上传图案或启用底座）', true);
         NS.ui.setStatus('导出取消：无图案可导出');
         return;
@@ -313,30 +340,44 @@
       /* 导出跟随图层显隐：明确提示用户（所见即所得） */
       NS.ui.setStatus('导出：按当前图层显隐输出（所见即所得），请检查图层状态…');
 
+      /* SDF 档位（方案 §4.3）：4096 导出仍以 2048 生成 SDF 再上采样 ——
+       * 4096 的 SDF 全链路（rgb+albedo+id+color+paint+lut）在多数机器上会 OOM/掉帧；
+       * 导出的「像素尺寸」不受影响，只影响浮雕细节的采样密度。 */
+      const sdfRes = res > 2048 ? 2048 : res;
+      /* 相机与 AA 依赖 SDF 档位：在拿到 baseOut 之前先用预览取景算一次，
+       * 保证 exportJob 与这里的 sdfRes 口径一致。 */
+      if (job && typeof job.refresh === 'function') {
+        job.refresh({ res, sdfRes });
+      }
+
       /* 1. 高分辨率 SDF（描边模式走中心线距离场，输出契约与 solid 完全同构） */
-      NS.ui.setStatus(`导出：生成 ${res}² 距离场…`);
+      NS.ui.setStatus(`导出：生成 ${sdfRes}² 距离场…`);
       NS.ui.setProgress(0.02, 'SDF');
-      /* 1. 逐项生成高分辨率 SDF（可见图案） */
+      /* 1. 逐项生成 SDF（可见图案） */
       const items = (state.patternItems || []).filter(p => p.visible !== false);
       const sdfs = [];
       const fitOpts = state.base.enabled ? { baseRadiusScale: 1 } : null;
       for (let i = 0; i < items.length; i++) {
         const it = items[i];
         const sdf = it.effectiveMode === 'stroke'
-          ? await NS.strokeSdf.generate(it.parsed, res,
+          ? await NS.strokeSdf.generate(it.parsed, sdfRes,
             p => NS.ui.setProgress(0.05 + ((i + p) / Math.max(1, items.length)) * 0.70, 'SDF'), fitOpts)
-          : await NS.sdf.generate(it.parsed, it.geom, res,
+          : await NS.sdf.generate(it.parsed, it.geom, sdfRes,
             p => NS.ui.setProgress(0.05 + ((i + p) / Math.max(1, items.length)) * 0.70, 'SDF'), fitOpts);
         sdfs.push(sdf);
       }
-      const out = sdfs[0] || NS.baseSdf.blankShape(res);
+      const out = sdfs[0] || NS.baseSdf.blankShape(sdfRes);
 
       /* 1.5 底座 SDF（固定规范半径，图层大小由 baseTransform.scale 的 UV 变换实现） */
       let baseOut = null;
       if (state.base.enabled) {
         NS.ui.setStatus('导出：生成底座距离场…');
-        baseOut = await NS.baseSdf.generate(out, res, { ...state.base, radiusScale: 1, clampToTexture: true },
+        baseOut = await NS.baseSdf.generate(out, sdfRes, { ...state.base, radiusScale: 1, clampToTexture: true },
           p => NS.ui.setProgress(0.75 + p * 0.10, '底座'));
+      }
+      /* 拿到 baseOut 后重算一次取景（底板真实半径参与包围盒），再覆盖相机与 AA */
+      if (job && typeof job.refresh === 'function') {
+        job.refresh({ res, sdfRes, baseOut });
       }
 
       /* 2. 上传各图案纹理 + 底座双 sampler */
@@ -354,13 +395,13 @@
       exportBaseFilter.uniforms.uBaseSdfTex = baseTex;
 
       alignExportPatterns(items.length);
-      /* 作用域解析：opts.resolveItem(item) 由 main 注入（返回 {mat, tex, matPriority}）。
+      /* 作用域解析：job.resolveItem(item) 由 main 注入（返回 {mat, tex, matPriority}）。
        * 缺省时回落 state 全局，兼容旧调用与未被预览覆盖的路径。 */
-      const resolve = (it) => (opts && typeof opts.resolveItem === 'function')
-        ? (opts.resolveItem(it) || {})
+      const resolve = (it) => (typeof job.resolveItem === 'function')
+        ? (job.resolveItem(it) || {})
         : { mat: state.mat, tex: state.tex, matPriority: state.matPriority };
-      const colorizeOf = (it) => (opts && typeof opts.colorizeMatOf === 'function')
-        ? opts.colorizeMatOf(it) : null;
+      const colorizeOf = (it) => (typeof job.colorizeMatOf === 'function')
+        ? job.colorizeMatOf(it) : null;
       for (let i = 0; i < items.length; i++) {
         const it = items[i];
         const rr = resolve(it);
@@ -380,9 +421,9 @@
       exportRegionLutTexture = PIXI.Texture.fromBuffer(lutOut.pixels, lutOut.res, lutOut.height, { scaleMode: PIXI.SCALE_MODES.NEAREST, mipmap: PIXI.MIPMAP_MODES.OFF, alphaMode: PIXI.ALPHA_MODES.NPM });
       if (exportTextFilter) exportTextFilter.uniforms.uRegionLut = exportRegionLutTexture;
 
-      /* 文本层：导出侧独立重烘（与预览同一套 text-layers / text-bake 代码，保证所见即所得），
-       * 再合成成**一张** RGBA（R=遮罩/G=材质槽/B=高度/A=有无），与预览的 atlas 同构。
-       * S5-1：高分辨率导出时按 4096 重烘再降采样到导出密度，避免文字边缘/法线发虚（R6 兜底见下）。 */
+      /* 文本层：沿用预览的图集档位（job.textAtlasRes）。预览的 resolveTextAtlasRes 已按视口密度选档，
+       * 导出自算一套 viewDensity = res/2048 会让同一文字在两边用不同栅格化密度；
+       * 且旧的缓存键（只建可见框）与 compositeAtlas 的读取口径（全部框）不一致，某些层会直接丢掉。 */
       if (exportTextTexture) { exportTextTexture.destroy(true); exportTextTexture = null; }
       if (exportTextColorTexture) { exportTextColorTexture.destroy(true); exportTextColorTexture = null; }
       const maxTex = (() => {
@@ -391,31 +432,35 @@
           return (gl && gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 4096;
         } catch (e) { return 4096; }
       })();
-      /* 文本图集分辨率与预览走同一套策略（2026-12-03 抗栅格化）：
-       * 导出 res 就是「每 UV 多少像素」的目标密度，故 viewDensity = res / 2048。
-       * 结果仍受 MAX_TEXTURE_SIZE 与 4096 硬上限约束。 */
-      const boxes = (state.textLayers || []).flatMap(l => (l && l.boxes) || []);
-      const resolveRes = NS.textAtlas && NS.textAtlas.resolveTextAtlasRes;
-      const textRes = resolveRes
-        ? resolveRes(boxes, maxTex, { viewDensity: res / 2048, dpr: 1 })
-        : ((res >= 2048 && maxTex >= 4096) ? 4096 : res);
+      const textRes = clampTextRes(job.textAtlasRes || res, maxTex);
+      /* 预热缓存：预览已经烘过且尺寸一致的框直接复用（键与 compositeAtlas 同口径：layerId:boxId） */
       const boxBaked = {};
+      if (job.previewBaked) {
+        for (const k of Object.keys(job.previewBaked)) {
+          const bm = job.previewBaked[k];
+          if (bm && bm.pixels) boxBaked[k] = bm;
+        }
+      }
       const textLayers = (state.textLayers || []).filter(l => l && l.visible !== false);
       for (const l of textLayers) {
         NS.ui.setStatus(`导出：烘焙文本层「${l.name || l.id}」…`);
         for (const b of (l.boxes || [])) {
           if (!b || b.visible === false) continue;
+          const key = l.id + ':' + b.id;
+          const bm = boxBaked[key];
           try {
-            const hi = NS.textBake.bakeBox(b, textRes, textRes);
-            const target = NS.textBake.boxSize(b, textRes, textRes);
-            boxBaked[l.id + ':' + b.id] = (textRes === res)
-              ? hi
-              : NS.textBake.downsampleBitmap(hi, target.w, target.h);
-          } catch (err) { console.warn('[导出] 文本框烘焙失败：', err); }
+            /* 命中判据：位图边长与目标档位一致。档位不同说明预览/导出清晰度不同，必须按导出档重烘 */
+            const want = NS.textBake.boxSize(b, textRes, textRes);
+            if (bm && bm.w === want.w && bm.h === want.h) continue;
+            const baked = NS.textBake.bakeBox(b, textRes, textRes);
+            boxBaked[key] = (textRes === res) ? baked : NS.textBake.downsampleBitmap(baked, want.w, want.h);
+          } catch (err) {
+            console.warn('[导出] 文本框烘焙失败：', err);
+          }
         }
       }
       const atlas = NS.textBake.compositeAtlas(state.textLayers, boxBaked, res);
-      const textSlots = NS.shader.syncTextLayers(exportTextFilter.uniforms, state.textLayers);
+      const textSlots = exportTextFilter ? NS.shader.syncTextLayers(exportTextFilter.uniforms, state.textLayers) : [];
       if (atlas.count > 0) {
         exportTextTexture = PIXI.Texture.fromBuffer(atlas.pixels, atlas.res, atlas.res, {
           scaleMode: PIXI.SCALE_MODES.LINEAR,
@@ -429,11 +474,35 @@
             alphaMode: PIXI.ALPHA_MODES.NPM,
           });
         }
+        /* 材质索引图（每像素材质槽）：文本片元按它查特征色表，缺它则字面按纯色绘制 */
+        if (atlas.matId && atlas.matId.pixels) {
+          if (exportTextMatIdTexture) { exportTextMatIdTexture.destroy(true); exportTextMatIdTexture = null; }
+          exportTextMatIdTexture = PIXI.Texture.fromBuffer(atlas.matId.pixels, atlas.matId.res, atlas.matId.res, {
+            scaleMode: PIXI.SCALE_MODES.NEAREST, mipmap: PIXI.MIPMAP_MODES.OFF, alphaMode: PIXI.ALPHA_MODES.NPM,
+          });
+        }
       }
-      exportTextFilter.uniforms.uTextTex = exportTextTexture || PIXI.Texture.WHITE;
-      exportTextFilter.uniforms.uTextTexSize = atlas.res || textRes;
-      exportTextFilter.uniforms.uAlbedoTex = exportTextColorTexture || PIXI.Texture.WHITE;
-      exportTextFilter.uniforms.uTextColorOn = exportTextColorTexture ? 1 : 0;
+      if (exportTextFilter) {
+        const tu = exportTextFilter.uniforms;
+        tu.uTextTex = exportTextTexture || PIXI.Texture.WHITE;
+        /* 文本片元的纹理名是 uTextColorTex（图案片元才叫 uAlbedoTex），两者都要绑：
+         * 文本片元读前者，遗留路径读后者，绑错任一个都会「有种颜色但不对」。 */
+        tu.uTextColorTex = exportTextColorTexture || PIXI.Texture.WHITE;
+        tu.uAlbedoTex = exportTextColorTexture || PIXI.Texture.WHITE;
+        tu.uTextColorOn = exportTextColorTexture ? 1 : 0;
+        tu.uTextMatIdTex = exportTextMatIdTexture || PIXI.Texture.WHITE;
+        tu.uTextTexSize = atlas.res || textRes;
+        tu.uTextDistUv = 0.05;
+        /* 特征色表（256×1）：静态材质表，与预览同源；缺它字面无法解出候选色 */
+        if (NS.textMaterials && NS.textMaterials.colorLutPixels) {
+          if (exportColorLutTexture) { exportColorLutTexture.destroy(true); exportColorLutTexture = null; }
+          const lut = NS.textMaterials.colorLutPixels();
+          exportColorLutTexture = PIXI.Texture.fromBuffer(lut.pixels, lut.res, 1, {
+            scaleMode: PIXI.SCALE_MODES.NEAREST, mipmap: PIXI.MIPMAP_MODES.OFF, alphaMode: PIXI.ALPHA_MODES.NPM,
+          });
+          tu.uColorLut = exportColorLutTexture;
+        }
+      }
       exportTextFilter.uniforms.uBaseInnerTex = baseOut && baseOut.inner
         ? PIXI.Texture.fromBuffer(baseOut.inner.pixels, baseOut.res, baseOut.res, {
           scaleMode: PIXI.SCALE_MODES.LINEAR, alphaMode: PIXI.ALPHA_MODES.NPM,
@@ -444,40 +513,59 @@
 
       [exportBaseSprite, exportTextSprite].forEach(s => { s.width = res; s.height = res; });
       for (const s of exportPatternSlots) { s.sprite.width = res; s.sprite.height = res; }
-      /* 图层显隐跟随（所见即所得） */
-      for (let i = 0; i < exportPatternSlots.length; i++) exportPatternSlots[i].sprite.visible = items[i].visible !== false;
-      exportBaseSprite.visible = !!state.base.enabled && state.baseVisible !== false;
-      exportTextSprite.visible = state.textVisible !== false && textSlots.length > 0;
+      /* 图层显隐 + 调试视图（与画布 renderStateSnapshot 同一口径）：
+       * 只底色 / 只边框时藏图案，只图案时藏底板，文本顶层开关生效 */
+      const flags = job.flags || {};
+      const patternVisible = flags.patternVisible !== false;
+      const baseShown = flags.baseShown !== false;
+      for (let i = 0; i < exportPatternSlots.length; i++) {
+        exportPatternSlots[i].sprite.visible = patternVisible && items[i].visible !== false;
+      }
+      exportBaseSprite.visible = baseShown && !!state.base.enabled;
+      exportTextSprite.visible = flags.textVisible !== false && textSlots.length > 0;
       exportRenderer.resize(res, res);
 
+      /* 帧级 uniform（相机 + 光照 + 时间 + 抗锯齿）全部来自 main 的导出配方。
+       * 这里不得出现任何「导出自己算」的取值 —— 那正是与画布漂移的来源。 */
+      const view = job.view;
+      if (!view || !Array.isArray(view.viewScale) || !Array.isArray(view.viewOffset)) {
+        throw new Error('导出配方缺少相机（main.exportJob 未注入 view）');
+      }
+      const aaPx = Number.isFinite(view.aaPx) ? view.aaPx : 1.3;
+      const frameCtx = {
+        lightDir: job.frame && job.frame.lightDir,
+        fillDir: job.frame && job.frame.fillDir,
+        time: job.frame ? job.frame.time : 0,
+        aaPx,
+        viewScale: view.viewScale,
+        viewOffset: view.viewOffset,
+      };
       for (let i = 0; i < items.length; i++) {
-        /* 与预览同一口径：图案层整体变换 × 单项变换 合成后下发
-         * （main 注入 worldTransform；缺省时退回单项 transform，兼容旧调用） */
-        const wt = (opts && typeof opts.worldTransform === 'function')
-          ? opts.worldTransform(items[i])
+        /* 与预览同一口径：图案层整体变换 × 单项变换 合成后下发 */
+        const wt = (typeof job.worldTransform === 'function')
+          ? job.worldTransform(items[i])
           : items[i].transform;
         const world = Object.assign({}, items[i], { transform: wt || items[i].transform });
         /* 材质 / 纹路 / 材质优先：与预览 syncPatterns 传完全相同的三元组 */
         const rr = resolve(items[i]);
         NS.shader.syncUniforms(exportPatternSlots[i].filter.uniforms, state, sdfs[i], {
-          aaPx: 1.3, time: 1.0, base: baseOut, item: world,
+          aaPx, time: frameCtx.time, base: baseOut, item: world,
           mat: rr.mat || state.mat, tex: rr.tex || state.tex, matPriority: rr.matPriority,
         });
-        /* 导出一致性（Task 9）：强制清除选中/悬浮描边 */
+        /* 导出一致性（Task 9）：强制清除选中/悬浮描边（编辑态辅助，不属于作品） */
         exportPatternSlots[i].filter.uniforms.uSelectedId = 0;
         exportPatternSlots[i].filter.uniforms.uHoverId = 0;
       }
-      NS.shader.syncUniforms(exportBaseFilter.uniforms, state, out, { aaPx: 1.3, time: 1.0, base: baseOut });
-      NS.shader.syncUniforms(exportTextFilter.uniforms, state, out, { aaPx: 1.3, time: 1.0, base: baseOut });
+      NS.shader.syncUniforms(exportBaseFilter.uniforms, state, out, { aaPx, time: frameCtx.time, base: baseOut });
+      NS.shader.syncUniforms(exportTextFilter.uniforms, state, out, { aaPx, time: frameCtx.time, base: baseOut });
       NS.shader.syncTextLayers(exportTextFilter.uniforms, state.textLayers);
-      /* 文本 Pass 的材质标量 + 文本阴影（单层灰色复制偏移）：镜像 js/main.js#syncTextPass，
-       * 否则导出文本 Pass 只吃 createUniforms 默认值，阴影/材质与预览不一致。 */
-      NS.shader.textMatUniforms(exportTextFilter.uniforms, {
-        res: textRes,
-        matOn: state.textMatOn !== false,
-      });
-      {
-        const sp = NS.textShadow.params(state.textShadow);
+      /* 文本 Pass 的渐变 + 阴影：与预览 syncTextPass 同一份参数（main.textPassUniforms）。
+       * 不能用旧版 textMatUniforms —— 它写的是 v1 的 uTextMatOn/uTextNormalKernel，文本片元不读，
+       * 导出字面渐变会静默退回默认值。 */
+      const tp = job.textPass || null;
+      if (tp && tp.grad) NS.shader.syncTextGradientUniforms(exportTextFilter.uniforms, tp.grad);
+      if (tp && tp.shadow) {
+        const sp = tp.shadow;
         exportTextFilter.uniforms.uTextShadowOn = sp.on ? 1 : 0;
         exportTextFilter.uniforms.uTextShadowMaxDist = sp.maxDistPx;
         exportTextFilter.uniforms.uTextShadowAlpha = sp.alpha;
@@ -487,43 +575,14 @@
       exportTextFilter.uniforms.uSelectedId = 0;
       exportTextFilter.uniforms.uHoverId = 0;
 
-      /* 导出相机：覆盖图案 + 底板 + 文本的联合包围盒（S1-4：文字不再被 res² 画布提前切掉；
-       * 图层缩放后不被裁切；normalize 再裁边留白）。extentOf 由 main 注入，缺省回退旧口径。 */
-      const extFn = (opts && typeof opts.extentOf === 'function') ? opts.extentOf : null;
-      let ext;
-      if (extFn) {
-        ext = extFn(baseOut);
-      } else {
-        const wt0 = (items[0] && opts && typeof opts.worldTransform === 'function')
-          ? opts.worldTransform(items[0]) : (items[0] && items[0].transform);
-        ext = NS.renderer.extentOf(wt0 || { x: 0, y: 0, scale: 1, rotation: 0 }, 0.5);
-        if (baseOut) {
-          const r = Math.max(0.05, baseOut.badgeRadiusPx / baseOut.res);
-          const e2 = NS.renderer.extentOf(state.baseTransform, r);
-          ext = [
-            Math.min(ext[0], e2[0]), Math.min(ext[1], e2[1]),
-            Math.max(ext[2], e2[2]), Math.max(ext[3], e2[3]),
-          ];
-        }
-      }
-      const span = Math.max(ext[2] - ext[0], ext[3] - ext[1]) * 1.04;
-      const ccx = (ext[0] + ext[2]) / 2, ccy = (ext[1] + ext[3]) / 2;
-      /* 帧级 uniform 走同一单点（S2-3）：导出相机 + 光照 + 时间，与预览同一函数 */
-      const rawDir = NS.lighting.lightDirFromPointer(state.light.px, state.light.py);
-      const dlen = Math.hypot(rawDir[0], rawDir[1], rawDir[2]) || 1;
-      const dir = [rawDir[0] / dlen, rawDir[1] / dlen, rawDir[2] / dlen];
-      const frameCtx = {
-        lightDir: dir,
-        fillDir: NS.lighting.fillDirFrom(dir),
-        time: 1.0,
-        aaPx: 1.3,
-        viewScale: [1 / span, 1 / span],
-        viewOffset: [0.5 - ccx / span, 0.5 - ccy / span],
-      };
       const allUniforms = [exportBaseFilter.uniforms, exportTextFilter.uniforms];
       for (const s of exportPatternSlots) allUniforms.push(s.filter.uniforms);
       allUniforms.forEach(u => {
         NS.shader.frameUniforms(u, frameCtx);
+        /* 文本片元阴影方向用 uLightDir2（与 renderer.tick 同式），必须与图案层光向同源 */
+        if (u.uLightDir2 && Array.isArray(frameCtx.lightDir)) {
+          u.uLightDir2 = [frameCtx.lightDir[0], frameCtx.lightDir[1]];
+        }
       });
 
       /* 3. 渲染到离屏纹理并提取像素（渲染目标按 NPM 直通，输出直通 alpha） */
@@ -548,8 +607,11 @@
         if (pixels[i] < 8) { pixels[i - 3] = pixels[i - 2] = pixels[i - 1] = 0; pixels[i] = 0; }
       }
 
-      /* 4. 归一：alpha 包围盒裁切 + 6% 对称留白（P0-7） */
-      const normalized = normalizeExport(pixels, res);
+      /* 4. 输出范围：
+       *   canvas = 原样输出（相机已由 viewModel 同式给出，与画布视口 1:1）
+       *   crop   = 透明裁切：把内容包围盒**只平移**到居中，不缩放。
+       *           旧 normalizeExport 在像素层既裁边又缩放，是图 1 方形边界与内容外扩的根因。 */
+      const output = (job.range === 'crop') ? centerByAlpha(pixels, res) : pixels;
 
       /* 5. 编码（PNG/JPEG/WebP）+ 下载 */
       NS.ui.setProgress(0.94, '编码');
@@ -558,7 +620,7 @@
       canvas.height = res;
       const ctx = canvas.getContext('2d');
       const imgData = ctx.createImageData(res, res);
-      imgData.data.set(normalized);
+      imgData.data.set(output);
       ctx.putImageData(imgData, 0, 0);
 
       const encoded = await renderCanvasBlob(canvas, config);

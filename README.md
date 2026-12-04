@@ -123,6 +123,8 @@ node test-base-sdf.cjs && node test-stroke-sdf.cjs && node test-adjust.cjs   # �
 node test-text-extent.cjs     # 取景并入文本包围盒 / 视口与框相交
 node test-text-material.cjs   # 材质槽 → LUT 槽位映射、材质同步模型
 node test-text-shadow.cjs     # 投影公式 1/tanθ（长度/方向/钳制/字号缩放）
+node test-view-model.cjs      # 相机取景唯一真源 + 导出/预览同构（文本片元、SDF 让出策略）
+node scripts/export-wysiwyg.mjs  # 无头 Edge 实测「导出 vs 画布」：SSIM / IoU / ΔRGB / 宽高比 / 光向象限
 node test-anim-export.cjs     # 光照动画帧参数 + WebM 导出降级
 node test-glsl-semantics.cjs  # 把片元里的 texelToMat / textShadowProj 转译执行后与 JS 对拍
 node test-docs-consistency.cjs # 文档与代码常量公式口径一致
@@ -299,14 +301,33 @@ SVG 上传 ─► 解析(viewBox/变换/fill-rule，shape→path)
 | 材质参数切换 | `js/materials.js` |
 | 光源交互控制 | `js/lighting.js`（方向换算，圆盘 UI 在 `js/ui.js`） |
 | 实时预览画布 | `js/renderer.js`（PixiJS Application + 复用 Filter，缩放/平移/棋盘格/抗锯齿） |
+| 相机取景模型（唯一真源） | `js/view-model.js`（纯函数：预览与导出共用同一套取景公式与抗锯齿换算） |
 | 透明 PNG 导出 | `js/exporter.js`（离屏 PixiJS Renderer + 复用 Filter，重生成高分辨率 SDF） |
 | 界面接线 / 主控 | `js/ui.js` / `js/main.js` |
+
+## 导出：所见即所得
+
+导出与画布**共用同一套相机与 uniform 装配**，不再各算一套：
+
+- **相机唯一真源 = `js/view-model.js`**。预览 `renderer.fit()` 与导出 `exporter` 都调用 `fitDisplay/uniformFromGeometry/aaFromDensity`；
+  导出在**正方形 `res×res` 视口**上重算（不复用画布容器的非正方形视口），因此主体比例、朝向、留白与画布一致。
+- **单一装配点 = `main.exportJob()`**。点击导出的瞬间抓取相机、光向（与 tick 同一 provider）、时间、
+  文本 Pass 参数（渐变 + 阴影）、图层显隐与调试视图；`exporter.js` 内不再自行推导这些量。
+- **输出范围**（导出弹层「范围」）：
+  - `透明裁切`（默认）：主体居中、四周裁紧。像素层**只平移不缩放**（旧版 `normalizeExport` 的裁边+缩放是「导出图变方块」的根因）。
+  - `画布`：与画布视口 1:1 复刻（含当前缩放与画布空白）。
+- **文本 Pass 用独立文本片元**（`index.html#text-fragment-shader`），与预览同构；曾错用图案片元导致导出文本被画成带浮雕的实心形状。
+- **空文本框不参与取景**（`text-extent.boxHasContent`）：内容为空（含纯空白）的框不计入包围盒。
+- 验收脚本：`node scripts/export-wysiwyg.mjs`（无头 Edge 实测 SSIM / IoU / ΔRGB / 宽高比 / 光向象限）。
 
 ## 性能与抗锯齿
 
 - 预览默认 1024² SDF（可在 256–2048 调节）；导出前按所选分辨率（默认 2048²）重新生成，进度条显示。
+  导出档 4096 的 SDF 以 2048 生成后上采样（纹理内存安全），输出尺寸仍为 4096²。
 - 导出格式：PNG（透明）/ JPEG（白底）/ WebP（透明）；保存走 Picker → 下载 → 新标签/剪贴板/系统分享；`file://` 下弹保存面板。
 - EDT 为 O(n) 精确算法，异步分块执行不冻结 UI（2048² 约 1–3 秒）。
+  **让出策略按 25ms 时间片累积**（不是每 64 行 `setTimeout(0)`）：后者会被浏览器 4ms 下限与后台节流放大，
+  1024² 曾因此耗时 22 秒，改为时间片后约 0.8 秒。
 - SDF 以 16bit 双通道打包，线性滤波下无损；边缘 alpha = `smoothstep(-aaPx, aaPx, dist)`，aaPx 按屏幕像素折算（钳制 0.2–4 SDF px），缩放时轮廓始终锐利。
 - PixiJS 强制 WebGL1（`PIXI.settings.PREFER_ENV = PIXI.ENV.WEBGL`），片元按 GLSL ES 1.00 书写（`gl_FragColor`/`texture2D`/`attribute`/`varying`）。
 

@@ -70,7 +70,7 @@ const sandbox = { window, document, console, Math, Date, Object, Array, JSON, St
   performance: { now: () => 1000 }, requestAnimationFrame: () => 0, setTimeout, clearTimeout, PIXI };
 sandbox.globalThis = sandbox; sandbox.self = window;
 const ctx = vm.createContext(sandbox);
-for (const f of ['materials', 'lighting', 'region-fill', 'shader', 'renderer']) {
+for (const f of ['materials', 'lighting', 'region-fill', 'shader', 'view-model', 'renderer']) {
   vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', f + '.js'), 'utf8'), ctx, { filename: f + '.js' });
 }
 const NS = window.Badge;

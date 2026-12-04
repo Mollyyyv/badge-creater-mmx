@@ -122,7 +122,7 @@ ok(/textNeedsLocate/.test(main) && /NS\.ui\.setTextLocateHint/.test(main), 'main
 ok(/textExtentRect/.test(main) && /NS\.textExtent\.contentExtent/.test(main), 'main.js 取景并入文本包围盒');
 ok(/box-off/.test(css), 'CSS 有 .box-off（框部分在画布外）');
 ok(/getViewUniforms/.test(rendererSrc), 'renderer.js 导出 getViewUniforms');
-ok(/exportExtent/.test(main) && /extentOf/.test(exporterSrc), '导出使用并入文本的取景（exportExtent）');
+ok(/exportExtent/.test(main) && /viewModel/.test(exporterSrc), '导出使用并入文本的取景（exportExtent → viewModel.forExport）');
 ok(/js\/text-extent\.js/.test(html), 'index.html 引入 text-extent.js');
 
 /* 11. S2/S4 新增控件（材质光照开关 / 轮廓）

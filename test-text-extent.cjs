@@ -18,6 +18,8 @@ if (!E) { console.error('FAIL: NS.textExtent 未导出'); process.exit(1); }
 
 const box = (over) => Object.assign({
   id: 'b1', z: 0, visible: true, rotation: 0,
+  /* 框有内容才参与取景（2026-12-03：空框不再撑大包围盒，见 text-extent.boxHasContent） */
+  content: '连续学习',
   rect: { x: 0.4, y: 0.44, w: 0.2, h: 0.12 },
 }, over || {});
 const layer = (boxes, over) => Object.assign({ id: 't1', type: 'text', visible: true, boxes }, over || {});
@@ -29,6 +31,15 @@ ok(E.contentExtent([layer([])]) === null, '层无框 → null');
 
 const r1 = E.contentExtent([layer([box()])]);
 ok(nearRect(r1, { x0: 0.4, y0: 0.44, x1: 0.6, y1: 0.56 }), '单框（无旋转）→ AABB = rect（实际 ' + JSON.stringify(r1) + '）');
+
+/* ---------- 1b. 空框不算内容（2026-12-03：空文本层不得撑大取景/导出相机） ---------- */
+ok(E.boxHasContent({ content: '连续学习' }) === true, 'boxHasContent：有字 → true');
+ok(E.boxHasContent({ content: '   ' }) === false, 'boxHasContent：纯空白 → false');
+ok(E.boxHasContent({ content: '' }) === false, 'boxHasContent：空串 → false');
+ok(E.boxHasContent({}) === false, 'boxHasContent：无 content 字段 → false');
+ok(E.contentExtent([layer([box({ content: '' })])]) === null, '只有空框 → null（不参与取景）');
+ok(E.contentExtent([layer([box({ content: '' }), box({ id: 'b2', content: '副标题' })])]) !== null,
+  '空框 + 有字框 → 只按有字框取景');
 
 /* 方形框旋转 45°：半边长 = (w+h)/2 × cos45 */
 const sq = box({ rect: { x: 0.4, y: 0.4, w: 0.2, h: 0.2 }, rotation: 45 });

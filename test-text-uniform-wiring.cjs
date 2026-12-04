@@ -117,7 +117,7 @@ function bootRenderer() {
   sandbox.window = sandbox;
   sandbox.self = sandbox;
   vm.createContext(sandbox);
-  ['js/shader.js', 'js/renderer.js', 'js/text-shadow.js', 'js/text-materials.js'].forEach(f => {
+  ['js/shader.js', 'js/view-model.js', 'js/renderer.js', 'js/text-shadow.js', 'js/text-materials.js'].forEach(f => {
     vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), sandbox, { filename: f });
   });
   void fragText;

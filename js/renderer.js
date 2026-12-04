@@ -552,15 +552,14 @@
     return ctx;
   }
 
-  /* 相机：徽章 UV（0..1）在屏幕上的缩放与偏移（CSS 像素 / 屏幕归一化） */
+  /* 相机：徽章 UV（0..1）在屏幕上的缩放与偏移（CSS 像素 / 屏幕归一化）。
+   * 像素几何 → uniform 的换算唯一实现在 NS.viewModel.uniformFromGeometry（导出同式）。 */
   function computeView() {
     const w = wrapEl ? wrapEl.clientWidth : 1;
     const h = wrapEl ? wrapEl.clientHeight : 1;
-    const displaySize = sdfInfo ? sdfInfo.res * baseFit * zoom : 1;
-    return {
-      scale: [displaySize / w, displaySize / h],
-      offset: [(viewPos.x - displaySize / 2) / w, (viewPos.y - displaySize / 2) / h],
-    };
+    const display = displaySize();
+    const u = NS.viewModel.uniformFromGeometry({ display, posX: viewPos.x, posY: viewPos.y }, { w, h });
+    return { scale: u.viewScale, offset: u.viewOffset };
   }
 
   function displaySize() {
@@ -1083,15 +1082,11 @@
     const w = Math.max(1, wrapEl.clientWidth);
     const h = Math.max(1, wrapEl.clientHeight);
     let rect = extentProvider ? extentProvider() : null;
-    if (!rect || !(rect[2] > rect[0]) || !(rect[3] > rect[1])) rect = [0, 0, 1, 1];
-    const bw = rect[2] - rect[0], bh = rect[3] - rect[1];
-    const display = Math.min(w * 0.86 / bw, h * 0.86 / bh);
-    baseFit = display / sdfInfo.res;
-    const cx = (rect[0] + rect[2]) / 2, cy = (rect[1] + rect[3]) / 2;
-    viewPos = {
-      x: w / 2 - (cx - 0.5) * display,
-      y: h / 2 - (cy - 0.5) * display,
-    };
+    /* 取景几何的唯一实现是 NS.viewModel（与导出同式）。
+     * 这里不再自算 min(w*0.86/bw, …)：两边各写一套正是「导出与画布不一致」的根因之一。 */
+    const g = NS.viewModel.fitDisplay({ w, h }, rect);
+    baseFit = g.display / sdfInfo.res;
+    viewPos = { x: g.posX, y: g.posY };
     updateAa();
     if (NS.ui) NS.ui.setZoomLabel(zoom);
   }
@@ -1231,12 +1226,13 @@
     }
   }
 
-  /* 边缘抗锯齿宽度（SDF 像素）：1.3 屏幕像素折算，限制在 [0.2, 4] 防止极端缩放闪烁 */
+  /* 边缘抗锯齿宽度（SDF 素）：1.3 屏幕像素折算，限制在 [0.2, 4] 防止极端缩放闪烁。
+   * 算式唯一实现在 NS.viewModel.aaFromDensity（导出用同一函数，只是 screenTexels = 导出分辨率）。 */
   function updateAa() {
-    if (!sdfInfo || !wrapEl || !app) { aaPx = 1.3; return; }
+    if (!sdfInfo || !wrapEl || !app) { aaPx = NS.viewModel.DEFAULTS.aaScreenPx; return; }
     const dpr = app.renderer.view.width / Math.max(1, wrapEl.clientWidth);
     const screenTexels = sdfInfo.res * baseFit * zoom * dpr;
-    aaPx = Math.min(4, Math.max(0.2, (1.3 * sdfInfo.res) / Math.max(1, screenTexels)));
+    aaPx = NS.viewModel.aaFromDensity(sdfInfo.res, screenTexels);
     if (onViewChange) onViewChange();
   }
 
@@ -1262,6 +1258,12 @@
    * 未注入时返回 true（保守：每帧写），注入后可按需跳过，显著降低 uniform 重建次数。 */
   function setTimeNeedsProviderImpl(fn) {
     timeNeedsProvider = typeof fn === 'function' ? fn : null;
+  }
+
+  /* 当前 uTime 时钟（秒，与 tick 的下发同源：performance.now() − t0）。
+   * 导出取「导出瞬间」的同一秒数，全息材质的色相才能和画布一致。 */
+  function currentTime() {
+    return t0 ? (performance.now() - t0) / 1000 : 0;
   }
 
   NS.renderer = {
@@ -1303,5 +1305,6 @@
     set extentProvider(fn) { extentProvider = fn; },
     setLightProvider(fn) { lightProvider = typeof fn === 'function' ? fn : null; },
     currentLightDir,
+    currentTime,
   };
 })();

@@ -87,14 +87,25 @@
     const colF = new Float32Array(m), colD = new Float32Array(m);
     const rowF = new Float32Array(w), rowD = new Float32Array(w);
     const v = new Int32Array(m), z = new Float32Array(m + 1);
-    const yieldFrame = () => new Promise(r => setTimeout(r, 0));
+    /* 让出主线程的策略：**累计满一个时间片才让一次**，而不是每 64 列就 yield。
+     * 旧写法每次 yield 都 new 一个 setTimeout(0)，浏览器对嵌套定时器有 4ms 下限，
+     * 无头/后台标签页还会被节流到数百 ms —— 1024² 要 yield 32 次，实测 22s（Node 同步只要 0.3s）。
+     * 现在按 25ms 时间片让出：总让出次数 ≈ 计算耗时/25ms，既保持界面可响应，又不被节流放大。 */
+    const SLICE_MS = 25;
+    let sliceStart = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    const now = () => ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now());
+    const maybeYield = async () => {
+      if (now() - sliceStart < SLICE_MS) return;
+      await new Promise(r => setTimeout(r, 0));
+      sliceStart = now();
+    };
 
     for (let x = 0; x < w; x++) {
       for (let y = 0; y < h; y++) colF[y] = sites[y * w + x] ? 0 : Infinity;
       edt1d(colF, h, colD, v, z);
       for (let y = 0; y < h; y++) g[y * w + x] = colD[y];
-      if ((x & 63) === 63) {
-        await yieldFrame();
+      if ((x & 15) === 15) {
+        await maybeYield();
         if (onProgress) onProgress((x + 1) / (w + h));
       }
     }
@@ -103,8 +114,8 @@
       for (let x = 0; x < w; x++) rowF[x] = g[off + x];
       edt1d(rowF, w, rowD, v, z);
       for (let x = 0; x < w; x++) out[off + x] = rowD[x];
-      if ((y & 63) === 63) {
-        await yieldFrame();
+      if ((y & 15) === 15) {
+        await maybeYield();
         if (onProgress) onProgress((w + y + 1) / (w + h));
       }
     }
