@@ -436,8 +436,13 @@
     if (previewSprite) { previewSprite.width = w; previewSprite.height = h; }
   }
 
+  /* 请求重绘（空闲跳帧的脏标；当前 ticker 恒跑，调用它是幂等且零成本的） */
+  let renderDirty = true;
+  function invalidateRender() { renderDirty = true; }
+
   function tick() {
     if (!app) return;
+    renderDirty = false;
     const view = computeView();
     const t = (performance.now() - t0) / 1000;
     /* 帧级 uniform 统一经 frameUniforms 写入（S2-3）：所有 Pass（含每个图案槽）拿到的光照/相机
@@ -475,7 +480,17 @@
       prevViewScale = vs.slice();
       notifyCameraChange();
     }
+    /* 帧末快照（缩略图加速）：只在「不该有空档重活」的时候拍。
+     * 拖拽中不拍（画面每帧都在变，拍了也用不上），隔离渲染中 takeSnapshot 会自行跳过。 */
+    frameSeq++;
+    if (!thumbBusy() && !isolating) takeSnapshot();
   }
+
+  /* 缩略图批量生成窗口：期间不刷新快照（避免拍到 isolate 中途的画面） */
+  let thumbBusyDepth = 0;
+  function thumbBusy() { return thumbBusyDepth > 0; }
+  function beginThumbBatch() { thumbBusyDepth++; }
+  function endThumbBatch() { if (thumbBusyDepth > 0) thumbBusyDepth--; }
 
   /* 相机变化回调（供参数浮窗定位）。节流实现，失败不影响渲染。 */
   let prevViewScale = null;
@@ -794,6 +809,8 @@
     const o = opts || {};
     const noop = () => {};
     if (!app || !layerRoot) return noop;
+    /* 隔离期间作废快照：快照语义是"所有图层可见的完整画面" */
+    beginIsolate();
     for (const s of patternSlots) s.sprite.visible = false;
     if (baseSprite) baseSprite.visible = false;
     if (textSprite) textSprite.visible = false;
@@ -801,14 +818,21 @@
     const showPatterns = () => {
       for (const s of patternSlots) s.sprite.visible = s.visible && !!s.sdfTexture;
     };
-    const showBase = () => { if (baseSprite) baseSprite.visible = !!baseSdfInfo; };
+    /* 刻意用独立函数名：写成 `showBase` 会遮蔽模块级变量 showBase（第 64 行，
+     * 表示"底板层是否参与合成"），导致隔离渲染与实际合成口径不一致。 */
+    const showBaseSprite = () => {
+      if (!baseSprite) return;
+      /* showBase 是模块级门控（baseVisible && base.enabled，由 setLayerVisibility 下发）。
+       * 底板未启用时隔离渲染结果本就该是空 —— 「没有内容」不等于「渲染失败」。 */
+      baseSprite.visible = !!baseSdfInfo && showBase;
+    };
     if (kind === 'pattern') {
       showPatterns();
     } else if (kind === 'base') {
-      showBase();
+      showBaseSprite();
     } else if (kind === 'group') {
       showPatterns();
-      showBase();
+      showBaseSprite();
     } else if (kind === 'pattern-item') {
       const i = Math.floor(Number(o.patternIndex));
       const s = Number.isFinite(i) ? patternSlots[i] : null;
@@ -818,6 +842,7 @@
     /* 'text' 走 CPU 合成，这里保持全部隐藏 */
     return function restore() {
       try { applyVisibility(); } catch (e) { /* 可见性恢复失败不影响调度 */ }
+      finally { endIsolate(); }
     };
   }
 
@@ -898,8 +923,72 @@
     }
   }
 
+  /* ================= 帧末快照（2026-12-07 缩略图加速） =================
+   *
+   * 问题：renderLayerToCanvas 每生成一张缩略图都要 app.renderer.extract.canvas(layerRoot)
+   * （全画布 GPU→CPU 读回）+ isolateLayer 前后各一次完整渲染。卡片多时一次 sync 最坏十几次。
+   *
+   * 方案：在 tick 末尾把**正常可见性下的完整画面**拷一份离屏副本（1 次/帧，且只在有渲染时），
+   * 缩略图优先按取景盒裁这一份。宽度超过 SNAPSHOT_MAX_W 时先降采样一次
+   * （缩略图只有 96–128px，降采样不损可读性，却把拷贝量降到 1/4）。
+   *
+   * 正确性前提：
+   *   1. 快照必须是「所有图层都可见」的画面 → isolateLayer 期间作废快照（isolating 计数）。
+   *   2. 拖拽期间不刷新快照（避免把 isolate 中途的画面拍下来）。
+   */
+  const SNAPSHOT_MAX_W = 1024;
+  let frameSeq = 0;
+  let snapshot = null;          // { canvas, frame, w, h }
+  let isolating = 0;
+
+  function beginIsolate() { isolating++; snapshot = null; }
+  function endIsolate() { if (isolating > 0) isolating--; }
+
+  function takeSnapshot() {
+    if (!app || !app.renderer) return;
+    /* 双保险：隔离渲染中 / 缩略图批处理窗口内都不拍 —— 这时画面不是"全部图层可见"的稳态 */
+    if (isolating > 0 || thumbBusy()) return;
+    try {
+      const view = app.renderer.view;
+      const w = view.width, h = view.height;
+      if (!(w > 0) || !(h > 0)) return;
+      const scale = w > SNAPSHOT_MAX_W ? SNAPSHOT_MAX_W / w : 1;
+      const tw = Math.max(1, Math.round(w * scale));
+      const th = Math.max(1, Math.round(h * scale));
+      if (!snapshot) snapshot = { canvas: document.createElement('canvas'), frame: -1, w: 0, h: 0 };
+      const c = snapshot.canvas;
+      if (c.width !== tw || c.height !== th) { c.width = tw; c.height = th; }
+      const ctx2d = c.getContext('2d', { willReadFrequently: true });
+      if (!ctx2d) return;
+      ctx2d.clearRect(0, 0, tw, th);
+      /* drawImage(WebGL canvas) 会在同一帧内同步完成读回 —— 这正是我们想要的"一次/帧" */
+      ctx2d.drawImage(view, 0, 0, tw, th);
+      snapshot.frame = frameSeq;
+      snapshot.w = w;
+      snapshot.h = h;
+    } catch (err) {
+      snapshot = null;
+    }
+  }
+
+  /**
+   * 取最近一帧的完整画面快照。
+   * @returns {{canvas:HTMLCanvasElement, w:number, h:number} | null}
+   *          null 表示不可用（隔离渲染中 / 尚未渲染 / 上下文丢失），调用方应回落到离屏渲染。
+   */
+  function lastFrameCanvas() {
+    if (isolating > 0) return null;
+    /* 缩略图批处理窗口内一律不提供快照：窗口里 extract.canvas() 会临时切换渲染目标，
+     * 此时拍下来的"完整画面"可能是隔离态的中间帧（表现为缩略图全空 / 画面出现同心环）。 */
+    if (thumbBusy()) return null;
+    if (!snapshot || snapshot.frame < 0) return null;
+    return { canvas: snapshot.canvas, w: snapshot.w, h: snapshot.h };
+  }
+
+
   /* 提取当前渲染结果到一个 2D canvas（Extract 走 GPU→CPU，不经过我们的 uniform） */
   function extractToCanvas() {
+    if (NS.perf) NS.perf.bump('glExtract');
     try {
       const src = app.renderer.extract.canvas(layerRoot);
       if (!src || !(src.width > 0) || !(src.height > 0)) return null;
@@ -1118,6 +1207,57 @@
   }
 
   /* 渲染自检：渲染一帧后读回像素，统计可见像素数（alpha > 8） */
+  /* ================= 文本 Pass 隔离探针（2026-12-07 排障） =================
+   *
+   * 用途：决定性地分离两种可能——
+   *   A) 采样错了：单独渲染文本 Pass 也读不到像素；
+   *   B) 合成/遮挡：单独渲染能读到，说明被图案/底板盖住或顺序不对。
+   *
+   * 做法：把所有非文本 sprite 临时隐藏，渲染一帧，读回可见像素数，再恢复。
+   * 只读、不改任何 uniform；恢复走 applyVisibility()。
+   * @returns {{textOnly:number, all:number, order:string[]} | null}
+   */
+  function probeTextPass() {
+    if (!app || !layerRoot || !textSprite) return null;
+    let order = [];
+    try {
+      order = (layerRoot.children || []).map(c => {
+        if (c === baseSprite) return 'base';
+        if (c === textSprite) return 'text';
+        if (c === previewSprite) return 'preview';
+        const si = patternSlots.findIndex(s => s.sprite === c);
+        return si >= 0 ? ('pattern' + si) : 'other';
+      });
+    } catch (e) { order = []; }
+    const readVisible = () => {
+      const gl = app.renderer.gl;
+      app.renderer.render(app.stage);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      const w = app.renderer.view.width, h = app.renderer.view.height;
+      const buf = new Uint8Array(w * h * 4);
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+      let n = 0;
+      for (let i = 3; i < buf.length; i += 4) if (buf[i] > 8) n++;
+      return n;
+    };
+    const savedText = textSprite.visible;
+    const savedOthers = [];
+    try {
+      const all = readVisible();
+      for (const s of patternSlots) { savedOthers.push([s.sprite, s.sprite.visible]); s.sprite.visible = false; }
+      if (baseSprite) { savedOthers.push([baseSprite, baseSprite.visible]); baseSprite.visible = false; }
+      if (previewSprite) { savedOthers.push([previewSprite, previewSprite.visible]); previewSprite.visible = false; }
+      textSprite.visible = true;
+      const textOnly = readVisible();
+      return { textOnly, all, order, textVisible: savedText, textOn: (textFilter ? textFilter.uniforms.uTextOn : null) };
+    } catch (err) {
+      return { error: err.message };
+    } finally {
+      for (const [sp, v] of savedOthers) { try { sp.visible = v; } catch (e) { /* 忽略 */ } }
+      try { applyVisibility(); } catch (e) { /* 忽略 */ }
+    }
+  }
+
   function readStats() {
     if (!app || !initialized) return null;
     try {
@@ -1273,7 +1413,15 @@
     setLayerVisibility, extentOf, setLightProvider: setLightProviderImpl, buildFrameCtx, syncFrameUniforms,
     setTimeNeedsProvider: setTimeNeedsProviderImpl,
     frameTargets,
-    setLayerAlpha, captureLayerThumbnail, capturePatternThumbnail,
+    /* 2026-12-07：请求重绘。空闲跳帧（idle skip）上线后，任何"改 uniform / 换纹理 /
+     * 改显隐"的写路径都必须调它，否则画面不会更新。当前 ticker 仍恒跑，
+     * 这里主要给 hover 等轻量路径一个语义明确的入口，并在未来接空闲策略。 */
+    invalidateRender,
+    /* 缩略图加速：帧末快照 + 批量隔离窗口 */
+    lastFrameCanvas,
+    beginThumbBatch,
+    endThumbBatch,
+    setLayerAlpha, captureLayerThumbnail, capturePatternThumbnail, probeTextPass,
     isolateLayer, renderLayerToCanvas,
     setPreviewBox, updatePreviewBox, clearPreview, getViewMetrics, getViewUniforms,
     setCameraChangeCallback,
@@ -1287,6 +1435,17 @@
     get uniforms() { return (patternSlots[0] && patternSlots[0].filter.uniforms) || uniforms; },
     get baseUniforms() { return baseFilter ? baseFilter.uniforms : baseUniforms; },
     get textUniforms() { return textFilter ? textFilter.uniforms : textUniforms; },
+    /* 文本 sprite 的实际状态（诊断用：Badge.debug.textRenderReport 会读它） */
+    textSpriteInfo() {
+      if (!textSprite) return { exists: false, visible: false, w: 0, h: 0, hasFilter: false };
+      return {
+        exists: true,
+        visible: !!textSprite.visible,
+        w: Math.round(textSprite.width || 0),
+        h: Math.round(textSprite.height || 0),
+        hasFilter: !!(textSprite.filters && textSprite.filters.length),
+      };
+    },
     set textVisible(v) { setTextVisible(v); },
     get gl() { return app ? app.renderer.gl : null; },
     get previewAlpha() { return previewSprite ? previewSprite.alpha : 1; },

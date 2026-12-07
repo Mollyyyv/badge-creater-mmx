@@ -459,8 +459,13 @@
           }
         }
       }
-      const atlas = NS.textBake.compositeAtlas(state.textLayers, boxBaked, res);
-      const textSlots = exportTextFilter ? NS.shader.syncTextLayers(exportTextFilter.uniforms, state.textLayers) : [];
+      /* 文本图集合成（2026-12-07 修复）：必须把 job.textAtlasOpts 传进去。
+       * 历史缺陷：这里只传了 3 个实参，compositeAtlas 的 opts 为 undefined，
+       * 颜色子图（描边/轮廓色）与材质索引图按"缺省"口径生成，与预览侧
+       * （main.rebuildAtlas 显式传 opts）不一致 → 「预览有色、导出无色」。
+       * test-code-health.cjs C3 会断言本调用的实参个数 = 4。 */
+      const atlas = NS.textBake.compositeAtlas(
+        state.textLayers, boxBaked, res, job.textAtlasOpts || {});      const textSlots = exportTextFilter ? NS.shader.syncTextLayers(exportTextFilter.uniforms, state.textLayers) : [];
       if (atlas.count > 0) {
         exportTextTexture = PIXI.Texture.fromBuffer(atlas.pixels, atlas.res, atlas.res, {
           scaleMode: PIXI.SCALE_MODES.LINEAR,
@@ -493,6 +498,11 @@
         tu.uTextMatIdTex = exportTextMatIdTexture || PIXI.Texture.WHITE;
         tu.uTextTexSize = atlas.res || textRes;
         tu.uTextDistUv = 0.05;
+        /* atlas 域映射（2026-12-07）：导出必须与画布用同一份域，否则越界文字两边不一致。
+         * 缺省 (1,0) 与改动前等价。 */
+        const dmap = job.textAtlasUvMap || { scale: [1, 1], offset: [0, 0] };
+        tu.uTextUvScale = dmap.scale;
+        tu.uTextUvOffset = dmap.offset;
         /* 特征色表（256×1）：静态材质表，与预览同源；缺它字面无法解出候选色 */
         if (NS.textMaterials && NS.textMaterials.colorLutPixels) {
           if (exportColorLutTexture) { exportColorLutTexture.destroy(true); exportColorLutTexture = null; }

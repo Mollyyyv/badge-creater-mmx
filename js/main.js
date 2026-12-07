@@ -705,11 +705,25 @@
     NS.ui.renderSnapshotDetail(sel, state);
   }
 
-  /* ================= uniform 同步 ================= */
+  /* ================= uniform 同步 =================
+   *
+   * 2026-12-07 性能改造：sync() 从「同步做完一切」改为「标脏 + 下一个 rAF 分级 flush」。
+   * 原实现每次调用都同步跑缩略图离屏渲染 / 文本重烘 / 图层列表重建，
+   * 一次指针拖拽 60fps 就是每秒 60 次全链路（文本+图案共存时卡片数放大，表现为卡死）。
+   *
+   * 阶段划分（顺序固定，见 js/frame-scheduler.js）：
+   *   UNIFORM —— 各 Pass 的标量/相机 uniform + 图层显隐（最轻，必须最先）
+   *   OVERLAY —— 选框 / 图案框 / 旋转柄（要让画面先更新再画框）
+   *   PANEL   —— 状态栏提示、图层栈列表（DOM）
+   *   THUMB   —— 图层缩略图（可延后、可丢弃、busy 期跳过）
+   *   REBAKE  —— 文本框重烘 + atlas 重合成（最重，由 NS.rebake 节流）
+   *
+   * 逃生口：sync({ immediate: true }) 同步立即执行（导出前、测试、排障用）。
+   */
 
-  function sync() {
-    /* 图案 Pass：逐项同步（图案槽池，各项 SDF/变换/填色独立） */
+  function syncUniformStage() {
     const blank = blankSdf();
+    /* 图案 Pass：逐项同步（图案槽池，各项 SDF/变换/填色独立） */
     syncPatterns();
     /* 底板 Pass：与图案层同源同步（uPass 在建 Filter 时固定） */
     NS.shader.syncUniforms(NS.renderer.baseUniforms, state, blank, { base: state.baseSdf });
@@ -731,17 +745,62 @@
     if (dbg === 3) bv = false;
     else if (dbg === 1 || dbg === 2) pv = false;
     NS.renderer.setLayerVisibility(pv, bv);
+    /* 帧级 uniform 立即同步一次（S2-3：pause 后首帧与拖动光照时都不依赖 ticker） */
+    if (NS.renderer.syncFrameUniforms) NS.renderer.syncFrameUniforms(animClock > 0 ? animClock : undefined);
+  }
+
+  function syncOverlayStage() {
     if (NS.selectionOverlay) NS.selectionOverlay.sync();
     /* 图案虚线框 + 旋转柄：必须随每次 sync 重定位（选中/变换/相机变化都要跟） */
     if (NS.patternOverlay && NS.patternOverlay.sync) NS.patternOverlay.sync();
-    /* 图层栈缩略图：由状态驱动失效（唯一调用点）。
+  }
+
+  function syncPanelStage() {
+    /* 图层栈缩略图（列表 DOM）：由状态驱动失效（唯一调用点）。
      * 不在这里通知的话，缩略图只在 updateLayerBar / 切页签时才重算，
-     * 而绝大多数写路径（拖拽、滑块、撤销、烘焙完成）只走 sync() → 缩略图长期停在旧内容。 */
+     * 而绝大多数写路径（拖拽、滑块、撤销、烘焙完成）只走 sync() → 缩略图长期停在旧内容。
+     * 注意：syncFromState 只做"签名比较 + 标脏"，真正的缩略图生成在 THUMB 阶段。 */
     if (NS.layerStack && NS.layerStack.syncFromState) NS.layerStack.syncFromState(state);
-    /* 帧级 uniform 立即同步一次（S2-3：pause 后首帧与拖动光照时都不依赖 ticker） */
-    if (NS.renderer.syncFrameUniforms) NS.renderer.syncFrameUniforms(animClock > 0 ? animClock : undefined);
     /* 文字出视口时给出「定位到文字」提示（S1-4） */
     if (NS.ui.setTextLocateHint) NS.ui.setTextLocateHint(textNeedsLocate());
+  }
+
+  function syncThumbStage() {
+    /* 拖拽/连续输入期间不生成缩略图（这是卡顿的主因之一） */
+    if (NS.scheduler && NS.scheduler.busy) return;
+    if (NS.layerStack && NS.layerStack.flushThumbs) NS.layerStack.flushThumbs();
+  }
+
+  function syncRebakeStage() {
+    if (NS.rebake && NS.rebake.flush) NS.rebake.flush();
+  }
+
+  let schedBound = false;
+  function bindScheduler() {
+    if (schedBound || !NS.scheduler) return;
+    schedBound = true;
+    NS.scheduler.register(NS.scheduler.STAGE.UNIFORM, syncUniformStage);
+    NS.scheduler.register(NS.scheduler.STAGE.OVERLAY, syncOverlayStage);
+    NS.scheduler.register(NS.scheduler.STAGE.PANEL, syncPanelStage);
+    NS.scheduler.register(NS.scheduler.STAGE.THUMB, syncThumbStage);
+    NS.scheduler.register(NS.scheduler.STAGE.REBAKE, syncRebakeStage);
+  }
+
+  /**
+   * 唯一的高频写入口（全仓 69 处调用点）。
+   * @param {{immediate?:boolean, stage?:number}} [opts]
+   *        immediate=true → 同步执行（导出前 / 测试 / 排障）
+   *        stage=N       → 只标某几个阶段（hover 用 OVERLAY）
+   */
+  function sync(opts) {
+    if (NS.perf) NS.perf.bump('syncCalls');
+    const o = opts || {};
+    const S = NS.scheduler ? NS.scheduler.STAGE : null;
+    const bits = o.stage || (S ? S.FULL : 0);
+    if (!S) { syncUniformStage(); syncOverlayStage(); syncPanelStage(); return; }
+    bindScheduler();
+    if (o.immediate) { NS.scheduler.flushNow(bits); return; }
+    NS.scheduler.mark(bits);
   }
 
   /* 光照来源（注入给 renderer，与 syncUniforms 同源）：主光/补光方向。
@@ -992,22 +1051,30 @@
     return l;
   }
 
-  /* 只重烘该框（形状级脏才重画）；返回框位图 */
-  function refreshBox(l, b, force) {
+  /* 只重烘该框（形状级脏才重画）；返回框位图
+   * @param opts {res?:number} 指定烘焙档位（拖拽期用粗档 512，松手用终档）。
+   *   注意：位图尺寸随档位变化，粗档位图会被标记 coarse=true，
+   *   松手后必须再走一次终档（NS.rebake.forceNow），否则画面停在粗档。 */
+  function refreshBox(l, b, force, opts) {
     const key = boxKey(l.id, b.id);
     const prev = state.boxBaked[key] || null;
     const prevBox = state.boxPrev[key] || null;
+    const wantRes = (opts && opts.res) || 0;
     try {
       const dirty = force || !prev || !prevBox || NS.textLayers.isDirtyBoxShape(prevBox, b);
       textStatsCount.layout[l.id] = (textStatsCount.layout[l.id] || 0) + 1;
       if (!dirty) return prev;
-      /* 预览/提交共用当前自适应 atlas 分辨率；大字号按 2× 字高升 2048/4096。 */
-      const res = state.textAtlasRes || TEXT_ATLAS_FALLBACK;
+      /* 预览/提交共用当前自适应 atlas 分辨率；大字号按 2× 字高升 2048/4096。
+       * 拖拽期传入 wantRes（粗档 512）以压低单帧成本；串行终档会覆盖它。 */
+      const baseRes = state.textAtlasRes || TEXT_ATLAS_FALLBACK;
+      const res = wantRes ? Math.min(baseRes, wantRes) : baseRes;
       const hi = NS.textBake.bakeBox(b, res, res);
       const target = NS.textBake.boxSize(b, res, res);
       const out = (hi.w === target.w && hi.h === target.h)
         ? hi
         : NS.textBake.downsampleBitmap(hi, target.w, target.h);
+      out.coarse = res < baseRes;
+      out.bakeRes = res;
       state.boxBaked[key] = out;
       state.boxPrev[key] = JSON.parse(JSON.stringify(b));
       state.boxVersion[key] = (state.boxVersion[key] || 0) + 1;
@@ -1026,7 +1093,7 @@
     for (const b of (l.boxes || [])) refreshBox(l, b, force);
   }
 
-  /* 缩略图专用的同步补烘（唯一入口：handlers.onSyncBoxBake）。
+  /* 缩略图专用的补烘（唯一入口：handlers.onSyncBoxBake）。
    * 为什么需要：refreshBox 只在"形状级脏"时才重烘，而 bakeBox 会在 layoutBox 里把
    * fit:'text' 的框 rect 改写成内容包围盒 —— 内容变短后 rect 变了、位图还是旧的大图；
    * 若该层不是当前激活层，就没有任何路径触发重烘，缩略图会把旧位图按新 rect 拉变形。
@@ -1035,11 +1102,16 @@
    * **必须补一次重合成**：refreshBox 会把 state.textAtlas 置空（要求下次重建），
    * 若这里只烘不合，图集就永久停在 null —— 表现为「打完字画布上却没有文字」，
    * 导出随之也丢字。补的是 rebuildAtlas（只做 CPU 重合成 + 换纹理），不是 sync()，
-   * 因此不会形成 sync → 缩略图 → 补烘 的循环。 */
+   * 因此不会形成 sync → 缩略图 → 补烘 的循环。
+   *
+   * 2026-12-07：本函数不再同步执行。改为「登记到 NS.rebake，由 REBAKE 阶段合并节流」——
+   * 原实现每张缩略图 miss 都强制全量重烘 + 1024²/2048² 重合成，是拖拽卡顿的主因之一。
+   * 仍然保留同步路径 syncBoxBakeNow 供单测与"松手后立刻清晰"使用。 */
   let boxBakeBusy = false;
   /* 特征色表是否已上传到 GPU（材质表是静态的，上传一次就够） */
   let colorLutUploaded = false;
-  function syncBoxBake(layerId, boxId) {
+
+  function syncBoxBakeNow(layerId, boxId, opts) {
     if (boxBakeBusy) return null;
     const l = findTextLayer(layerId);
     if (!l) return null;
@@ -1047,7 +1119,7 @@
     if (!b) return null;
     boxBakeBusy = true;
     try {
-      const out = refreshBox(l, b, true) || null;
+      const out = refreshBox(l, b, true, opts) || null;
       if (state.textAtlas == null) rebuildAtlas();   /* 内容已失效 → 立即重合成，避免图集停在 null */
       return out;
     } catch (err) {
@@ -1058,18 +1130,81 @@
     }
   }
 
+  /** 排队补烘（不立即执行，由 scheduler 的 REBAKE 阶段按 33ms/100ms 节流合并） */
+  function syncBoxBake(layerId, boxId) {
+    if (!findTextLayer(layerId)) return null;
+    if (NS.rebake) { NS.rebake.schedule(layerId, boxId, { force: true }); return null; }
+    return syncBoxBakeNow(layerId, boxId);
+  }
+
+  /* NS.rebake 的真正实现：一次 flush 内烘焙全部 pending 框，最后只做一次重合成。
+   * coarse=true（拖拽/滑块输入中）时用低分辨率档烘焙，松手后由 forceNow 补终档。 */
+  function rebakeFlush(batch, o) {
+    if (NS.perf) NS.perf.bump('bakeFull');
+    const opts = o && o.coarse ? { res: o.coarseRes } : null;
+    let baked = 0;
+    for (const [key] of batch) {
+      const sep = key.lastIndexOf(':');
+      const layerId = key.slice(0, sep);
+      const boxId = key.slice(sep + 1);
+      if (boxId === '*') {
+        const l = findTextLayer(layerId);
+        if (!l) continue;
+        for (const b of (l.boxes || [])) {
+          if (!boxBakeBusy) { refreshBox(l, b, true, opts); baked++; }
+        }
+        continue;
+      }
+      if (!boxBakeBusy) { if (syncBoxBakeNow(layerId, boxId, opts)) baked++; }
+    }
+    if (baked && state.textAtlas == null && !atlasBuilding) rebuildAtlas();
+    return { baked, coarse: !!(o && o.coarse) };
+  }
+
+  /* 文本 atlas 域（2026-12-07 v2）：**恒为画布 0..1**。
+   *
+   * 历史（教训）：v1 曾把域扩到「画布 ∪ 文本包围盒」，让文字可以远离画布仍可见。
+   *   但 boxSize() 的烘焙密度只与框自身尺寸有关、与 atlas res 无绑定，
+   *   扩域后位图被按错误密度写入 atlas —— 结果文字完全不可见。
+   *   因此撤掉扩域能力：域恒为 0..1，片元映射恒为 (1,1)/(0,0)（= 改动前行为）。
+   *
+   * 「文字不被底座切断」改由另外两条保证（这才是正确手段）：
+   *   1. renderer.fit() 的取景纳入文本包围盒（EXTENT_ALL.text）；
+   *   2. 文本框的拖拽边界收敛到可见区（text-extent.TEXT_DRAG_LIMIT_UV = 0.62）。
+   *
+   * 保留本函数与 atlasDomainUniforms 是为了让调用点 / 测试 / 导出装配保持一个明确入口。
+   */
+  const ATLAS_DOMAIN_UNIT = { x0: 0, y0: 0, x1: 1, y1: 1 };
+  function textAtlasDomain() {
+    return ATLAS_DOMAIN_UNIT;
+  }
+
+  /* 把域换算成片元用的 badgeUv → textUv 映射（单位域 → 恒等映射） */
+  function atlasDomainUniforms(dom) {
+    const d = dom || ATLAS_DOMAIN_UNIT;
+    const w = Math.max(1e-6, d.x1 - d.x0);
+    const h = Math.max(1e-6, d.y1 - d.y0);
+    return {
+      scale: [1 / w, 1 / h],
+      offset: [-d.x0 / w, -d.y0 / h],
+    };
+  }
+
   /* 合成一张 RGBA → 单张纹理。签名未变复用旧纹理，零上传。
    * 不再对非活动文本层做 ghost：未隐藏图层始终满透明度渲染，交互隔离只靠命中层。
    * 重入保护：ensureAtlasRes 在分辨率跨档时会 refreshBox → syncBoxBake → rebuildAtlas，递归一次即返回，
    * 外层那次合并完成后图集已是最新。 */
   let atlasBuilding = false;
   function rebuildAtlas(exclude) {
+    if (NS.perf) NS.perf.bump('atlasBuild');
     if (atlasBuilding) return state.textAtlas;
     atlasBuilding = true;
     try {
       ensureAtlasRes();
       const ex = typeof exclude === 'string' ? { boxId: exclude } : (exclude || null);
       const res = state.textAtlasRes || TEXT_ATLAS_FALLBACK;
+      /* 域恒为单位域（v2）：不再进签名，也不再传给 compositeAtlas */
+      state.atlasDomain = ATLAS_DOMAIN_UNIT;
       const out = NS.textBake.compositeAtlas(state.textLayers, state.boxBaked, res, {
         exclude: ex,
         buffer: state.atlasBuf,
@@ -1199,10 +1334,20 @@
     u.uTextShadowOffset = tp.shadow.offsetUv;
     if (!slots.length) {
       state.textAtlas = null;
+      state.atlasDomain = { x0: 0, y0: 0, x1: 1, y1: 1 };
+      /* 直接赋值（不要真值判空：未声明时是 undefined，判断会静默跳过） */
+      u.uTextUvScale = [1, 1];
+      u.uTextUvOffset = [0, 0];
       NS.renderer.setTextTexture(null);
       return;
     }
     rebuildAtlas();
+    /* 域映射恒为恒等（v2）：保留下发是为了让片元的读取路径稳定，值永为 (1,1)/(0,0) */
+    const du = atlasDomainUniforms(ATLAS_DOMAIN_UNIT);
+    /* 直接赋值：不要用 `if (u.uTextUvScale)` 判空 —— 未声明时它是 undefined，判断会静默跳过，
+     * 而片元里未设置的 uniform 默认为 0，会让 textUv 恒为 (0,0)（文字整段不可见）。 */
+    u.uTextUvScale = du.scale;
+    u.uTextUvOffset = du.offset;
   }
 
   /* 兼容旧入口：重烘该层所有框 + 重合成 */
@@ -1885,88 +2030,6 @@
     NS.ui.updateTextPanel();
   }
 
-  /* 输入会话：进入编辑时捕获 before（含内容与历史快照），预览可自由写模型，提交只入 1 条历史 */
-  function beginTextEdit(layerId, boxId) {
-    const l = findTextLayer(layerId);
-    if (!l) return;
-    const b = (l.boxes || []).find(x => x.id === boxId);
-    if (!b) return;
-    if (textEditSession && textEditSession.layerId === layerId && textEditSession.boxId === boxId) return;
-    textEditSession = {
-      layerId, boxId,
-      beforeBox: JSON.parse(JSON.stringify(b)),
-      beforeSnapshot: captureHistorySnapshot(),
-    };
-  }
-
-  function previewTextContent(layerId, text) {
-    const l = findTextLayer(layerId);
-    if (!l) return;
-    const b = activeBox(l);
-    if (!b) return;
-    beginTextEdit(layerId, b.id);
-    const next = String(text == null ? '' : text);
-    if (b.content === next) return;
-    b.content = next;
-    NS.textLayers.clampBox(b);
-    syncLayerMirror(l);
-    refreshBox(l, b, false);
-    syncTextPass();
-    sync();
-    NS.ui.updateTextPanel();
-  }
-
-  function commitTextEdit(layerId, boxId, text) {
-    const l = findTextLayer(layerId);
-    if (!l) return { ok: false, message: '未选中文本图层' };
-    const b = (l.boxes || []).find(x => x.id === boxId) || activeBox(l);
-    if (!b) return { ok: false, message: '该图层没有文本框' };
-    const session = (textEditSession && textEditSession.layerId === l.id && textEditSession.boxId === b.id)
-      ? textEditSession : null;
-    const beforeSnap = session ? session.beforeSnapshot : captureHistorySnapshot();
-    const next = String(text == null ? '' : text);
-    let message = '';
-    let truncated = false;
-    if (next.length === 0) {
-      b.content = '';
-      message = '内容为空，画布已清空';
-    } else {
-      const draft = NS.textCommit.input(NS.textCommit.create(l.id, b.content), next);
-      const res = NS.textCommit.commit(draft, { layoutMode: b.layout.kind, fontSize: b.fontSize });
-      b.content = res.content;
-      truncated = !!res.truncated;
-      message = res.message;
-    }
-    NS.textLayers.clampBox(b);
-    syncLayerMirror(l);
-    state.textCommitMessage = message;
-    refreshBox(l, b, false);
-    syncTextPass();
-    sync();
-    if (session && history) history.record('改文字', beforeSnap);
-    textEditSession = null;
-    NS.ui.updateTextPanel();
-    NS.ui.toast(message, truncated ? 'warn' : 'ok');
-    NS.ui.setTextStatus(message);
-    return { ok: true, message, truncated };
-  }
-
-  function cancelTextEdit(layerId, boxId) {
-    const s = textEditSession;
-    textEditSession = null;
-    if (!s) return;
-    const l = findTextLayer(layerId);
-    const b = l && (l.boxes || []).find(x => x.id === boxId);
-    if (!l || !b) return;
-    b.content = s.beforeBox.content;
-    NS.textLayers.clampBox(b);
-    syncLayerMirror(l);
-    refreshBox(l, b, false);
-    syncTextPass();
-    sync();
-    NS.ui.updateTextPanel();
-  }
-
   /* 内容提交：校验/截断 → 写首框 → 夹紧 → 重烘该框 → 合成 → 可读提示。 */
   function commitTextContent(id, text) {
     const l = findTextLayer(id);
@@ -2201,47 +2264,10 @@
   /* 材质同步（F2）：把当前层「活动框」的材质复制到其它框；只改 material/materialFx。
    * scope='layer' → 同层其余框；scope='all' → 全部文本层的全部框（含隐藏框，打开显隐即生效）。
    * @returns 修改的框数 */
-  /* 字体切换：写 font/fontId + 立即按回退栈重烘；内置字体就绪后再强制重烘一次 */
-  function setTextFont(layerId, idOrStack) {
-    const l = findTextLayer(layerId);
-    if (!l) return null;
-    const b = activeBox(l);
-    if (!b) return null;
-    const def = NS.fonts ? (NS.fonts.byId(idOrStack) || NS.fonts.byStack(idOrStack)) : null;
-    const stack = def ? def.stack : (NS.fonts ? NS.fonts.stackOf(idOrStack) : idOrStack);
-    if (!stack) return null;
-    const boxId = b.id;
-    withHistory('改字体', () => {
-      b.font = stack;
-      b.fontId = def ? def.id : (b.fontId || 'custom');
-      if (def && def.weights && !def.weights.includes(b.weight)) b.weight = def.weights[0] || 'normal';
-      NS.textLayers.clampBox(b);
-      syncLayerMirror(l);
-      refreshBox(l, b, true);
-      syncTextPass();
-      sync();
-      NS.ui.updateTextPanel();
-    });
-    if (def && def.source === 'bundled' && NS.fonts) {
-      NS.ui.setStatus('字体加载中：' + def.label + '…');
-      NS.fonts.ensure(def.id).then(result => {
-        const l2 = findTextLayer(layerId);
-        const b2 = l2 && (l2.boxes || []).find(x => x.id === boxId);
-        if (result !== 'ready' || !b2) {
-          NS.ui.toast('字体不可用，已回退系统字体（内置字体需通过本地服务打开）', 'warn');
-          return;
-        }
-        refreshBox(l2, b2, true);
-        syncTextPass();
-        sync();
-        NS.ui.updateTextPanel();
-        NS.ui.setStatus('字体已加载：' + def.label);
-      });
-    }
-    return l;
-  }
-
-  /* 字体切换：写 font/fontId + 立即按回退栈重烘；内置字体就绪后再强制重烘一次 */
+  /* 字体切换：写 font/fontId + 立即按回退栈重烘；内置字体就绪后再强制重烘一次
+   * 单一实现（2026-12-07 去重）：本函数原在文件里定义了两份，函数声明提升使后一份静默覆盖
+   * 前一份，改前一份等于没改。同批删除的还有 beginTextEdit / previewTextContent /
+   * commitTextEdit / cancelTextEdit 的首份副本。test-code-health.cjs 锁死不再复发。 */
   function setTextFont(layerId, idOrStack) {
     const l = findTextLayer(layerId);
     if (!l) return null;
@@ -2303,7 +2329,7 @@
     b.rect.x += dx / d;
     b.rect.y += dy / d;
     NS.textLayers.clampBox(b);
-    /* 可移动范围与图案层一致（±DRAG_LIMIT_UV），不再是画布 0..1（2026-12-03） */
+    /* 可移动范围 = textExtent.TEXT_DRAG_LIMIT_UV（2026-12-07 v2 收敛到 0.62） */
     if (NS.textExtent) NS.textExtent.clampToDragBounds(b.rect, b.rotation);
     b.legacy = b.legacy || {};
     b.legacy.anchor = { mode: 'percent', x: b.rect.x + b.rect.w / 2, y: b.rect.y + b.rect.h / 2 };
@@ -2603,6 +2629,8 @@
 
   /* 手势开始：历史 begin + 单框 GPU 预览（沿用 P0-5 的预览通道） */
   function beginBoxGesture(layerId, boxId) {
+    /* 拖拽窗口：busy 期间 scheduler 跳过缩略图、重烘走粗档（松手后补终档） */
+    if (NS.scheduler) NS.scheduler.beginBusy();
     const l = findTextLayer(layerId || state.textSelection);
     if (!l) return null;
     const b = (l.boxes || []).find(x => x.id === boxId);
@@ -2670,12 +2698,11 @@
       b.fit = 'text';
       NS.textLayers.clampBox(b);
       syncLayerMirror(l);
-      const now = Date.now();
-      if (!boxGesture.lastBake || now - boxGesture.lastBake >= 40) {
-        boxGesture.lastBake = now;
-        refreshBox(l, b, false);
-        syncTextPass();
-      }
+      /* 2026-12-07：原先这里用 40ms 局部节流同步 refreshBox —— 60fps 下等于「每 3 帧烘一次」，
+       * 而一次烘焙 8–25ms，必然掉帧。改为登记到 NS.rebake，由 REBAKE 阶段
+       * 按 33ms/100ms 合并，且一次 flush 只做一次重合成。 */
+      if (NS.rebake) NS.rebake.schedule(l.id, b.id, { force: true });
+      else { refreshBox(l, b, false); syncTextPass(); }
       sync();
       boxGesture.changed = true;
       return b;
@@ -2724,6 +2751,8 @@
   function endBoxGesture(cancel) {
     const g = boxGesture;
     boxGesture = null;
+    /* 无论成功还是取消，都要退出 busy 窗口（否则缩略图一直冻结） */
+    if (NS.scheduler) NS.scheduler.endBusy();
     if (!g) return;
     if (previewKey) {
       previewKey = null;
@@ -2750,6 +2779,8 @@
       if (b) refreshBox(l, b, false);   // 尺寸/字号变化需要重烘；纯移动命中缓存
     }
     rebuildAtlas();
+    /* 松手后立刻补终档：拖拽期用的是粗档（512），这里清掉节流窗口把最终清晰度补上 */
+    if (NS.rebake) NS.rebake.forceNow();
     sync();
     NS.ui.updateTextPanel();
     if (NS.selectionOverlay) NS.selectionOverlay.render();
@@ -2815,7 +2846,33 @@
         ] : [te.x0, te.y0, te.x1, te.y1];
       }
     }
-    return e || [0, 0, 1, 1];
+    return clampExtentSpan(e || [0, 0, 1, 1]);
+  }
+
+  /* 取景跨度上限（2026-12-07 v2）：单边不得超过 EXTENT_MAX_SPAN_UV。
+   *
+   * 为什么需要：文本包围盒会被并入取景（S1-4），而文本一旦跑到画布外很远，
+   * 取景盒被撑大 → fitDisplay 的 display = min(w·inset/bw, …) 随之变小 →
+   * 徽章主体缩成中间一点。导出的表现就是「大片白板、只有四角有内容」。
+   *
+   * 做法：超限时以包围盒中心为锚、按比例收缩到上限（保持构图中点不变）。
+   * 单点实现：预览（renderer.fit）与导出（viewModelFor → forExport）都走本函数，
+   * 避免两边取景口径不一致导致的「导出与画布对不上」。
+   *
+   * 取值依据：取景上限 S 与主体 display 成反比（display ∝ 1/S）。
+   * 要求「加了远处文字后 subject display 不低于无文字时的 60%」→ S ≤ 1/0.6 ≈ 1.67。
+   * 取 1.2 留出余量（display ≈ 基准的 83%），同时仍允许文字略出画布。 */
+  const EXTENT_MAX_SPAN_UV = 1.2;
+  function clampExtentSpan(e) {
+    if (!Array.isArray(e) || e.length !== 4) return [0, 0, 1, 1];
+    const x0 = Number(e[0]), y0 = Number(e[1]), x1 = Number(e[2]), y1 = Number(e[3]);
+    if (![x0, y0, x1, y1].every(isFinite) || !(x1 > x0) || !(y1 > y0)) return [0, 0, 1, 1];
+    const w = x1 - x0, h = y1 - y0;
+    const k = Math.min(1, EXTENT_MAX_SPAN_UV / Math.max(w, h));
+    if (!(k < 1)) return [x0, y0, x1, y1];
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    const hw = w * k / 2, hh = h * k / 2;
+    return [cx - hw, cy - hh, cx + hw, cy + hh];
   }
 
   /* 可见文本的内容包围盒（画布 UV）；关闭取景或没有文本时返回 null */
@@ -2879,7 +2936,8 @@
         Math.max(ext[2], te.x1), Math.max(ext[3], te.y1),
       ];
     }
-    return ext;
+    /* 与预览同一份钳制（2026-12-07 v2）：否则文本跑到远处时导出的主体被缩成一点（白板） */
+    return clampExtentSpan(ext);
   }
 
   /* ================= 导出配方（所见即所得的唯一装配点） ================= */
@@ -2985,6 +3043,17 @@
       colorizeMatOf,
       flags: exportFlags(),
       textAtlasRes: state.textAtlasRes || TEXT_ATLAS_FALLBACK,
+      /* 文本图集合成参数：导出必须与预览同口径（2026-12-07）。
+       * 历史缺陷：exporter 调 compositeAtlas 时只传了 3 个实参，opts 缺省导致
+       * 颜色子图/材质索引图的分配口径与预览不一致 —— 表现为「预览有轮廓色、导出没有」。
+       * 这里在点击导出的同一时刻把口径固化进 job，exporter 只消费、不再自推。 */
+      textAtlasOpts: {
+        buffers: null,      /* 导出用独立缓冲：预览的 atlasBuf 会被预览侧继续改写 */
+        exclude: null,
+        ghost: false,
+        editScope: null,
+      },
+      textAtlasUvMap: atlasDomainUniforms(ATLAS_DOMAIN_UNIT),
       previewBaked: state.boxBaked || null,
     };
     job.refresh({ res: opt.res, sdfRes: opt.sdfRes, extent: opt.extent, baseOut: opt.baseOut });
@@ -3838,6 +3907,18 @@
 
   /* ================= 事件处理器 ================= */
 
+  /* 悬停轻量路径（2026-12-07）：只写 uHoverId + 标 OVERLAY，不触碰缩略图/重烘/列表 */
+  const lastHoverXY = { x: -1e9, y: -1e9 };
+  function applyHoverLight(id) {
+    if (NS.perf) NS.perf.bump('hoverPick');
+    if (NS.shader && NS.shader.setHoverId) NS.shader.setHoverId(id, NS.renderer);
+    if (NS.scheduler && NS.scheduler.STAGE) {
+      NS.scheduler.mark(NS.scheduler.STAGE.OVERLAY);
+    } else if (NS.selectionOverlay) {
+      NS.selectionOverlay.sync();
+    }
+  }
+
   const handlers = {
     onParam: applyParam,
 
@@ -3867,6 +3948,8 @@
       const range = rangeEl && rangeEl.value === 'canvas' ? 'canvas' : 'crop';
       /* 配方必须在点击的同一时刻抓取（此时画布已同步到最新状态），
        * 之后 exporter 只消费它、不再从 state 推导任何画面参数。 */
+      /* 导出前必须把"排队中的写"全部落地：否则刚改完的参数还没进 uniform/atlas 就被导出 */
+      sync({ immediate: true });
       const job = exportJob({ res: size, range });
       NS.exporter.exportPng(state, {
         format: fmt ? fmt.value : 'png',
@@ -4426,11 +4509,21 @@
      * 悬浮是预览态，绝不能改写 activePatternId / patternEditTarget，
      * 否则鼠标划过别的图案时选中被劫持，随后的拖拽会改错对象。 */
     onHover(clientX, clientY) {
+      /* 2026-12-07 hover 轻量化（01-stall-diagnosis R-D）：
+       * 悬停只影响片元的 uHoverId 与覆盖层描边，与材质/纹理/相机无关。
+       * 原实现在 hover 变化时调 sync() → 连带触发缩略图生成、文本重烘、列表重建，
+       * 填色/吸管模式下"鼠标划过就卡"。现在只写一个标量 + 标 OVERLAY 脏。
+       * 另加 3px 位移阈值：同一像素附近不再重复拾取。 */
+      if (Math.abs(clientX - lastHoverXY.x) < 3 && Math.abs(clientY - lastHoverXY.y) < 3) return;
+      lastHoverXY.x = clientX; lastHoverXY.y = clientY;
       if (state.regionPickMode) {
         const ap = activePattern();
         if (!ap) return;
         const id = pickRegion(clientX, clientY);
-        if (ap.selection.hover !== id) { ap.selection.hover = id; sync(); }
+        if (ap.selection.hover !== id) {
+          ap.selection.hover = id;
+          applyHoverLight(id);
+        }
         return;
       }
       /* 工具分支：与左键填色同一套取点，保证「悬停哪块就点哪块」 */
@@ -4438,7 +4531,10 @@
       if (!t || !fillToolActive(t)) return;
       const pick = pickFillTarget(clientX, clientY);
       const id = pick.error ? 0 : pick.id;
-      if (t.selection.hover !== id) { t.selection.hover = id; sync(); }
+      if (t.selection.hover !== id) {
+        t.selection.hover = id;
+        applyHoverLight(id);
+      }
     },
 
     /* ---- 区域编辑（P1 区域级编辑）：本任务只暴露派发入口，T7 再接 UI ---- */
@@ -4736,7 +4832,11 @@
       ['layerFrame', () => !!(NS.layerFrame && typeof NS.layerFrame.frameRect === 'function')], 'js/layer-frame.js',
       ['viewModel', () => !!(NS.viewModel && typeof NS.viewModel.forExport === 'function')], 'js/view-model.js',
       ['exporter', () => !!(NS.exporter && typeof NS.exporter.exportPng === 'function')], 'js/exporter.js',
-      ['help', () => !!NS.help], 'js/help.js',
+      ['help', () => !!(NS.help && NS.helpContent && NS.helpContent.MODULES)], 'js/help.js',
+      ['helpContent', () => !!(NS.helpContent && NS.helpContent.MODULES && NS.helpContent.get)], 'js/help-content.js',
+      ['scheduler', () => !!(NS.scheduler && typeof NS.scheduler.mark === 'function')], 'js/frame-scheduler.js',
+      ['rebake', () => !!(NS.rebake && typeof NS.rebake.schedule === 'function')], 'js/rebake.js',
+      ['perf', () => !!(NS.perf && typeof NS.perf.snapshot === 'function')], 'js/perf-hud.js',
       ['palettes', () => !!NS.palettes], 'js/palettes.js',
       ['colorize', () => !!(NS.colorize && typeof NS.colorize.colorize === 'function')], 'js/colorize.js',
     ];
@@ -4827,6 +4927,9 @@
       return;
     }
     rendererReady = true;
+    /* 调度器接线（2026-12-07）：REBAKE 阶段的真正实现 = 合并烘焙 + 一次重合成 */
+    bindScheduler();
+    if (NS.rebake) NS.rebake.setImpl(rebakeFlush);
     /* 文本 LUT 必须在渲染器创建后立刻上传一次：textFilter 的 uRegionLut 初始值是
      * PIXI.Texture.WHITE 占位纹理，若不上传，flatLutFetch 取到的色带全是白色 ——
      * 表现为「除平涂外所有文本材质都变白」（2026-12-03 修复）。 */
@@ -4900,6 +5003,110 @@
   /* 诊断出口（F12 / 自动化冒烟用；只读视图，不参与业务） */
   NS.debug = {
     get state() { return state; },
+    /* 文本裁切自检（2026-12-07）：回答"为什么文字在底座外看不见"。
+     * 控制台执行 Badge.debug.textClipReport()，返回：
+     *   boxExtent    文本内容包围盒（画布 UV，可越出 0..1）
+     *   viewRect     当前相机可见的画布 UV 范围
+     *   outside      包围盒越出 [0,1] 的部分（>0 说明 atlas 域装不下）
+     *   clipped      按画布边界判定会被裁掉的像素比例（0..1）
+     *   baseOn       底座是否参与裁切（文本 Pass 本不应受影响） */
+    textClipReport() {
+      const te = textExtentRect();
+      const vu = NS.renderer && NS.renderer.getViewUniforms ? NS.renderer.getViewUniforms() : null;
+      const viewRect = (vu && NS.textExtent) ? NS.textExtent.viewRect(vu.scale, vu.offset) : null;
+      const box = te ? [te.x0, te.y0, te.x1, te.y1] : null;
+      const outside = box ? [
+        Math.max(0, -box[0]), Math.max(0, -box[1]),
+        Math.max(0, box[2] - 1), Math.max(0, box[3] - 1),
+      ] : null;
+      let clipped = 0;
+      if (box) {
+        const w = Math.max(1e-6, box[2] - box[0]);
+        const h = Math.max(1e-6, box[3] - box[1]);
+        const iw = Math.max(0, Math.min(1, box[2]) - Math.max(0, box[0]));
+        const ih = Math.max(0, Math.min(1, box[3]) - Math.max(0, box[1]));
+        clipped = 1 - (iw * ih) / (w * h);
+      }
+      return {
+        boxExtent: box, viewRect, outside, clippedPct: Math.round(clipped * 100),
+        baseOn: !!(state.base && state.base.enabled),
+        clipMode: state.clipMode, textFitExtent: state.textFitExtent !== false,
+        textLayers: (state.textLayers || []).length,
+      };
+    },
+
+    /**
+     * 文本渲染自检（2026-12-07 v2）：回答「画布上为什么看不到字」。
+     * 控制台执行 Badge.debug.textRenderReport()。
+     *
+     * 按「像素会不会被画出来」的顺序逐项检查：
+     *   layers     可见文本层数（0 → 没有东西可画）
+     *   uTextOn    Pass 总开关（0 → sprite 被 applyVisibility 隐藏）
+     *   atlas      图集是否有内容（alphaCount=0 → 位图没写进去）
+     *   sprite     textSprite 是否存在且 visible
+     *   uniform    uTextUvScale/uTextUvOffset（必须为 1/size 与 0/0）
+     *   camera     uViewScale/uViewOffset 与文本包围盒映射后的屏幕位置
+     *   verdict    一句话结论（哪一步断了）
+     */
+    textRenderReport() {
+      const R = NS.renderer || {};
+      const u = R.textUniforms || {};
+      const atlas = state.textAtlas;
+      const layers = (state.textLayers || []).filter(l => l && l.visible !== false);
+      const sprite = R.textSpriteInfo ? R.textSpriteInfo() : null;
+      const clip = this.textClipReport();
+      const bad = [];
+      /* 逐层逐框的位图状态：画布无字最常见的根因是 boxBaked 里没有该框的位图 */
+      const baked = [];
+      for (const l of (state.textLayers || [])) {
+        for (const b of (l.boxes || [])) {
+          const bm = state.boxBaked && state.boxBaked[l.id + ':' + b.id];
+          baked.push({
+            box: l.id + ':' + b.id,
+            layerVisible: l.visible !== false,
+            boxVisible: b && b.visible !== false,
+            hasBitmap: !!(bm && bm.pixels),
+            bmSize: bm ? bm.w + 'x' + bm.h : null,
+            coverage: bm ? bm.coverage : null,
+            content: b ? String(b.content || '').slice(0, 12) : '',
+            rect: b && b.rect ? [b.rect.x, b.rect.y, b.rect.w, b.rect.h].map(v => Math.round(v * 1000) / 1000) : null,
+          });
+        }
+      }
+      if (!layers.length) bad.push('没有可见文本层');
+      if (!(u.uTextOn > 0.5)) bad.push('uTextOn=0（文本 Pass 被关闭，sprite 会隐藏）');
+      if (!atlas || !(atlas.alphaCount > 0)) bad.push('atlas 为空或无像素（alphaCount=' + (atlas ? atlas.alphaCount : 'null') + '）');
+      if (!(state.textLayers || []).length) bad.push('state.textLayers 为空');
+      else {
+        const noBm = baked.filter(x => !x.hasBitmap);
+        if (noBm.length === baked.length && baked.length) bad.push('所有框都缺少烘焙位图（boxBaked 为空 → 图集必然全空）');
+        else if (noBm.length) bad.push(noBm.length + ' 个框缺少烘焙位图');
+        const noRect = baked.filter(x => !x.rect || !(x.rect[2] > 0) || !(x.rect[3] > 0));
+        if (noRect.length) bad.push(noRect.length + ' 个框 rect 尺寸为 0');
+      }
+      if (sprite && !sprite.exists) bad.push('textSprite 不存在（渲染器未创建文本 Pass）');
+      else if (sprite && !sprite.visible) bad.push('textSprite.visible=false（被 applyVisibility 隐藏）');
+      if (sprite && sprite.exists && (sprite.w < 8 || sprite.h < 8)) bad.push('textSprite 尺寸异常 ' + sprite.w + 'x' + sprite.h);
+      if (u.uTextUvScale && (Math.abs(u.uTextUvScale[0] - 1) > 1e-6 || Math.abs(u.uTextUvScale[1] - 1) > 1e-6)) {
+        bad.push('uTextUvScale 非单位值（atlas 域被扩张）');
+      }
+      if (clip.clippedPct > 0) bad.push('文本包围盒有 ' + clip.clippedPct + '% 落在画布 0..1 之外');
+      return {
+        layers: layers.length,
+        baked,
+        uTextOn: u.uTextOn,
+        atlas: atlas ? { res: atlas.res, count: atlas.count, alphaCount: atlas.alphaCount } : null,
+        sprite,
+        uniform: {
+          uTextUvScale: u.uTextUvScale || null,
+          uTextUvOffset: u.uTextUvOffset || null,
+          uTextTexSize: u.uTextTexSize,
+        },
+        camera: clip.viewRect,
+        boxExtent: clip.boxExtent,
+        verdict: bad.length ? bad : ['OK：各项都正常；若仍看不见，检查文本颜色与底板是否同色'],
+      };
+    },
     get baked() { return state.boxBaked; },
     get atlas() { return state.textAtlas; },
     get textUniforms() { return NS.renderer && NS.renderer.textUniforms; },

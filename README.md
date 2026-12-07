@@ -30,6 +30,30 @@
 
 模块：`js/text-layout-v4.js`（五种布局 / 内容包围盒 / 字形中心）→ `js/text-layers.js`（图层模型 / 预设 / JSON 往返 / 锚点解析 / 旧布局迁移）→ `js/text-bake.js`（Canvas2D 烘焙）→ 片元 `uPass = 2`；选中框交互在 `js/selection-overlay.js` + `js/text-gesture.js`。顶栏不再有图层工具栏，显隐在侧栏 layer-card，线稿预览在图层页底部/快捷键 L。
 
+**文本层不受底板裁切（2026-12-07，v2 修订）**
+
+- 文本片元**不读取任何底板裁切量**（`uBaseSdfTex` / `uBaseInnerTex` / `sharedClipDist` / `uClipMode` 命中数为 0），
+  底座开关与「裁切基准」都影响不到文字。
+- 文本像素来自 atlas，而 **atlas 域恒为画布 `0..1`**。文字一旦整体落到 `0..1` 之外，片元会丢弃它
+  （看起来像「被底座切断」）。因此由两处保证文字始终在可见区内：
+  1. **相机取景纳入文本包围盒**（`EXTENT_ALL.text`）——底座开启、相机缩小时文字仍完整；
+  2. **文本框拖拽半幅收敛到 `TEXT_DRAG_LIMIT_UV = 0.62`**（框中心在画布 12%~88% 间移动）。
+- **为什么不扩 atlas 域**：`boxSize()` 的烘焙密度是 `R = maxSize / maxSide`，只与框自身尺寸有关、
+  与 atlas 的 `res` 无绑定；`compositeAtlas` 按 `bx * res` 写入，成立前提正是「atlas 域 ≡ 画布 0..1」。
+  扩域会让位图按错误密度写进 atlas → 字形塌缩、**文字完全不可见**（v1 踩过）。
+  执行方若需支持「文字远离画布」，须让烘焙密度与域同步（方案 B），而不是放开拖拽半幅。
+- `uTextUvScale / uTextUvOffset` 仍保留在片元里，但值恒为 `(1,1)/(0,0)`；
+  `compositeAtlas` 会忽略非单位 `opts.domain` 并告警一次。`test-code-health` C6 静态锁死坐标基。
+- **导出取景钳制**：`clampExtentSpan()`（`EXTENT_MAX_SPAN_UV = 1.2`，由「主体 display 不低于无文字时 60%」反推）
+  在预览与导出两处共用，避免文本包围盒把取景撑大导致导出主体缩成一点（白板）。
+- 排障（两条命令）：
+  - `Badge.debug.textRenderReport()` —— **画布上看不见字时优先用这个**。按「像素会不会被画出来」逐项检查
+    （可见层数 / `uTextOn` / atlas 是否有像素 / `textSprite.visible` / `uTextUvScale` / 越界百分比），
+    `verdict` 直接给出断在哪一步。
+  - `Badge.debug.textClipReport()` —— 几何层面：文本包围盒、当前视口范围、越界量与裁掉百分比。
+- 排障（缩略图）：`Badge.layerThumb.lastFail`（最后一次失败原因）、`Badge.layerThumb.lastPath`
+  （最后一次走的路径：`snapshot` / `gl-render` / `cpu-compose`）。
+
 ### 图案层：作用域与单图案填色（2026-12-01）
 
 图案栈里的每个图案都是独立图层，参数面板按**作用域**分成两个入口：
@@ -322,6 +346,50 @@ SVG 上传 ─► 解析(viewBox/变换/fill-rule，shape→path)
 
 ## 性能与抗锯齿
 
+### 帧调度（2026-12-07）
+
+`main.sync()` 曾是唯一的高频写入口（69 处调用点），每次调用都**同步**执行缩略图离屏渲染、
+文本强制重烘、图集重合成与图层列表重建；文本层与图案层共存时这几项同时被激活，
+一次指针拖拽 60fps 就是每秒 60 次全链路 —— 这是"有文字就卡"的根因。
+
+现在 `sync()` 只**标脏**，副作用由 `js/frame-scheduler.js` 在下一个 rAF 按固定顺序分级执行：
+
+| 阶段 | 内容 | 可顺延 |
+|---|---|---|
+| `UNIFORM` | 各 Pass 标量/相机 uniform、图层显隐 | 否（否则画面与选框错位） |
+| `OVERLAY` | 选框 / 图案框 / 旋转柄 | 否 |
+| `PANEL` | 状态提示、图层列表 DOM（**只查缩略图缓存，miss 画占位**） | 否 |
+| `THUMB` | 图层缩略图生成 | 是，且 `busy`（拖拽/滑块）期间整体跳过 |
+| `REBAKE` | 文本框重烘 + 图集重合成（`js/rebake.js` 节流 33ms / 兜底 100ms / 粗档 512） | 是 |
+
+- **阶段隔离**：任一阶段抛错被捕获并计入 `stageErrors`，其余阶段照常执行。
+- **帧预算** 12ms：超预算时 `THUMB/REBAKE` 在执行**前**顺延到下一帧。
+- **busy 看门狗** 2s：指针不释放也不会永久冻结缩略图。
+- **页面隐藏**时暂停 `THUMB/REBAKE`，恢复可见后补算。
+- 逃生口：`sync({ immediate: true })`（导出前、测试、排障）。
+- **悬停轻量化**：hover 只写 `uHoverId` + 标 `OVERLAY`，并以 3px 位移阈值去抖，
+  不再触发缩略图/重烘/列表重建。
+- **缩略图加速**：优先从「帧末快照」（`renderer.lastFrameCanvas`，1 次/帧且降采样到 ≤1024 宽）
+  裁切；`isolateLayer` 期间快照作废以保证语义。回滚开关 `NS.layerThumb.useSnapshot = false`。
+
+### 观测与基准
+
+```bash
+# 右上角 HUD：帧 P50/P95、各阶段耗时、缩略图/提取/重烘/图集/列表重建计数
+# 打开 http://127.0.0.1:8000/index.html?perf=1
+node scripts/perf-baseline.mjs --scenario text-pattern --runs 3 --out .perf/base.json
+node scripts/perf-baseline.mjs --compare .perf/base.json     # 与基线对照
+node test-frame-scheduler.cjs        # 调度器行为契约（合并/顺序/预算/看门狗）
+node test-thumb-drag-freeze.cjs      # 拖拽期缩略图生成数必须为 0
+node test-hover-light.cjs            # hover 不得触发全链路 sync
+node test-perf-hud.cjs               # 计数器接线
+```
+
+> 基准脚本需要 Edge/Chrome。headless 在部分沙箱环境无法创建 mojo 通道（`访问拒绝 0x5`），
+> 此时脚本打印 SKIP 并以 0 退出，行为契约由上面 4 个测试兜底。
+
+### 其他
+
 - 预览默认 1024² SDF（可在 256–2048 调节）；导出前按所选分辨率（默认 2048²）重新生成，进度条显示。
   导出档 4096 的 SDF 以 2048 生成后上采样（纹理内存安全），输出尺寸仍为 4096²。
 - 导出格式：PNG（透明）/ JPEG（白底）/ WebP（透明）；保存走 Picker → 下载 → 新标签/剪贴板/系统分享；`file://` 下弹保存面板。
@@ -330,6 +398,19 @@ SVG 上传 ─► 解析(viewBox/变换/fill-rule，shape→path)
   1024² 曾因此耗时 22 秒，改为时间片后约 0.8 秒。
 - SDF 以 16bit 双通道打包，线性滤波下无损；边缘 alpha = `smoothstep(-aaPx, aaPx, dist)`，aaPx 按屏幕像素折算（钳制 0.2–4 SDF px），缩放时轮廓始终锐利。
 - PixiJS 强制 WebGL1（`PIXI.settings.PREFER_ENV = PIXI.ENV.WEBGL`），片元按 GLSL ES 1.00 书写（`gl_FragColor`/`texture2D`/`attribute`/`varying`）。
+
+## 模块帮助（「!」）
+
+每个参数模块右上角的「!」给出四段说明：**作用 / 参数 / 交互 / 误用**。
+
+- 内容唯一真源是 `js/help-content.js`（12 模块 × 4 段 + 控件映射），`js/help.js` 只负责渲染与交互。
+- 交互：悬停 250ms 或点击打开；再次点击关闭；指针移入弹层保持展开；`Esc` 关闭并还焦点；
+  触摸设备只用点击；长文案自动改为居中抽屉并内部滚动。
+- 一致性由 `node test-help-coverage.cjs` 守护：按钮集合 = 模块集合、`title` 与 `<summary>` 一致、
+  四段长度合规、控件映射覆盖率 ≥ 90%、`controls` 里的 id 必须真实存在。
+
+**改面板后请同步更新帮助**：新增控件的 id 要加进对应模块的 `controls`，否则覆盖率测试会掉下来。
+
 
 ## 启动故障自查
 

@@ -94,9 +94,17 @@ const tm = html.match(/<script type="x-shader\/x-fragment" id="text-fragment-sha
 ok(!!tm, '找到文本片元着色器 script 块（#text-fragment-shader）');
 const tsrc = tm ? tm[1] : '';
 const tbody = tsrc.replace(/\/\*[\s\S]*?\*\//g, ' ');
-ok(/texture2D\(uTextTex,\s*badgeUv\)/.test(tbody), '文本采样 UV = badgeUv（与图案 puv 同域）');
-ok(!/clamp\(textAtlasUv/.test(tbody), '文本不 clamp（clamp 会拉成竖条）');
-ok(/badgeUv\.x < 0\.0 \|\| badgeUv\.x > 1\.0/.test(tbody), '文本 Pass 与图案一致在 badge 0..1 外丢弃');
+/* 2026-12-07 v2：atlas 域**撤回为画布 0..1**（扩域会破坏位图密度 → 文字消失）。
+ * 契约：采样 UV = badgeUv 经恒等映射（uTextUvScale/uTextUvOffset 恒为 (1,1)/(0,0)），
+ *       丢弃判据回到画布边界。 */
+ok(/vec2 textUv = badgeUv \* uTextUvScale \+ uTextUvOffset/.test(tbody),
+  '文本采样 UV = badgeUv 经映射（v2 映射恒为恒等）');
+ok(/texture2D\(uTextTex,\s*textUv\)/.test(tbody), '文本主纹理采样用映射后的 textUv');
+ok(/uniform vec2 uTextUvScale/.test(tsrc) && /uniform vec2 uTextUvOffset/.test(tsrc),
+  'uTextUvScale / uTextUvOffset 仍声明（值恒单位，保留以免再动片元）');
+ok(!/clamp\(textUv/.test(tbody), '文本不 clamp（clamp 会拉成竖条）');
+ok(/badgeUv\.x < 0\.0 \|\| badgeUv\.x > 1\.0/.test(tbody),
+  '文本仍按画布 0..1 丢弃（v2：atlas 域 = 画布）');
 ok(!/TEXT_PAD_UV|uvToAtlas/.test(tbody), '无外扩/留边残留');
 /* 文本层刻意**不做**底板裁切（用户 2026-12-03 决定）：保持只读自己的 4 张纹理、
  * 不依赖图案层的 SDF 管线。文字允许溢出底座。 */

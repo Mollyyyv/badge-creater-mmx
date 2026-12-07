@@ -496,29 +496,13 @@
   /* 文本面板全量刷新：层列表 / 控件值 / 按 mode 与 layoutMode 显隐 */
   function updateTextPanel() {
     if (!state || !state.textLayers) return;
-    const sel = $('sel-text-layer');
+    /* 层列表由侧栏 layer-stack 渲染（旧 #sel-text-layer 下拉已随 2026-12-03 侧栏重构移除，
+     * 2026-12-07 清掉这里对它的死分支：`$('sel-text-layer')` 恒为 null） */
     const layers = state.textLayers;
-    /* 旧下拉若还在（兼容期），同步层列表；新侧栏走 layer-stack */
-    if (sel) {
-      sel.innerHTML = '';
-      if (!layers.length) {
-        const o = el('option');
-        o.value = '';
-        o.textContent = '（无文本图层）';
-        sel.appendChild(o);
-      }
-      for (const l of layers) {
-        const o = el('option');
-        o.value = l.id;
-        o.textContent = `${l.visible === false ? '○' : '●'} ${l.name || l.id} · z${l.z}`;
-        sel.appendChild(o);
-      }
-      if (state.textSelection) sel.value = state.textSelection;
-    }
-
     const l = currentTextLayer();
     const disabled = !l;
-    const ids = ['text-content', 'text-name', 'text-visible', 'sel-text-anchor', 'sel-text-layout',
+    /* 已移除的旧面板控件（text-name / text-visible / btn-text-* / sel-text-layer）不再列入 */
+    const ids = ['text-content', 'sel-text-anchor', 'sel-text-layout',
       'sel-text-orient', 'sel-text-overflow', 'sel-text-material',
       'sel-text-font', 'sel-text-weight', 'sel-text-filltype', 'text-fill-color', 'text-fill-val',
       'text-grad-to', 'text-grad-val', 'text-stroke-w', 'text-stroke-color', 'text-autoshrink',
@@ -563,10 +547,7 @@
     const opaEl = $('text-opacity'), opaNum = $('text-opacity-num');
     if (opaEl && document.activeElement !== opaEl) opaEl.value = opa;
     if (opaNum && document.activeElement !== opaNum) opaNum.value = opa;
-    const nameEl = $('text-name');
-    if (nameEl && document.activeElement !== nameEl) nameEl.value = l.name || '';
-    const visEl = $('text-visible');
-    if (visEl) visEl.checked = l.visible !== false;
+    /* 层名与显隐的编辑入口在侧栏 layer-stack 卡片（双击改名 / 眼睛按钮），本面板不再回显 */
     const mode = (l.anchor && l.anchor.mode) || 'polar';
     const bx = ab || l;
     const lay = (bx && bx.layout) || {};
@@ -680,7 +661,10 @@
 
     const b0 = ab || (l.boxes && l.boxes[0]);
     const baked = b0 && state.boxBaked && state.boxBaked[l.id + ':' + b0.id];
-    const stats = handlers.onTextStats ? handlers.onTextStats() : null;
+    /* handlers 为 null 说明面板还没 init（或单测里只注入了 state）。
+     * 这里判空而不是直接读：否则整块回显会崩在一个"统计信息"上，
+     * 表现为点了「＋文本层」什么也没发生（2026-12-07 同类故障的放大因素）。 */
+    const stats = (handlers && handlers.onTextStats) ? handlers.onTextStats() : null;
     const overflow = baked && baked.overflowed ? ' · ⚠ 文本溢出' : '';
     const counts = stats && stats.bake[l.id] != null ? ` · 重烘 ${stats.bake[l.id]} 次` : '';
     /* 最近一次提交的可读提示常驻在状态行首行（toast 会消失） */
@@ -732,11 +716,9 @@
       }
     }
     /* 2026-12-03：模板按钮已移除 —— 6 个版式预设与 5 种布局统一收进「布局」下拉
-     * （#sel-text-layout，共 11 项，见下方 change 监听）。 */
-    const selLayer = $('sel-text-layer');
-    if (selLayer) selLayer.addEventListener('change', e => handlers.onSelectTextLayer(e.target.value || null));
-    const addLayerBtn = $('btn-text-new');
-    if (addLayerBtn) addLayerBtn.addEventListener('click', () => handlers.onAddTextLayer(null));
+     * （#sel-text-layout，共 11 项，见下方 change 监听）。
+     * 2026-12-07：旧 #sel-text-layer 下拉与 #btn-text-new/del/up/down 已随侧栏重构移除，
+     * 对应绑定一并删除（新建/删除/排序现在走 layer-stack 的卡片按钮与拖拽）。 */
     const addBoxBtn = $('btn-text-add-box');
     if (addBoxBtn) {
       /* 点击 = 原来的默认行为（在当前层加一个空白框） */
@@ -750,15 +732,9 @@
           id => handlers.onAddTextBoxWithPreset(id));
       }
     }
-    const delBtn = $('btn-text-del');
-    if (delBtn) delBtn.addEventListener('click', () => { if (state.textSelection) handlers.onRemoveTextLayer(state.textSelection); });
-    const upBtn = $('btn-text-up');
-    if (upBtn) upBtn.addEventListener('click', () => { if (state.textSelection) handlers.onMoveTextLayer(state.textSelection, +1); });
-    const downBtn = $('btn-text-down');
-    if (downBtn) downBtn.addEventListener('click', () => { if (state.textSelection) handlers.onMoveTextLayer(state.textSelection, -1); });
+    /* 旧面板的删除/上移/下移按钮已移除（layer-stack 卡片提供删除与拖拽排序） */
 
     const setP = (key, val) => { if (state.textSelection) handlers.onSetTextParam(state.textSelection, key, val); };
-
     /* ---- 内容：草稿 → 提交（Enter / 「应用」/ 失焦；IME 组合期不提交） ----
      * 状态机在 js/text-commit.js（纯函数，已单测），这里只做 DOM 事件与光标保持。 */
     const contentEl = $('text-content');
@@ -904,10 +880,6 @@
       setP('stretchY', 1);
     });
 
-    const nameInput = $('text-name');
-    if (nameInput) nameInput.addEventListener('change', e => setP('name', e.target.value));
-    const visibleInput = $('text-visible');
-    if (visibleInput) visibleInput.addEventListener('change', e => setP('visible', e.target.checked));
     $('sel-text-anchor').addEventListener('change', e => {
       const mode = e.target.value;
       const cur = currentTextLayer();

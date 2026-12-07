@@ -262,13 +262,17 @@ function mkState(over) {
   ok(/id="edit-target-hint"/.test(html), 'S1 index.html 含「作用于」提示元素');
 })();
 
-/* ================= 接线：main.sync() 必须驱动 patternOverlay.sync() =================
- * 这是「旋转柄不显示」的直接根因：init 了但从未 sync，DOM 永远停在 display:none。 */
+/* ================= 接线：sync 链路必须驱动 patternOverlay.sync() =================
+ * 这是「旋转柄不显示」的直接根因：init 了但从未 sync，DOM 永远停在 display:none。
+ * 2026-12-07：sync() 拆成分级阶段（syncOverlayStage 等），断言改为「sync 链路里调用了它」，
+ * 并额外验证 OVERLAY 阶段确实注册到调度器 —— 否则柄只在 immediate 同步路径才更新。 */
 (() => {
   const main = fs.readFileSync(path.join(ROOT, 'js/main.js'), 'utf8');
-  const syncBody = (main.match(/function sync\(\) \{[\s\S]*?\n  \}/) || [])[0] || '';
-  ok(/NS\.patternOverlay\.sync\(\)/.test(syncBody),
-    '★ main.sync() 内调用 NS.patternOverlay.sync()（否则框与旋转柄永不显示）');
+  const ovBody = (main.match(/function syncOverlayStage\(\) \{[\s\S]*?\n  \}/) || [])[0] || '';
+  ok(/NS\.patternOverlay\.sync\(\)/.test(ovBody),
+    '★ sync 链路（syncOverlayStage）内调用 NS.patternOverlay.sync()（否则框与旋转柄永不显示）');
+  ok(/STAGE\.OVERLAY,\s*syncOverlayStage/.test(main),
+    '★ syncOverlayStage 注册到 scheduler 的 OVERLAY 阶段（否则分级 flush 后柄不刷新）');
   ok(/NS\.patternOverlay\.init\(/.test(main), 'boot 时初始化 patternOverlay');
   /* 渲染器未就绪时必须显式隐藏，避免残留 */
   const ov = fs.readFileSync(path.join(ROOT, 'js/pattern-overlay.js'), 'utf8');

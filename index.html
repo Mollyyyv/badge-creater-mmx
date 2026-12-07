@@ -779,6 +779,11 @@ uniform float uAaPx;            /* 抗锯齿宽度（px） */
 uniform vec2 uViewScale;
 uniform vec2 uViewOffset;
 
+/* 文本 atlas 域映射（2026-12-07）：badgeUv → textUv。
+ * atlas 覆盖「画布 0..1 ∪ 全部文本框包围盒」；缺省 (1,0) 时与改动前逐位相同。 */
+uniform vec2 uTextUvScale;
+uniform vec2 uTextUvOffset;
+
 /* 文本阴影（灰色复制偏移，与主 Pass 同式） */
 uniform float uTextShadowOn;
 uniform float uTextShadowMaxDist;
@@ -844,25 +849,34 @@ float shadowMask(vec2 uv) {
 void main() {
   vec2 badgeUv = (vTextureCoord - uViewOffset) / max(uViewScale, vec2(0.0001));
   if (uTextOn < 0.5) { gl_FragColor = vec4(0.0); return; }
+  /* 文本 atlas 域 = 画布 0..1（2026-12-07 v2，已撤掉扩域）。
+   *
+   * 历史：曾引入 uTextUvScale/uTextUvOffset 把 atlas 扩到「画布 ∪ 文本包围盒」，
+   * 但 boxSize 的烘焙密度与 atlas res 无绑定，扩域会让位图按错误密度写入 —— 文字因此消失。
+   * 现在回到「atlas = 画布」，两个映射 uniform 恒为 (1,1)/(0,0)（保留声明以免再动片元）。
+   *
+   * 文字不被底座切断由两处保证，与片元无关：
+   *   1. 相机取景纳入文本包围盒；2. 文本框拖拽边界收敛到可见区。 */
+  vec2 textUv = badgeUv * uTextUvScale + uTextUvOffset;
   if (badgeUv.x < 0.0 || badgeUv.x > 1.0 || badgeUv.y < 0.0 || badgeUv.y > 1.0) {
     gl_FragColor = vec4(0.0); return;
   }
 
   /* 一次取齐：覆盖度 / 距离 / 材质索引都来自同一 uv */
-  vec4 TX = texture2D(uTextTex, badgeUv);
+  vec4 TX = texture2D(uTextTex, textUv);
   float a = TX.g;
   float dPx = (TX.b * 255.0 + 0.5) / 255.0 * uTextDistUv * 2048.0;
 
   /* 字形外：只画阴影 */
   if (a <= 0.004) {
-    float sh = shadowMask(badgeUv);
+    float sh = shadowMask(textUv);
     if (sh <= 0.004) { gl_FragColor = vec4(0.0); return; }
     vec3 shCol = mix(vec3(0.0), uTextShadowColor, 0.5);
     gl_FragColor = vec4(shCol * sh, sh);
     return;
   }
 
-  vec4 C = texture2D(uTextColorTex, badgeUv);
+  vec4 C = texture2D(uTextColorTex, textUv);
 
   /* 轮廓像素（颜色图 A=128）：纯色 + 轻微明暗 */
   if (C.a > 0.3 && C.a < 0.7) {
@@ -872,7 +886,7 @@ void main() {
   }
 
   vec3 col;
-  float matIdx = floor(texture2D(uTextMatIdTex, badgeUv).r * 255.0 + 0.5);
+  float matIdx = floor(texture2D(uTextMatIdTex, textUv).r * 255.0 + 0.5);
   bool useMat = (uMatOn > 0.5) && (matIdx < 250.0) && (uUnlit < 0.5);
 
   if (useMat && uStrokeHalfPx >= MIN_HALF_PX) {
@@ -944,7 +958,7 @@ void main() {
       </div>
 
       <div class="side-pane" id="pane-params" role="tabpanel" aria-labelledby="tab-params" hidden>
-      <details class="sec" data-panel="src" open>
+      <details class="sec" data-panel="source" open>
         <summary>源文件<span class="unit-hint">导入素材</span><button class="help-btn" type="button" data-help="source" aria-label="模块说明">!</button></summary>
         <div class="sec-body">
           <div class="dropzone" id="dropzone">拖拽 SVG / PNG / JPG 文件到这里<br><span class="dz-sub">或点击选择文件（位图自动矢量化转 SVG）</span></div>
@@ -1054,7 +1068,7 @@ void main() {
 
       <!-- 填色：只属于单个图案（图案 · N 的参数浮窗）；整体态不出现这张卡 -->
       <details class="sec" data-panel="fill" id="fill-panel" data-tab-owner="shape" open>
-        <summary>填色<span class="unit-hint">按图案</span></summary>
+        <summary>填色<span class="unit-hint">按图案</span><button class="help-btn" type="button" data-help="fill" aria-label="模块说明">!</button></summary>
         <div class="sec-body">
           <div id="fill">
             <!-- 一键自动配色 -->
@@ -1681,6 +1695,9 @@ window.__bootScriptError = (function () {
 <script src="js/text-shadow.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/anim-export.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/history.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/frame-scheduler.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/rebake.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/perf-hud.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/layer-thumb.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/context-menu.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/layer-stack.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
@@ -1699,6 +1716,7 @@ window.__bootScriptError = (function () {
 <script src="js/export-config.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/exporter.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/sample-svg.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/help-content.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/help.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/palettes.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/colorize.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>

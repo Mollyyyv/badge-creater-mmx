@@ -17,7 +17,7 @@ const stack = read('js/layer-stack.js');
 const overlay = read('js/selection-overlay.js');
 const layers = read('js/text-layers.js');
 const menu = read('js/context-menu.js');
-const help = read('js/help.js');
+const help = read('js/help-content.js');   /* 2026-12-07：文案唯一真源迁到 help-content.js */
 const rendererSrc = read('js/renderer.js');
 const exporterSrc = read('js/exporter.js');
 

@@ -137,12 +137,24 @@
     return rect;
   }
 
-  /* 图案层的可移动半幅（main.dragLayers 用它钳 transform）。文本与图案共用这一个常量。 */
+  /* 图案层的可移动半幅（main.dragLayers 用它钳 transform）。 */
   const DRAG_LIMIT_PX2048 = 2048;
   const DRAG_LIMIT_UV = DRAG_LIMIT_PX2048 / 2048;   /* = 1.0 */
 
+  /* 文本框的可移动半幅（2026-12-07 v2 收敛）：0.62 → 框中心可在画布 12%~88% 间移动。
+   *
+   * 为什么比图案层更紧：文本像素来自 atlas，而 atlas 域恒为画布 0..1
+   * （扩域会破坏烘焙密度，见 text-bake.compositeAtlas 顶部注释）。若沿用 1.0，
+   * 框中心可跑到 -0.5~1.5，文字会整体落在 0..1 之外 → 片元丢弃 →
+   * 看起来「被底座切断」甚至「完全看不见」。
+   * 收敛到 0.62 后，配合「取景纳入文本包围盒」，文字在任何可取位置都完整可见。
+   *
+   * 取舍：这是「文字始终可见」与「能拖多远」的平衡。若要支持文字远离画布，
+   * 正确做法是按方案 B 让 bakeBox 的密度与 atlas 域同步，而不是放开本常量。 */
+  const TEXT_DRAG_LIMIT_UV = 0.62;
+
   /**
-   * 把文本框可移动位置钳到「与图案层相同」的范围（2026-12-03，G4）。
+   * 把文本框可移动位置钳到可移动范围（2026-12-03，G4；2026-12-07 改为文本专用半幅）。
    *
    * 判据是框中心落在 [0.5 ± limitUv] 内，而不是 AABB 的四条边：
    * 图案层的钳制对象是 transform.x/y（即图案中心）；若文本按 AABB 边钳制，
@@ -153,12 +165,12 @@
    *
    * @param {{x:number,y:number,w:number,h:number}} rect 未旋转的框矩形（UV）
    * @param {number} rotation 旋转角（度）—— 保留形参以对齐既有调用点签名，不影响结果
-   * @param {number} [limitUv] 可移动半幅（UV），默认 DRAG_LIMIT_UV
+   * @param {number} [limitUv] 可移动半幅（UV），默认 TEXT_DRAG_LIMIT_UV
    * @returns {object} 原地修改后的 rect
    */
   function clampToDragBounds(rect, rotation, limitUv) {
     if (!rect) return rect;
-    const L = isNum(limitUv) && limitUv >= 0 ? limitUv : DRAG_LIMIT_UV;
+    const L = isNum(limitUv) && limitUv >= 0 ? limitUv : TEXT_DRAG_LIMIT_UV;
     const w = Number(rect.w) || 0, h = Number(rect.h) || 0;
     const cx = (Number(rect.x) || 0) + w / 2;
     const cy = (Number(rect.y) || 0) + h / 2;
@@ -177,7 +189,7 @@
    * @returns {number} 实际施加的统一位移量 {dx, dy}
    */
   function clampGroupToDragBounds(boxes, limitUv) {
-    const L = isNum(limitUv) && limitUv >= 0 ? limitUv : DRAG_LIMIT_UV;
+    const L = isNum(limitUv) && limitUv >= 0 ? limitUv : TEXT_DRAG_LIMIT_UV;
     const list = (boxes || []).filter(b => b && b.rect);
     if (!list.length) return { dx: 0, dy: 0 };
     let dx = 0, dy = 0;
@@ -197,7 +209,8 @@
 
   NS.textExtent = {
     contentExtent, unionAll, overlaps, viewRect, boxRect, clampToCanvas, boxHasContent,
-    DRAG_LIMIT_PX2048, DRAG_LIMIT_UV, clampToDragBounds, clampGroupToDragBounds,
+    DRAG_LIMIT_PX2048, DRAG_LIMIT_UV, TEXT_DRAG_LIMIT_UV,
+    clampToDragBounds, clampGroupToDragBounds,
     DEFAULTS,
   };
 })();

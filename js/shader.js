@@ -61,6 +61,13 @@ void main(void) {
       uGradContrast: 1,
       uGradBias: 0,
       uTextDistUv: 0.05,
+      /* 文本 atlas 域映射（2026-12-07 v2）：片元里 `textUv = badgeUv * uTextUvScale + uTextUvOffset`。
+       * ★ 这两个 uniform 必须在这里初始化为恒等映射：
+       *   片元引用了它们，但若从不传值，WebGL 中未设置的 uniform 默认为 **0**，
+       *   于是 textUv 恒为 (0,0) —— 所有像素都采样图集左上角那一个点，文字整段不可见。
+       *   导出侧曾显式赋值所以正常，画布侧曾因此「画布没字、导出有字」。 */
+      uTextUvScale: [1, 1],
+      uTextUvOffset: [0, 0],
       uAaPx: 1.3,
       uViewScale: [1, 1],
       uViewOffset: [0, 0],
@@ -156,6 +163,10 @@ void main(void) {
       /* 文本材质：R 通道距离的 UV 归一化上限 + heightOffset → px@2048 + 颜色图开关 */
       uTextDistUv: 0.05, uTextHeightScale: 24, uTextColorOn: 0, uTextTexSize: 1024,
       uTextNormalKernel: 1.5,
+      /* 文本 atlas 域映射（2026-12-07）：badgeUv → textUv。
+       * 缺省 (1,0) 表示 atlas 恰好覆盖画布 0..1，与改动前逐位相同；
+       * 文本越出画布时由 main 写入非单位映射，使超出部分仍能采样到。 */
+      uTextUvScale: [1, 1], uTextUvOffset: [0, 0],
       /* 文本材质总开关（S2-5）：1 = 槽 0/1..6 走材质光照，7 = 平涂；0 = 全部按平涂输出（逃生阀） */
       uTextMatOn: 1,
       uTextShadowOn: 1,
@@ -332,7 +343,6 @@ void main(void) {
     const sel = (item && item.selection) || st.selection || { ids: new Set(), hover: 0 };
     u.uSelectedId = (sel.ids && sel.ids.size === 1) ? Array.from(sel.ids)[0] : 0;
     u.uHoverId = sel.hover || 0;
-
     /* 线稿材质增强：墨线典型半宽（归一化到 2048 基准）越小 → 越接近线稿。
      * 细线无法在「3D 浮雕高度」与「金属高光」之间两全：高度一旦接近线宽，
      * 法线就接近水平，金属只剩环境色（发黑）。故线稿模式下：
@@ -540,5 +550,33 @@ void main(void) {
     };
   }
 
-  NS.shader = { VERTEX_SRC, readFragmentSrc, readTextFragmentSrc, createTextUniforms, syncTextGradientUniforms, stripPrecisionLine, configurePixi, createUniforms, syncUniforms, frameUniforms, syncTextLayers, textMatUniforms, selfCheck };
+  /**
+   * 只写悬停高亮（2026-12-07 hover 轻量化）。
+   *
+   * 为什么需要单独入口：悬停只影响片元的 uHoverId 与覆盖层描边，与材质/纹理/相机全都无关。
+   * 原实现 hover 变化时调 sync() → 触发缩略图、重烘、列表重建（见 01-stall-diagnosis R-D），
+   * 填色模式下"鼠标划过就卡"。这里只改一个标量。
+   *
+   * @param id 区域 id（0 = 无悬停）
+   * @param renderer 渲染器（取图案 slot 与底座 uniforms）
+   */
+  function setHoverId(id, renderer) {
+    const v = Number(id) || 0;
+    const R = renderer || (NS.renderer || null);
+    if (!R) return;
+    const list = [];
+    if (Array.isArray(R.patternSlots)) for (const s of R.patternSlots) if (s && s.filter && s.filter.uniforms) list.push(s.filter.uniforms);
+    if (R.baseUniforms) list.push(R.baseUniforms);
+    let wrote = 0;
+    for (const u of list) {
+      if (u.uHoverId === v) continue;
+      u.uHoverId = v;
+      wrote++;
+    }
+    /* 让渲染器知道下一帧需要重绘（空闲跳帧策略下不显式请求就不会更新） */
+    if (wrote && R.invalidateRender) R.invalidateRender();
+    return wrote;
+  }
+
+  NS.shader = { VERTEX_SRC, readFragmentSrc, readTextFragmentSrc, createTextUniforms, syncTextGradientUniforms, stripPrecisionLine, configurePixi, createUniforms, syncUniforms, frameUniforms, syncTextLayers, textMatUniforms, selfCheck, setHoverId };
 })();

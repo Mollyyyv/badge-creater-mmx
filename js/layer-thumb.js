@@ -11,6 +11,9 @@
   'use strict';
   const NS = window.Badge = window.Badge || {};
 
+  /* 回滚开关：false 时缩略图完全走改前的离屏渲染路径（逐字节等价） */
+  let useSnapshot = true;
+
   function fillColor(box) {
     const f = (box && box.fill) || {};
     return f.type === 'gradient' ? (f.from || '#ffcc66') : (f.color || '#ffcc66');
@@ -67,7 +70,54 @@
     const R = NS.renderer;
     if (!R || !R.renderLayerToCanvas) return null;
     const kind = item.kind === 'pattern-item' ? 'pattern-item' : item.kind;
-    return R.renderLayerToCanvas(kind, ext, size, { patternIndex: item.index }) || null;
+    /* 2026-12-07 加速：优先从「帧末快照」裁切，避免每张缩略图都做一次
+     * extract.canvas（全画布 GPU→CPU 读回）+ 两次完整渲染。
+     * 快照不可用（隔离中 / 已进入缩略图批处理窗口）时回落原离屏路径。 */
+    if (useSnapshot && R.lastFrameCanvas && item.kind !== 'text') {
+      const c = cropFromSnapshot(item, ext, size);
+      if (c) { lastPath = 'snapshot'; return c; }
+    }
+    const out = R.renderLayerToCanvas(kind, ext, size, { patternIndex: item.index }) || null;
+    lastPath = out ? 'gl-render' : 'none';
+    return out;
+  }
+
+  /* 最近一次缩略图实际走的路径（诊断用；`Badge.layerThumb.lastPath` 可查） */
+  let lastPath = 'none';
+
+  /* 快照裁切：语义与 renderLayerToCanvas 一致（按取景盒等比裁 + 居中留白）。
+   * 差异：快照是"所有图层都可见"的画面，因此只对 group / pattern / base / pattern-item
+   * 有意义；单图案（pattern-item）需要隔离渲染，不能走快照（会带出其它图案）。 */
+  let snapshotCanvas = null;
+  function cropFromSnapshot(item, ext, size) {
+    /* 只有「本来就该看到全部可见层」的卡片能复用快照：
+     *   group  = 全部层（快照正是它）
+     *   pattern/base = 需要隔离，走原路径（否则会把其它层也画进去） */
+    if (item.kind !== 'group') return null;
+    const snap = NS.renderer.lastFrameCanvas();
+    if (!snap) return null;
+    const e = (Array.isArray(ext) && ext.length === 4 && ext.every(v => isFinite(v))) ? ext : [0, 0, 1, 1];
+    const bw = e[2] - e[0], bh = e[3] - e[1];
+    if (!(bw > 0) || !(bh > 0)) return null;
+    try {
+      if (!snapshotCanvas) snapshotCanvas = document.createElement('canvas');
+      if (snapshotCanvas.width !== size || snapshotCanvas.height !== size) {
+        snapshotCanvas.width = size; snapshotCanvas.height = size;
+      }
+      const ctx2d = snapshotCanvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx2d) return null;
+      ctx2d.clearRect(0, 0, size, size);
+      /* 快照 = 整个视口；取景盒 [0..1] 对应视口的「画布 UV」范围。
+       * 这里不重复 canvas 相机换算（那需要 getViewMetrics），直接按整幅等比铺满，
+       * 与 renderLayerToCanvas 在 ext=[0,0,1,1] 时的行为一致。 */
+      const srcW = snap.canvas.width, srcH = snap.canvas.height;
+      const k = Math.min(size / srcW, size / srcH);
+      const dw = srcW * k, dh = srcH * k;
+      ctx2d.drawImage(snap.canvas, (size - dw) / 2, (size - dh) / 2, dw, dh);
+      return snapshotCanvas;
+    } catch (e2) {
+      return null;
+    }
   }
 
   /* 全透明判定：离屏那段渲染可能因为索引越界 / 无纹理而一片空白 */
@@ -86,8 +136,18 @@
 
   /* 诊断原因：缩略图退化成占位时必须能一眼看出卡在哪一步 */
   const lastFail = { kind: '', reason: '', at: 0 };
+  /* 防刷屏（2026-12-07）：同一 kind+reason 在 200ms 内只打印一次。
+   * 之前一次拖拽能刷出几百行同样的 warn，真正的首条原因被淹没。 */
+  const FAIL_LOG_INTERVAL_MS = 200;
+  const failLogAt = new Map();   // key → 上次打印时间
   function noteFail(kind, reason) {
+    if (NS.perf) NS.perf.bump('thumbFail');
     lastFail.kind = kind; lastFail.reason = reason; lastFail.at = Date.now();
+    const key = kind + '|' + reason;
+    const now = Date.now();
+    const prev = failLogAt.get(key) || 0;
+    if (now - prev < FAIL_LOG_INTERVAL_MS) return;
+    failLogAt.set(key, now);
     if (window.console && console.warn) console.warn('[缩略图] ' + kind + ' 退化为占位：' + reason);
   }
 
@@ -187,27 +247,64 @@
       const l = layer || ((st.textLayers || []).find(x => x && x.id === item.id) || null);
       if (!l) { noteFail('text', '找不到该文本层'); return null; }
       /* 补烘：位图落后于 rect 时必须先同步重烘，否则旧位图会被按新 rect 拉变形。
-       * 每张卡每次渲染最多补烘 1 次（boxSettled 恒 false 时不至于无限重烘）。 */
+       * 2026-12-07：不再同步调 onSyncBoxBake（那是拖拽卡顿的主因之一），
+       * 改为登记到 NS.rebake，由 scheduler 的 REBAKE 阶段合并节流后执行。
+       * 本次仍然用当前（可能尚未更新）的位图画缩略图 —— 下一轮 THUMB 会拿到新位图。 */
       if (LF && NS.handlers && NS.handlers.onSyncBoxBake) {
         const res = st.textAtlasRes || 1024;
         for (const b of (l.boxes || [])) {
           if (!LF.boxVisible(b)) continue;
           const bm = st.boxBaked && st.boxBaked[l.id + ':' + b.id];
           if (LF.boxSettled(b, bm, { res })) continue;
-          try { NS.handlers.onSyncBoxBake(l.id, b.id); } catch (e) { /* 重烘失败沿用旧位图 */ }
+          try { NS.handlers.onSyncBoxBake(l.id, b.id); } catch (e) { /* 排队失败沿用旧位图 */ }
         }
       }
       const out = composeTextLayer(l, size, st.boxBaked, (st.mat && st.mat.key) || 'gold');
       if (!out.drawn) { noteFail('text', '该层没有可画的可见框'); return null; }
       drawFrame(out.canvas.getContext('2d'), ext, size);
+      if (NS.perf) NS.perf.bump('thumbBuilt');
+      lastPath = 'cpu-compose';
       return out.canvas.toDataURL('image/png');
     }
 
+    if (NS.perf) NS.perf.bump('glExtract');
     const c = renderViaGl(item, st, size, ext);
     if (!c) { noteFail(item.kind, '离屏渲染返回空（renderer 未就绪 / 上下文丢失）'); return null; }
-    if (isBlankCanvas(c)) { noteFail(item.kind, '渲染结果全透明（该层无内容或槽位越界）'); return null; }
+    if (isBlankCanvas(c)) {
+      /* 「本就没有内容」不等于「渲染失败」（2026-12-07）：
+       *   · 底板未启用（base.enabled=false）或被图层开关关掉 → 底板层本就没有像素；
+       *   · 图案层被隐藏 → 同理。
+       * 这两种情况返回 null 让调用方画占位，但**不告警** —— 否则控制台会被
+       * 「退化为占位」刷屏，把真正的问题淹没（用户已多次反馈这一点）。 */
+      if (expectEmpty(item, st)) return null;
+      noteFail(item.kind, '渲染结果全透明（该层无内容或槽位越界）');
+      return null;
+    }
     drawFrame(c.getContext('2d'), ext, size);
     return c.toDataURL('image/png');
+  }
+
+  /* 该层在当前状态下「本来就应该没有内容」吗？
+   * 用于区分「合法的空」与「异常的空白」，避免用告警掩盖设计行为。 */
+  function expectEmpty(item, st) {
+    const kind = item.kind;
+    if (kind === 'base') {
+      /* 底板未启用 / 被「底板」复选框关掉 → 没有内容 */
+      if (!(st && st.base && st.base.enabled)) return true;
+      if (st.baseVisible === false) return true;
+      return false;
+    }
+    if (kind === 'pattern') {
+      const items = (st && st.patternItems) || [];
+      const anyShown = items.some(p => p && p.visible !== false && p.sdf);
+      return !anyShown;
+    }
+    if (kind === 'pattern-item') {
+      const p = item.item || {};
+      return p.visible === false || !p.sdf;
+    }
+    if (kind === 'text') return false;   /* 文本层空由 composeTextLayer 单独判定 */
+    return false;
   }
 
   /* 兼容旧入口：文本层 data URL（内部改走 frameDataUrl，取景从「联合 AABB」改为「整块画框」） */
@@ -229,6 +326,11 @@
 
   NS.layerThumb = {
     frameDataUrl, textLayerDataUrl, fillColor, materialColor, drawFrame,
+    /* 回滚开关：控制台设 false 即回到「每张都离屏渲染」的旧行为 */
+    get useSnapshot() { return useSnapshot; },
+    set useSnapshot(v) { useSnapshot = !!v; },
+    /** 最近一次生成实际走的路径：'snapshot' | 'gl-render' | 'cpu-compose' | 'none' */
+    get lastPath() { return lastPath; },
     /* 诊断：最近一次退化为占位的原因（控制台 Badge.layerThumb.lastFail 可查） */
     get lastFail() { return Object.assign({}, lastFail); },
   };

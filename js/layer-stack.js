@@ -11,6 +11,7 @@
   let handlers = null;
   let dragId = null;
   let scheduled = false;
+  let thumbPending = false;     // 缩略图待生成（PANEL 阶段只打标，THUMB 阶段才生成）
   let lastStSig = '';           // 全局状态指纹：相同则整帧跳过（性能护栏）
   const thumbCache = new Map(); // id → { sig, url, at }
   const THUMB_CACHE_MAX = 32;
@@ -181,11 +182,18 @@
     }
   }
 
-  function thumbOf(item, st, layer) {
+  /**
+   * 取缩略图。
+   * @param allowBuild false = 只查缓存（PANEL 阶段重绘列表时用，绝不生成）
+   *                   true  = 允许生成（THUMB 阶段 / 空闲时）
+   * 拖拽期间即使 allowBuild=true 也不生成（由调度器保证 flushThumbs 不会在 busy 时调用）。
+   */
+  function thumbOf(item, st, layer, allowBuild) {
     const id = item.id;
     const sig = thumbSig(item, st, layer);
     const hit = thumbCache.get(id);
     if (hit && hit.sig === sig) { hit.at = Date.now(); return hit.url; }
+    if (!allowBuild) return null;      // 只查缓存：宁可画占位，也不在 PANEL 阶段做重活
     let url = null;
     try {
       if (NS.layerThumb && NS.layerThumb.frameDataUrl) {
@@ -208,8 +216,8 @@
   /* 缩略图节点唯一构造点（原实现散在 3 处，容易各自漂移）。
    * 有图 → <img class="layer-thumb">；无图 → <div class="layer-thumb placeholder" data-kind>
    * **不保留旧图**：宁可显示占位，也不显示与画布不符的旧内容。 */
-  function appendThumb(card, item, st, layer) {
-    const url = thumbOf(item, st, layer);
+  function appendThumb(card, item, st, layer, allowBuild) {
+    const url = thumbOf(item, st, layer, allowBuild);
     let elx;
     if (url) {
       elx = document.createElement('img');
@@ -326,7 +334,7 @@
 
   /* ---------------- 卡片 ---------------- */
 
-  function makeCard(item, st, active) {
+  function makeCard(item, st, active, allowBuild) {
     const layer = item.layer || null;
     const isGroup = item.kind === 'group';
     const isText = item.kind === 'text';
@@ -342,7 +350,7 @@
     card.draggable = isText;
     if (isText) card.title = '拖动调整图层顺序 · 右键更多操作';
 
-    appendThumb(card, item, st, layer);
+    appendThumb(card, item, st, layer, allowBuild);
 
     const meta = document.createElement('div');
     meta.className = 'layer-meta';
@@ -508,7 +516,7 @@
   }
 
   /* 图案栈子卡片（拖拽排序 + 置顶/置底/删除/显隐） */
-  function makePatternItemCard(p, st, index) {
+  function makePatternItemCard(p, st, index, allowBuild) {
     const card = document.createElement('div');
     card.className = 'layer-card pattern-item' + (st.activePatternId === p.id ? ' selected' : '');
     card.dataset.layerId = p.id;
@@ -516,7 +524,7 @@
     card.draggable = true;
     card.title = '拖动调整顺序 · 点击选中';
 
-    appendThumb(card, { kind: 'pattern-item', id: p.id, item: p, index }, st, null);
+    appendThumb(card, { kind: 'pattern-item', id: p.id, item: p, index }, st, null, allowBuild);
 
     const meta = document.createElement('div');
     meta.className = 'layer-meta';
@@ -586,12 +594,21 @@
     });
   }
 
-  function renderNow() {
+  /**
+   * 重绘图层列表。
+   * @param opts {buildThumbs?:boolean}
+   *   buildThumbs=false（默认）：只查缩略图缓存，miss 就画占位 —— 用于 PANEL 阶段，
+   *     保证「改一个数字就重绘列表」不会顺带触发离屏渲染。
+   *   buildThumbs=true：允许生成（THUMB 阶段 / 面板初次展开 / 拖拽结束补算）。
+   */
+  function renderNow(opts) {
+    const allowBuild = !!(opts && opts.buildThumbs);
     const st = getState && getState();
     const list = $('layer-list');
     if (!st || !list) return;
     const scroll = list.scrollTop;
     const active = activeOf(st);
+    if (NS.perf) NS.perf.bump('domListRebuild');
     list.innerHTML = '';
 
     const items = [{ kind: 'group', id: 'group' }];
@@ -611,8 +628,8 @@
 
     for (const item of items) {
       let card;
-      if (item.kind === 'pattern-item') card = makePatternItemCard(item.item, st, item.index);
-      else card = makeCard(item, st, active);
+      if (item.kind === 'pattern-item') card = makePatternItemCard(item.item, st, item.index, allowBuild);
+      else card = makeCard(item, st, active, allowBuild);
       card.dataset.kind = item.kind;
       if (item.kind === 'text') bindDragTarget(card, item);
       else if (item.kind === 'pattern-item') bindPatternDragTarget(card, item.item, patItems);
@@ -623,10 +640,14 @@
     list.scrollTop = scroll;
   }
 
+  /**
+   * PANEL 阶段的重绘入口：只查缩略图缓存，miss 画占位（不生成）。
+   * 自排 rAF 保留（同帧多次调用合并成一次）。
+   */
   function render() {
     if (scheduled) return;
     scheduled = true;
-    requestAnimationFrame(() => { scheduled = false; renderNow(); });
+    requestAnimationFrame(() => { scheduled = false; renderNow({ buildThumbs: false }); });
   }
 
   /* 侧栏是否可见：不可见时只记账不生成（避免收藏起来的页签白算缩略图） */
@@ -640,8 +661,13 @@
   }
 
   /**
-   * 状态驱动失效 —— main.sync() 调用（唯一高频入口）。
+   * 状态驱动失效 —— 由 scheduler 的 PANEL 阶段调用（唯一高频入口）。
    * 有变化才标脏重绘；没有任何变化时直接返回（零成本，避免每帧 rebuild 图层栈 DOM）。
+   *
+   * 2026-12-07：本函数**不再同步生成缩略图**。签名变化只打一个 thumbPending 标记，
+   * 真正的生成在 THUMB 阶段（flushThumbs）执行，且拖拽期间（scheduler.busy）整体跳过。
+   * 原实现在签名失配时同步调用 frameDataUrl → 离屏渲染 + 全画布读回 + 文本强制重烘，
+   * 一次拖拽每秒触发 60 次，是卡顿的第一主因。
    * @param st state
    */
   function syncFromState(st) {
@@ -650,8 +676,39 @@
     const next = computeStSig(st);
     if (next === lastStSig) return;
     lastStSig = next;
+    thumbPending = true;
     pruneCache(cardIds(st));
     render();
+  }
+
+  /** 由 scheduler 的 THUMB 阶段调用：真正生成缩略图并重绘列表 */
+  function flushThumbs() {
+    if (!thumbPending) return false;
+    if (NS.scheduler && NS.scheduler.busy) return false;   // 拖拽中不生成
+    if (!paneVisible()) return false;
+    thumbPending = false;
+    if (NS.perf) NS.perf.bump('thumbHit');
+    /* 批处理窗口（2026-12-07）：renderNow({buildThumbs:true}) 会对每张卡做
+     * isolateLayer → extract → restore。extract 内部会临时切换渲染目标并强制渲染一帧，
+     * 若此时 tick 的帧末快照同时在读画布，两边互相踩踏 —— 表现为「所有缩略图退化为占位」
+     * 以及偶发的异常帧（画面变成同心环）。窗口期间 renderer 不提供快照、也不拍新快照。 */
+    const R = NS.renderer;
+    const hasBatch = !!(R && R.beginThumbBatch && R.endThumbBatch);
+    if (hasBatch) R.beginThumbBatch();
+    try {
+      renderNow({ buildThumbs: true });
+    } finally {
+      if (hasBatch) R.endThumbBatch();
+      /* 窗口退出后请求一帧，让画布恢复到正常可见性 */
+      if (R && R.invalidateRender) R.invalidateRender();
+    }
+    return true;
+  }
+
+  /** 面板首次展开 / 拖拽结束：立即补一次缩略图（不等下一帧） */
+  function requestThumbsNow() {
+    thumbPending = true;
+    flushThumbs();
   }
 
   function invalidateThumb(id) {
@@ -662,6 +719,7 @@
   /* 旧入口：保持可用（调试 / 强制刷新）。新代码请用 syncFromState。 */
   function invalidate(id) {
     invalidateThumb(id);
+    thumbPending = true;
     render();
   }
 
@@ -679,13 +737,15 @@
           id => handlers.onAddTextLayerWithPreset(id));
       }
     }
-    const more = $('btn-layer-more');
-    if (more) more.addEventListener('click', () => handlers.onAddTextLayer(null));
-    render();
+    /* 2026-12-07：旧 #btn-layer-more 已随侧栏重构移除（新建入口统一为 #btn-layer-new-text），
+     * 其绑定一并删除 —— 原代码对一个恒为 null 的元素挂监听。 */
+    /* 首次渲染需要真的出缩略图（此时没有拖拽，busy=false） */
+    thumbPending = true;
+    renderNow({ buildThumbs: true });
   }
 
   NS.layerStack = {
-    init, render, invalidate, renderNow, syncFromState,
+    init, render, invalidate, renderNow, syncFromState, flushThumbs, requestThumbsNow,
     /* 测试与诊断出口（只读） */
     debug: {
       get cacheSize() { return thumbCache.size; },

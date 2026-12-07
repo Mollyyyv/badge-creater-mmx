@@ -15,6 +15,38 @@
 
   const BASE = 2048;   // 所有长度参数的基准（px@2048）
 
+  /* ---- atlas 域守卫（2026-12-07 v2） ----------------------------------
+   * atlas 域恒为画布 0..1。扩域会破坏「位图密度 = atlas 密度」这一前提
+   * （见 compositeAtlas 顶部注释），曾导致文字完全不可见。 */
+  const UNIT_DOMAIN = { x0: 0, y0: 0, x1: 1, y1: 1 };
+  const domains = {
+    warned: false,
+    isUnit(d) {
+      if (!d) return true;
+      return Math.abs(d.x0) < 1e-6 && Math.abs(d.y0) < 1e-6 &&
+        Math.abs(d.x1 - 1) < 1e-6 && Math.abs(d.y1 - 1) < 1e-6;
+    },
+    /* 位图密度自检：bm 的边长应与 rect（UV）× res 一致；偏差 > 2% 说明密度链断了 */
+    warnedDensity: false,
+    checkDensity(bm, rectW, rectH, res) {
+      if (this.warnedDensity || !bm || !(res > 0)) return true;
+      const err = (actual, expect) => {
+        if (!(expect > 0)) return 0;
+        return Math.abs(actual - expect) / expect;
+      };
+      const e = Math.max(err(bm.w, rectW * res), err(bm.h, rectH * res));
+      if (e <= 0.02) return true;
+      this.warnedDensity = true;
+      if (typeof console !== 'undefined' && console.warn) {
+        console.warn('[文本图集] 位图密度与 atlas 不一致（偏差 ' + (e * 100).toFixed(1) +
+          '%）：bm=' + bm.w + 'x' + bm.h + ' 期望≈' +
+          Math.round(rectW * res) + 'x' + Math.round(rectH * res) +
+          '。这通常意味着 atlas 域被改动或 res 跨档后未重烘。');
+      }
+      return false;
+    },
+  };
+
   /* 按图层参数构建路径采样点（画布 UV 0..1，含弧长 s）
    *  straight：以锚点为中点、宽度 0.8 的直线
    *  arc     ：以锚点为圆心、radius 为半径，startAngle→endAngle（0° = 正上、顺时针）
@@ -599,11 +631,31 @@
   /**
    * 把所有可见层/框合成到一张 res×res RGBA：
    *   R = 自下而上 over 的遮罩，G = 最上层贡献像素的材质槽，B = heightOffset，A = 有无。
-   * @param opts { excludeBoxId, onlyLayerId, ghost, editScope, activeLayerId }
+   *
+   * ★ atlas 域恒为画布 0..1（2026-12-07 v2，**已回退扩域能力**）。
+   *
+   * 为什么不能再扩域（重要教训）：
+   *   `boxSize()` 的烘焙密度是 `R = maxSize / maxSide`，只与**框自身尺寸**有关，
+   *   与 atlas 的 res 没有绑定关系。本函数把位图按「框内 UV → 画布 UV → atlas 像素」
+   *   的 1:1 映射写入（`bx * res`），成立的前提正是 **atlas 域 ≡ 画布 0..1**。
+   *   一旦域扩张（dw ≠ 1），位图会按错误密度写进 atlas —— 字形塌缩、错位、甚至完全看不见。
+   *
+   *   若今后确实需要「文字远离画布仍可见」，正确做法是让 bakeBox 的密度与域同步
+   *   （方案 B），而不是只改这里的坐标基。
+   *
+   * @param opts { excludeBoxId, onlyLayerId, ghost, editScope, activeLayerId, buffer }
+   *   `opts.domain` 仅为向后兼容保留：任何非单位域都会被忽略并告警一次。
    */
   function compositeAtlas(layers, boxBaked, res, opts) {
     res = res || 1024;
     opts = opts || {};
+    /* 只接受单位域；非单位值忽略（防旧调用方悄悄把 atlas 写歪） */
+    if (opts.domain && !domains.isUnit(opts.domain) && !domains.warned) {
+      domains.warned = true;
+      if (typeof console !== 'undefined' && console.warn) {
+        console.warn('[文本图集] 已忽略非单位域：atlas 域恒为画布 0..1（扩域会破坏位图密度，见 compositeAtlas 注释）');
+      }
+    }
     const need = res * res * 4;
     const out = (opts.buffer && opts.buffer.length === need)
       ? opts.buffer
@@ -656,9 +708,15 @@
       const cs = Math.cos(rad), sn = Math.sin(rad);
       const hx = (Math.abs(cs) * w + Math.abs(sn) * h) / 2;
       const hy = (Math.abs(sn) * w + Math.abs(cs) * h) / 2;
-      /* 提前剔除：框的 AABB 与 atlas 域（= 画布 0..1）无交集时跳过。
+      /* 提前剔除：框的 AABB 与 atlas 域无交集时跳过。
        * 真正的像素写入仍由下面的 px/py 判定。 */
       if (cx + hx < 0 || cx - hx > 1 || cy + hy < 0 || cy - hy > 1) continue;
+      /* 位图密度自检（2026-12-07 v2）：bm 边长应与 rect(UV)×res 一致。
+       * 偏差 > 2% 说明密度链断了（域被改 / res 跨档后未重烘），只告警一次、不改变渲染。 */
+      {
+        const bmChk = boxBaked && (boxBaked[l.id + ':' + b.id] || boxBaked[b.id]);
+        if (bmChk && bmChk.pixels) domains.checkDensity(bmChk, w, h, res);
+      }
       /* 超大框保护（方案 Q7）：面积超过 DEFAULTS.maxAreaRatio 个画布时跳过，
        * 避免单个框把 res² 的 atlas 写满（性能预算 R1）。 */
       const maxArea = (NS.textExtent && NS.textExtent.DEFAULTS.maxAreaRatio) || 4;
@@ -697,9 +755,10 @@
           const du = ((sx + 0.5) / bw - 0.5) * w;
           const bx = cx + cs * du - sn * dv;
           const by = cy + sn * du + cs * dv;
-          /* atlas = 画布（方案 D1）：不再按 badge 0..1 截断内容，
-           * 只做「画布外/数组越界」的像素裁剪（bx∈[0,1) 是纹理域，不是内容域）。 */
-          const px = (bx * res) | 0, py = (by * res) | 0;
+          /* atlas 域 ≡ 画布 0..1：画布 UV × res 即像素坐标。
+           * 不要在这里引入域偏移（曾导致位图按错误密度写入 → 文字完全不可见）。 */
+          const px = (bx * res) | 0;
+          const py = (by * res) | 0;
           if (px < 0 || py < 0 || px >= res || py >= res) continue;
           const sa = a / 255 * sa0;
           const idx = py * res + px;

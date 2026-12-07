@@ -17,7 +17,7 @@ const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
 const shaderJs = fs.readFileSync(path.join(__dirname, 'js', 'shader.js'), 'utf8');
 const mainJs = fs.readFileSync(path.join(__dirname, 'js', 'main.js'), 'utf8');
 const uiJs = fs.readFileSync(path.join(__dirname, 'js', 'ui.js'), 'utf8');
-const helpJs = fs.readFileSync(path.join(__dirname, 'js', 'help.js'), 'utf8');
+const helpJs = fs.readFileSync(path.join(__dirname, 'js', 'help-content.js'), 'utf8');
 const frag = html.match(/<script type="x-shader\/x-fragment" id="badge-fragment-shader">([\s\S]*?)<\/script>/)[1];
 const fragBody = frag.replace(/\/\*[\s\S]*?\*\//g, ' ');
 
@@ -27,8 +27,9 @@ console.log('— 1. 标记与文案 —');
 ok(/<input[^>]*id="chk-mat-priority"[^>]*>/.test(html), 'index.html 存在 #chk-mat-priority');
 ok(new RegExp(`title="${TIP}"`).test(html), 'tooltip 逐字等于用户给定文案');
 ok(/id="chk-mat-priority"[^>]*>\s*材质优先/.test(html), '复选框标签为「材质优先」');
-/* 必须位于「源文件」卡内（data-panel="src" 的 details 块中） */
-const srcBlock = html.match(/<details class="sec" data-panel="src"[\s\S]*?<\/details>/);
+/* 必须位于「源文件」卡内（data-panel="source" 的 details 块中） */
+/* 2026-12-07：data-panel 由 "src" 改名为 "source"，与 help 模块 id 对齐（test-help-coverage A1 要求） */
+const srcBlock = html.match(/<details class="sec" data-panel="source"[\s\S]*?<\/details>/);
 ok(!!srcBlock && /chk-mat-priority/.test(srcBlock[0]), '开关位于「源文件」卡内');
 
 console.log('— 2. 片元 —');
@@ -53,7 +54,7 @@ ok(/chk-mat-priority'\)\.addEventListener\('change'/.test(uiJs), 'bind 阶段挂
 ok(/onParam\('matPriority'/.test(uiJs), 'change 回传 handlers.onParam(\'matPriority\', …)');
 ok(/\$\('chk-mat-priority'\)\.checked\s*=\s*!!state\.matPriority/.test(uiJs), 'resetAll 回写 checked（快照/重置后同步）');
 
-console.log('— 6. help.js —');
+console.log('— 6. help-content.js（帮助文案唯一真源） —');
 ok(/材质优先/.test(helpJs), '帮助文案提到「材质优先」');
 ok(/不影响区域填色|区域填色/.test(helpJs), '帮助文案写明不影响区域填色边界');
 

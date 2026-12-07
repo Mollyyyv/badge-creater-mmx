@@ -962,6 +962,15 @@ select:focus { outline: none; border-color: var(--accent); }
   display: none; font-size: 12px; line-height: 1.7; color: var(--text-2);
 }
 .help-pop.show { display: block; }
+/* 长文案（高于视口 70%）改为居中抽屉 + 内部滚动，避免底部被截断 */
+.help-pop.center {
+  left: 50% !important; top: 50% !important;
+  transform: translate(-50%, -50%);
+  width: min(520px, 92vw); max-height: 78vh;
+  display: flex; flex-direction: column;
+}
+.help-pop-body { overflow: auto; }
+.help-pop.center .help-pop-body { flex: 1; min-height: 0; }
 .help-pop-title { font-weight: 700; font-size: 13px; color: var(--text); margin-bottom: 6px; }
 .help-pop-sec { display: flex; gap: 8px; margin: 4px 0; }
 .help-pop-sec b { flex: none; width: 34px; color: var(--nav-blue); }

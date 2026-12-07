@@ -1,173 +1,239 @@
 /*!
- * help.js — 每个参数模块的「!」帮助提示（P0-5）
- * 每个 summary 右侧的 .help-btn 打开 popover；内容分「作用 / 参数 / 交互 / 误用」四段。
- * 支持 hover（300ms）/ focus / click 打开，Esc 或点击外部关闭。
+ * help.js — 每个参数模块的「!」帮助提示
+ *
+ * 内容唯一真源在 js/help-content.js（12 模块 × 作用 / 参数 / 交互 / 误用）。
+ * 本文件只负责渲染与交互，不含任何文案。
+ *
+ * 交互契约（2026-12-07 重做）：
+ *   · 悬停：pointerenter 起 250ms 定时器；pointerleave 取消。指针移入弹层保持展开，
+ *     离开弹层 600ms 后关闭（否则长文案无法用鼠标滚读）。
+ *   · 点击：立即打开；再次点击同一按钮关闭；aria-expanded 同步。
+ *   · 键盘：focusin 打开、Esc 关闭并把焦点还给按钮；弹层可聚焦滚动。
+ *   · 触摸设备（hover:none）：只用点击。
+ *   · 定位：优先按钮右侧，越界翻到左侧；弹层高于视口 70% 时改为居中抽屉并内部滚动。
+ *   · 内容渲染：textContent 逐段赋值（不用 innerHTML），弹层 DOM 只创建一次。
  */
 (function () {
   'use strict';
   const NS = window.Badge = window.Badge || {};
 
-  const HELP = {
-    source: {
-      title: '源文件',
-      what: '导入徽章图案：拖入或选择本地 SVG，或拖入 PNG / JPG 图片自动矢量化成 SVG，加载内置示例，或在「素材」栏点选系统内置图案。',
-      params: '材质优先（默认关闭）。导入后下方显示 viewBox、路径统计与原始矢量缩略预览。PNG / JPG 位图会先灰度化再二值化为黑白线稿。内置素材库按类别整理（10 类 117 个），支持缩略图预览与点击载入。',
-      how: '拖文件到虚线框，或点击虚线框选择文件；拖入 PNG / JPG 会弹出矢量化弹窗（可调阈值/反相/预设），确认后载入并渲染；展开「素材」折叠区点类别筛选、点素材卡片即载入并渲染；「加载内置示例」恢复示例徽章；「移除图案」清空图案（底座仍可独立渲染）。勾选「材质优先」后材质基色优先，图案填充色不再覆盖材质。',
-      mis: '彩色/浅色填充也会被保留（不再只剩线框）；仅支持本地 SVG 与 PNG / JPG，不支持在线图片链接与 GIF/WebP。彩色位图导入会被转成黑白线稿（灰度二值化），不适合需要保留彩色的场景。关闭「材质优先」时彩色填充会覆盖材质基色（保留插画原色），开启后材质基色优先。该开关只影响导入图案的填充色，不影响区域填色、区域覆盖色、文本层颜色与底座边框材质。',
-    },
-    ai: {
-      title: 'AI 文生图',
-      what: '输入文字描述，生成黑白线稿并一键矢量化成 SVG，自动载入「源文件」触发渲染。',
-      params: '模型（Doubao / OpenAI 兼容 / 内置离线）、提示词（≤120 字）、图像尺寸、生成数量（1–2）、细节程度（简洁/标准/丰富）、快捷模板。',
-      how: '输入描述 → 「开始生成」→ 每张完成立即上卡（单张约 35–45 秒）→「矢量化转 SVG」→ 调阈值 →「确认加载到画布」。生成中可点「取消」。',
-      mis: '需通过 node server/server.js 启动后端；未配置密钥的模型会置灰并直接报错，不再回退内置示例；「内置示例」只用于离线演示，结果卡会标注 mock。阈值过高会导致断线。',
-    },
-    shape: {
-      title: '构图与填色',
-      what: '调整图案的位置、缩放与旋转，并给单个图案填色。选中「图案层」卡时作用于全部图案（整体变换）；从「图案 · N」卡的「参数」进入时只作用于该图案。',
-      params: '构图页签：图案位置 X / Y（px@2048，范围 −1024~1024）、图案缩放（0.2~4）、图案旋转（−180°~180°）；填色页签：一键自动配色（5 套方案 + 均衡/更浅/更深 + 同步全局材质）、填色工具、填色颜色（取色器、十六进制、5 套方案 × 每套 7 色、无颜色）、撤销、清空全部填色。',
-      how: '整体：点「图案层」卡上的「参数」，只出现构图页签，滑块对全部图案一起生效。单项：把鼠标移到某张「图案 · N」卡片，点右侧出现的「参数」，浮窗顶部显示「作用于：图案 · N」，此时滑块与填色都只改这一个图案。也可在画布上滚轮缩放图案、左键拖拽移动图案（快捷键 1）；Z 放大、Shift+Z 缩小；「复位图案位置与缩放」一键归零。',
-      mis: '缩放过大可能把图案移出画布；图层缩放不影响底板；Ctrl+滚轮缩放的是画布视图。构图是「位置/缩放/旋转」，没有独立宽高比，始终等比。',
-    },
-    fill: {
-      title: '填色（按图案）',
-      what: '给图案中被线条完全围合的空白区域填平涂色（类似绘画软件的油漆桶），并支持一键自动配色。自动配色之后仍可继续手工改任意区域：改动不会取消自动配色标记，面板会显示「手工改 N 处」，可逐块 Ctrl+Z、也可一键退回自动配色的颜色。填色属于单个图案：只在「图案 · N」卡的参数浮窗里出现，「图案层（整体）」没有填色。',
-      params: '一键自动配色（20 套方案卡 + 亮度走向 均衡/更浅/更深 + 同步全局材质 + 取消自动配色 + 重新套用 + 全部还原为配色）；手工填色（填色工具、吸管工具、当前颜色、20 套配色方案下拉 + 8 色色块、无颜色、撤销、清空全部填色）。',
-      how: '点方案卡即一键把该图案全部可填区域按方案上色（可 Ctrl+Z 一步撤销）。配色按「相邻区域尽量不同色」来做：先按区域位置建相邻关系（贴边算相邻，对角擦过、被包在正中间的中心块不算），再从方案色板里挑与邻居色差最大、全局还没用过的颜色，所以一张图能用满 8 色，而不是把色板顺序抹一遍。不识别图案形状、也不做对称填色——同一套方案在任何图案上都直接可用。手工填色：点「填色」后在画布上左键点封闭区域；鼠标悬停时当前区域会出现橙色描边；取色有两种方式——① 填色模式下右键点任意区域（临时吸管，取完仍可继续填色）；② 点「吸管」按钮或按 I 进入吸管模式，左键点任意区域连续取色（再点「吸管」或按 Esc / V 退出）。取色只换当前颜色、不改填色；色块普通点击 = 换当前颜色，Shift+点击 = 用该色铺满全部可填区域；选中「无颜色」再点击已填区域即清除填充。自动配色之后手工改过的区域，状态行会显示「手工改 N 处」——点它可以一次退回自动配色的颜色；点「重新套用」会按当前方案重新铺满（覆盖手改）；点「取消自动配色」只是去掉标记，颜色全部保留。撤销：每次手工改色都是独立的一步，Ctrl+Z 逐步撤回；「填色 → 撤销」按钮只回退最后一次填色。',
-      mis: '只有被线条完整围合的空白区可填（贴边区域与过小碎屑不可填）；手工改色保留自动配色标记，面板显示「手工改 N 处」，需要退回时点它或「全部还原为配色」；自动配色是平涂色、不受材质光照影响；勾选「同步全局材质」时，自动配色区域使用固定金色材质，避免换整体材质时配色观感突变。注意：右侧「区域」检查器里的「颜色」和本卡填色不是一回事——检查器的颜色走区域覆盖色（影响该区域的材质基色），填色走填色贴图；两者互不影响，想改「某块的平涂色」请用本卡的填色。色板只有 8 色：某个区域的邻居超过 8 个时无法保证全部不同色（极复杂的图案才会遇到）。',
-    },
-    base: {
-      title: '底座图层',
-      what: '在图案下方加一个独立底板图层（圆/正多边形），可设边框、底色，并作为独立图层做大小/位置/旋转变换；与图案层可分别显隐。',
-      params: '启用底座、形状、边框宽度（几何参数，默认 60px@2048）、底板大小/旋转/位置（图层变换）、边框材质、底色、裁切基准、图层调试。',
-      how: '在左侧「图层」页点「底板层」卡片上的「参数」，参数卡从右侧浮出（可拖动）；勾选「启用底座」后调节形状与边框；底板大小/位置/旋转为图层变换（快捷键 2，滚轮缩放底板、拖拽移动底板，Z 放大/Shift+Z 缩小）；「裁切基准」决定图案压到边框时按哪一侧裁；「图层调试」可单独查看底色/边框/图案某一层。',
-      mis: '边框宽度必须小于底板半径（越界会被静默钳制）；只有图案层可以拾取面域填色；底板超出画布的部分会被裁切（Ctrl+滚轮缩放画布视图）；底板与图案可分别通过顶部「图案/底板」复选框单独显隐。',
-    },
-    region: {
-      title: '区域检查器',
-      what: '点击画布选中区域后，在「区域」面板编辑该区域的名称、颜色、材质、高度、可见性、锁定；多选时可批量改颜色与材质。',
-      params: '名称；颜色（取色器 / 十六进制 / 快捷色块）；材质（0=跟随全局，1..6=铜/银/金/铂/钻/全息）；区域高度（px@2048）；可见、锁定、重置该区；多选含批量颜色与批量材质。',
-      how: '在画布上点击区域即选中（Shift 点击多选）；在「区域」面板修改各项即实时生效；「重置该区」清空覆盖色 / 材质 / 高度并恢复可见。',
-      mis: '区域由图案颜色的连通域自动识别，只有识别到的区域才能编辑；锁定区域不记入撤销；z 层级暂不参与渲染；区域识别失败（如纯线稿无填充）时面板不可用。',
-    },
-    layer: {
-      title: '立体参数',
-      what: '控制徽章浮雕/倒角/底板高度的立体层次（px@2048 基准，按分辨率缩放）。',
-      params: '倒角宽度/高度/峰值、浮雕高度/软边、底板高度、立体深度。',
-      how: '拖动滑块实时生效；倒角峰值越大，倒角隆起越靠外缘。',
-      mis: '数值为 2048px 基准，预览与导出的实际像素会按分辨率等比缩放。',
-    },
-    mat: {
-      title: '材质预设',
-      what: '图案的金属/珐琅质感：选预设或细调高光/金属度/粗糙/光泽。这是「按作用域」的参数——选中「图案层」时为全部图案的默认材质；从某个图案的参数入口改，则该图案变为独立材质，不再跟随整体。',
-      params: '顶部作用域徽标（「材质：跟随整体（黄金）」/「材质：独立（钻石）」+「跟随整体」复位按钮）；材质预设（黄金/白银/铜/铂金/钻石/全息幻彩）+ 高光、金属度、粗糙、光泽；线稿材质增强（自动开关、增强强度、线条立体感）。',
-      how: '整体态：点「图案层」卡「参数」→ 材质预设卡；换预设或拉精细参数，所有「跟随整体」的图案一起变。图案态：点「图案 · N」卡的「参数」→ 该图案的材质；改动只影响这一个图案，徽标变「独立」；点「跟随整体」即可回到跟随。',
-      mis: '整体换材质不会覆盖已设为独立的图案；图案态拖精细参数会把该图案显式化为独立（避免「只覆盖细调却仍显示跟随」的歧义）；线稿增强只作用于图案层，底座边框材质不受影响。导入彩色图案时材质色会被图案色覆盖，需要金属本色请到「源文件」勾选「材质优先」。',
-    },
-    tex: {
-      title: '程序化纹路',
-      what: '给表面叠加高度扰动纹理（同心圆/竖向拉丝/斜向拉丝）。与材质一样按作用域生效：整体态改全部图案，图案态只改该图案（徽标显示「独立」/「跟随整体」）。',
-      params: '作用域徽标 + 「跟随整体」复位；纹路类型、作用域、密度、凹凸深度、模糊（拉丝）、角度（斜向）、衰减（同心）。',
-      how: '整体态在「图案层」参数里改；图案态在该图案的参数里改，首次改动即把该图案的纹路固定下来（七项一起），之后整体再改不影响它。',
-      mis: '竖向拉丝固定竖向（角度滑杆对其无效）；纹路只影响高度，不改变颜色。',
-    },
-    light: {
-      title: '光源设置',
-      what: '主光方向与强度、环境光、补光；圆盘拖拽可直观设置主光方向。',
-      params: '仰角/方位角、主光强度、主光颜色、环境光、补光强度。',
-      how: '拖动圆盘指针，或在仰角/方位角输入框直接填数值（双向联动）。',
-      mis: '主光强度过高会过曝高光；环境光过高会让浮雕失去立体感。',
-    },
-    text: {
-      title: '文本图层',
-      what: '独立的第三类图层（与图案层、底板层平级）：支持直排、上弧线、下弧线、整圈环字、斜排五种布局，参与材质光照，最多 8 层，按 z 合成压在图案之上。文本在整个画布（徽章基准域 0..1）内完整渲染，只受「裁切基准」（底座外侧/边框里侧/不裁切）这一道与图案层相同的边界约束。',
-      params: '内容（≤200 字，Enter 或「应用」确认）、布局（直排/上弧线/下弧线/整圈环字/斜排，另有 6 套版式预设 + 5 个快捷 chip）、朝向（正向/反向，弧线与环字）、弧度（0..100，上/下弧）、半径与起点角（整圈环字）、方向（顺/逆时针）与铺满方式、走势角（直排/斜排，±60°）、字体倾斜（±45°）、字号、字距、行高、填充、描边、轮廓（纯向外扩的底色圈，宽度/颜色）、字面高度、材质槽（0=跟随图案层，1..6=铜/银/金/铂/钻/全息，7=无材质平涂）与「材质光照」总开关、材质同步（同层/全部）、平涂阴影（最大长度/软度/不透明度/偏移 X/Y/颜色，方向随主光、长度随仰角变化）、字体与字重；8 个缩放手柄联动字号并拉伸字形，选中框支持旋转、虚线参考线与橙色布局控制点。',
-      how: '点「＋ 文本层 / ＋ 文本框」新建，或在模板区点版式预设（主标题弧排/副标题直排/环字品牌名/年份斜排/描边强调/极简平涂）一键得到完整版式；点图层卡上的「参数」打开右侧浮窗（可拖动）；右键文本图层卡或画布空白处选「新建文本框 ▸ 直排/上弧线/下弧线/整圈环字/斜排」；选中文本层按 Ctrl+C 复制整层，拖动卡片上下调整遮挡顺序；进入文本层后点选框拖拽移动，拖顶部圆点旋转（Shift 15° 吸附），拖 8 个缩放手柄改框并联动字号（边手柄可拉伸字形，Shift 角手柄等比），点「适配文字」恢复框随文字、点「重置伸缩」恢复 1:1；弧线/环字出现橙色控制点，拖动即可改弧度/半径/起点，虚线实时预览；文字被推出视口时画布右下出现「定位到文字」胶囊，点一下即可把文字与徽章一起带回视图。',
-      mis: '默认框随文字（fit=text），手动缩放或改框宽高会切到固定框；弧线/环字的“正向”指字顶背离圆心，“反向”指字顶指向圆心；整圈环字默认铺满 360°，短文本可切“自然字距”；字体倾斜与走势角只影响字体/基线，不改变选中框旋转；未隐藏的文本层始终满透明度渲染，但只有当前文本层可被点选。材质槽 0 会实时跟随图案层的全局材质；「材质光照」关掉后所有文本按平涂渲染（排障用）。平涂阴影长度 = 最大长度×字号缩放 / tan(光线与底板夹角)：光越斜拖影越长，接近水平时封顶 120px，接近顶光时几乎无影；阴影参数是全局一套。线稿预览下文本只显示材质基色与倒角明暗，不显示全息/碎面。',
-    },
-    debug: {
-      title: '预览与调试',
-      what: '预览分辨率、渲染模式、SDF 调试视图、视图复位与渲染自检。',
-      params: 'SDF 分辨率、渲染模式（自动/实心/描边）、调试视图开关、自检日志。',
-      how: '「运行渲染自检」把着色器编译与可见像素结果写入日志；「适配视图/重置平移缩放」复位画布。',
-      mis: 'SDF 距离场调试视图会把徽章显示为红蓝距离图，用于定位生成问题，非成品效果。',
-    },
-  };
+  const HOVER_DELAY_MS = 250;
+  const LEAVE_GRACE_MS = 600;
 
   let popover = null;
+  let currentBtn = null;
+  let hoverTimer = 0;
+  let closeTimer = 0;
+
+  const SECTIONS = [
+    ['what', '作用'],
+    ['params', '参数'],
+    ['how', '交互'],
+    ['mis', '误用'],
+  ];
+
+  /* ---------------- DOM ---------------- */
 
   function buildPopover() {
+    if (popover) return popover;
     popover = document.createElement('div');
     popover.className = 'help-pop';
-    popover.setAttribute('role', 'tooltip');
+    popover.setAttribute('role', 'dialog');
+    popover.setAttribute('aria-label', '模块说明');
+    popover.setAttribute('tabindex', '-1');
+    const title = document.createElement('div');
+    title.className = 'help-pop-title';
+    const body = document.createElement('div');
+    body.className = 'help-pop-body';
+    const rows = SECTIONS.map(([key, label]) => {
+      const sec = document.createElement('div');
+      sec.className = 'help-pop-sec';
+      sec.dataset.sec = key;
+      const b = document.createElement('b');
+      b.textContent = label;
+      const span = document.createElement('span');
+      sec.appendChild(b);
+      sec.appendChild(span);
+      body.appendChild(sec);
+      return { key, sec, span };
+    });
+    popover.appendChild(title);
+    popover.appendChild(body);
+    popover._parts = { title, rows };
     document.body.appendChild(popover);
+
+    /* 指针在弹层内不关闭（离开按钮到移入弹层之间的间隙由 LEAVE_GRACE 覆盖） */
+    popover.addEventListener('pointerenter', () => clearTimeout(closeTimer));
+    popover.addEventListener('pointerleave', () => scheduleClose());
+    return popover;
   }
 
-  function open(btn) {
-    const h = HELP[btn.dataset.help];
-    if (!h) return;
-    close();
-    popover.innerHTML =
-      `<div class="help-pop-title">${h.title}</div>` +
-      `<div class="help-pop-sec"><b>作用</b><span>${h.what}</span></div>` +
-      `<div class="help-pop-sec"><b>参数</b><span>${h.params}</span></div>` +
-      `<div class="help-pop-sec"><b>交互</b><span>${h.how}</span></div>` +
-      `<div class="help-pop-sec"><b>误用</b><span>${h.mis}</span></div>`;
-    popover.classList.add('show');
-    position(btn);
+  /* ---------------- 打开 / 关闭 ---------------- */
+
+  function dataOf(btn) {
+    const id = btn && btn.dataset ? btn.dataset.help : '';
+    const HC = NS.helpContent;
+    if (!HC) return null;
+    return HC.get(id) || null;
   }
+
+  function open(btn, mode) {
+    const h = dataOf(btn);
+    if (!h) {
+      /* 缺数据不应该发生（test-help-coverage 会在 CI 拦住），但仍给出可读提示 */
+      if (window.console) console.warn('[帮助] 缺少模块数据：', btn && btn.dataset && btn.dataset.help);
+      return false;
+    }
+    clearTimeout(hoverTimer);
+    clearTimeout(closeTimer);
+    buildPopover();
+    if (currentBtn && currentBtn !== btn) setExpanded(currentBtn, false);
+    currentBtn = btn;
+    setExpanded(btn, true);
+    popover.setAttribute('role', mode === 'hover' ? 'tooltip' : 'dialog');
+
+    const parts = popover._parts;
+    parts.title.textContent = h.title;
+    for (const row of parts.rows) {
+      const text = String(h[row.key] == null ? '' : h[row.key]);
+      row.span.textContent = text;
+      /* 参数段与交互段是多条并列项（用换行分隔），保持为可读的多行文本 */
+      row.span.style.whiteSpace = 'pre-wrap';
+    }
+    popover.classList.add('show');
+    /* 先显示再量尺寸，否则 offsetWidth/Height 为 0 会算错位置 */
+    position(btn);
+    return true;
+  }
+
+  function close() {
+    clearTimeout(hoverTimer);
+    clearTimeout(closeTimer);
+    if (!popover) return;
+    popover.classList.remove('show', 'center');
+    if (currentBtn) setExpanded(currentBtn, false);
+    currentBtn = null;
+  }
+
+  function scheduleClose() {
+    clearTimeout(closeTimer);
+    closeTimer = setTimeout(() => {
+      /* 指针已经移回按钮或弹层则不关 */
+      if (currentBtn && currentBtn.matches(':hover')) return;
+      if (popover && popover.matches(':hover')) return;
+      close();
+    }, LEAVE_GRACE_MS);
+  }
+
+  function setExpanded(btn, on) {
+    if (!btn) return;
+    if (on) btn.setAttribute('aria-expanded', 'true');
+    else btn.removeAttribute('aria-expanded');
+  }
+
+  /* ---------------- 定位 ---------------- */
 
   function position(btn) {
+    if (!popover || !btn) return;
+    const vw = window.innerWidth || 1024;
+    const vh = window.innerHeight || 768;
+    popover.classList.remove('center');
     const r = btn.getBoundingClientRect();
-    const pw = popover.offsetWidth || 300;
-    const ph = popover.offsetHeight || 200;
+    const pw = popover.offsetWidth || 320;
+    const ph = popover.offsetHeight || 240;
+
+    /* 高于视口 70%：改居中抽屉，内部滚动（长文案不再被底部截断） */
+    if (ph > vh * 0.7) {
+      popover.classList.add('center');
+      popover.style.left = '';
+      popover.style.top = '';
+      return;
+    }
+
     let left = r.right + 10;
     let top = r.top;
-    if (left + pw > window.innerWidth - 8) left = r.left - pw - 10;
+    if (left + pw > vw - 8) left = r.left - pw - 10;
     if (left < 8) left = 8;
-    if (top + ph > window.innerHeight - 8) top = Math.max(8, window.innerHeight - ph - 8);
+    if (top + ph > vh - 8) top = Math.max(8, vh - ph - 8);
+    if (top < 8) top = 8;
     popover.style.left = left + 'px';
     popover.style.top = top + 'px';
   }
 
-  function close() {
-    if (popover) popover.classList.remove('show');
+  /* ---------------- 初始化 ---------------- */
+
+  function isTouchOnly() {
+    return !!(window.matchMedia && window.matchMedia('(hover: none)').matches);
   }
 
   function init() {
     buildPopover();
-    let hoverTimer = 0;
-    document.addEventListener('mouseover', e => {
-      const btn = e.target.closest('.help-btn');
+    if (isTouchOnly()) return;   /* 触摸设备只用 click，绑定在下方统一处理 */
+
+    /* 悬停：用 pointerenter/leave（mouseover 会在子元素之间反复触发） */
+    document.addEventListener('pointerover', e => {
+      const btn = e.target && e.target.closest ? e.target.closest('.help-btn') : null;
+      if (!btn) return;
+      if (btn === currentBtn && popover.classList.contains('show')) return;
+      clearTimeout(hoverTimer);
+      hoverTimer = setTimeout(() => open(btn, 'hover'), HOVER_DELAY_MS);
+    });
+    document.addEventListener('pointerout', e => {
+      const btn = e.target && e.target.closest ? e.target.closest('.help-btn') : null;
       if (!btn) return;
       clearTimeout(hoverTimer);
-      hoverTimer = setTimeout(() => open(btn), 300);
+      /* 移向弹层时不要立刻关：交给 popover 自己的 pointerenter / 宽限定时器 */
+      const to = e.relatedTarget;
+      if (to && popover && popover.contains(to)) return;
+      if (popover.classList.contains('show') && currentBtn === btn) scheduleClose();
     });
-    document.addEventListener('mouseout', e => {
-      if (e.target.closest('.help-btn')) clearTimeout(hoverTimer);
-    });
+  }
+
+  /* 点击 / 键盘 / 滚轮等：无论是否触摸都要绑定 */
+  function bindGlobal() {
     document.addEventListener('click', e => {
-      const btn = e.target.closest('.help-btn');
+      const btn = e.target && e.target.closest ? e.target.closest('.help-btn') : null;
       if (btn) {
         e.preventDefault();
         e.stopPropagation();
-        open(btn);
+        if (currentBtn === btn && popover.classList.contains('show')) { close(); return; }
+        open(btn, 'click');
         return;
       }
-      if (popover && !popover.contains(e.target)) close();
+      if (popover && popover.classList.contains('show') && !popover.contains(e.target)) close();
     });
     document.addEventListener('focusin', e => {
-      const btn = e.target.closest('.help-btn');
-      if (btn) open(btn);
+      const btn = e.target && e.target.closest ? e.target.closest('.help-btn') : null;
+      if (btn) open(btn, 'click');
     });
-    document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+    document.addEventListener('keydown', e => {
+      if (e.key !== 'Escape') return;
+      if (!popover || !popover.classList.contains('show')) return;
+      const back = currentBtn;
+      close();
+      if (back && back.focus) back.focus();
+    });
+    window.addEventListener('resize', () => {
+      if (currentBtn && popover && popover.classList.contains('show')) position(currentBtn);
+    });
   }
 
-  NS.help = { init };
+  NS.help = {
+    init,
+    open(id) {
+      const btn = document.querySelector('.help-btn[data-help="' + id + '"]');
+      return btn ? open(btn, 'click') : false;
+    },
+    close,
+    isOpen() { return !!(popover && popover.classList.contains('show')); },
+    /* 向后兼容：旧代码读 NS.help.data */
+    get data() { return NS.helpContent ? NS.helpContent.MODULES : {}; },
+  };
 
+  function boot() { init(); bindGlobal(); }
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', init);
+    document.addEventListener('DOMContentLoaded', boot);
   } else {
-    init();
+    boot();
   }
 })();
