@@ -421,6 +421,486 @@ function serveStatic(req, res, pathname) {
   });
 }
 
+/* ============================================================
+ * 数据库（node:sqlite，规格 01 册 §3.1 / 总册 §4.1）
+ * 开库失败 → 「无数据库模式」：/api/{projects,snapshots,assets,db} 一律 10003，
+ * /api/ai/* 与静态资源照常服务（只降级，不崩溃）。
+ * selfCheck() 不通过 → 「只读模式」：GET 照常，POST/PATCH/DELETE 返回 10003。
+ * ============================================================ */
+let db = null;
+let repo = null;
+let dbError = null;          // 无数据库模式的原因
+let dbReadonly = null;       // 只读模式的原因（selfCheck 不通过）
+let dbSelfCheckAt = 0;       // 最近一次自检时间戳
+let dbCheckedOk = null;      // 最近一次自检结果
+let dbWarned = false;        // 无数据库模式的日志只打一次
+const DB_MAX_BODY = 28 * 1024 * 1024;          // 素材上传体上限（路由层 413）
+const DB_MAX_JSON_BODY = 17 * 1024 * 1024;     // 快照 doc_json ≤ 16MB，留 JSON 包装余量
+
+try {
+  db = require('./ai/db').open({});
+  repo = require('./ai/db/repo').createRepo(db);
+  console.log('[db] 数据库已打开：' + db.path + '（schema_version=' + db.version() + '）');
+  const sc = db.selfCheck();
+  dbSelfCheckAt = Date.now();
+  dbCheckedOk = !!sc.ok;
+  if (!sc.ok) {
+    dbReadonly = sc.detail || 'integrity_check 未通过';
+    console.error('[db] 自检未通过，进入只读模式：' + dbReadonly);
+  }
+} catch (e) {
+  dbError = (e && e.message) || String(e);
+  console.error('[db] 数据库不可用，进入无数据库模式：' + dbError);
+  if (db) { try { db.close(); } catch (e2) { /* 忽略 */ } }
+  db = null;
+  repo = null;
+}
+
+/* 测试钩子：WB_DB_FORCE_READONLY=1 强制只读模式（线上不用；test-db-api.cjs 的 C 段验证写路由 10003）。
+   真实只读（selfCheck 不通过）由下面 try 块里 open() 的自检、以及 refreshSelfCheck() 触发。 */
+if (db && dbReadonly == null && process.env.WB_DB_FORCE_READONLY === '1') {
+  dbReadonly = 'WB_DB_FORCE_READONLY（测试钩子）';
+  console.warn('[db] 测试钩子生效：只读模式');
+}
+
+/** 现取只读状态（每秒最多复检一次；只读是粘性的，自检恢复也不会自动解除） */
+function refreshSelfCheck() {
+  if (!db || dbReadonly) return;
+  const t = Date.now();
+  if (t - dbSelfCheckAt < 1000) return;
+  dbSelfCheckAt = t;
+  try {
+    const sc = db.selfCheck();
+    dbCheckedOk = !!sc.ok;
+    if (!sc.ok) {
+      dbReadonly = sc.detail || 'integrity_check 未通过';
+      console.error('[db] 自检未通过，进入只读模式：' + dbReadonly);
+    }
+  } catch (e) {
+    dbCheckedOk = false;
+  }
+}
+
+/* ---------- 数据库路由的通用工具 ---------- */
+const ID_RE = /^(prj|snp|ast|pat|gen|inv|grp)_[a-z0-9]+_[a-z0-9]{6}$/;
+const ASSET_MIMES = ['image/jpeg', 'image/png', 'image/webp'];
+const MIME_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+
+/** 契约错误 → HTTP 状态（总册 §3.1） */
+function dbStatusOf(err) {
+  if (err && typeof err.http === 'number') return err.http;
+  const c = err && err.code;
+  if (c === 10002) return 400;
+  if (c === 10004) return 404;
+  if (c === 10006 || c === 10007) return 409;
+  if (c === 10008) return 422;
+  return 500;
+}
+
+/** 错误信封（成功走 json(res,200,{code:0,msg:'success',data:T})） */
+function dbFail(res, err) {
+  const status = dbStatusOf(err);
+  const code = typeof (err && err.code) === 'number' ? err.code : 10003;
+  const msg = (err && (err.msg || err.message)) || '数据库操作失败';
+  const out = { code, msg };
+  if (err && err.detail != null) out.detail = String(err.detail);
+  return json(res, status, out);
+}
+
+const dbOk = (res, data) => json(res, 200, { code: 0, msg: 'success', data });
+const httpErr = (code, msg, http, detail) =>
+  Object.assign(new Error(msg), { code, msg, http, detail });
+
+/** 无数据库模式：全部新路由都从这里返回（HTTP 200，便于前端探测并显示原因） */
+function dbUnavailable(res) {
+  if (!dbWarned) {
+    dbWarned = true;
+    console.warn('[db] 无数据库模式：/api/db|projects|snapshots|assets 一律返回 10003（/api/ai/* 不受影响）');
+  }
+  return json(res, 200, { code: 10003, msg: '数据库不可用：' + dbError });
+}
+
+function dbWriteBlocked(res) {
+  return json(res, 200, { code: 10003, msg: '数据库只读：' + dbReadonly });
+}
+
+/** query 参数转正整数；非法 → 忽略（由 repo 的 clamp 兜底） */
+function qNum(u, name) {
+  const raw = u.searchParams.get(name);
+  if (raw == null || raw === '') return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.trunc(n) : undefined;
+}
+
+/** 读 JSON 体（超限 → 413/10004）。
+ *  不用 readRawBody：它超限即 req.destroy()，连接被硬断，客户端只看到 ECONNRESET 而不是 413。
+ *  这里改为停止收数据、把剩余字节读完再回 413，保证状态码送达。 */
+function dbReadJson(req, maxBytes) {
+  const limit = Number(maxBytes) || 2 * 1024 * 1024;
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let over = false;
+    req.on('data', c => {
+      size += c.length;
+      if (size > limit) { over = true; chunks.length = 0; return; }   // 超限后不再缓存，继续读完
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (over) return reject(httpErr(10004, '请求体过大（>' + Math.round(limit / 1024 / 1024) + 'MB）', 413));
+      const buf = Buffer.concat(chunks);
+      if (!buf.length) return resolve({});
+      let out;
+      try {
+        out = JSON.parse(buf.toString('utf8'));
+      } catch (e) {
+        return reject(httpErr(10002, 'JSON 解析失败', 400));
+      }
+      if (!out || typeof out !== 'object' || Array.isArray(out)) {
+        return reject(httpErr(10002, '请求体必须是 JSON 对象', 400));
+      }
+      resolve(out);
+    });
+    req.on('error', reject);
+  });
+}
+
+function safeRelName(name) {
+  if (typeof name !== 'string' || !name) return null;
+  if (path.basename(name) !== name) return null;
+  if (name === '.' || name === '..') return null;
+  return name;
+}
+
+/** 素材/缩略图文件根目录（随库文件走：open() 已建 images/ thumbs/） */
+function dbDataDir() {
+  return db && db.path ? path.dirname(db.path) : path.join(__dirname, 'data');
+}
+
+function sendFile(req, res, abs, opts) {
+  const o = opts || {};
+  fs.readFile(abs, (err, buf) => {
+    if (err) { res.writeHead(404); return res.end('Not Found'); }
+    const headers = {
+      'Content-Type': o.mime || MIME[path.extname(abs).toLowerCase()] || 'application/octet-stream',
+      'Content-Length': buf.length,
+      'Cache-Control': o.cacheControl || 'public, max-age=86400',
+      'Access-Control-Allow-Origin': '*',
+    };
+    if (o.download) headers['Content-Disposition'] = 'attachment; filename="' + o.download + '"';
+    res.writeHead(200, headers);
+    if (req.method === 'HEAD') return res.end();
+    res.end(buf);
+  });
+}
+
+/* ---------- 项目 ---------- */
+async function dbProjects(req, res, u, seg) {
+  const m = req.method;
+  if (seg.length === 0) {
+    if (m === 'GET') {
+      const out = repo.listProjects({
+        status: u.searchParams.get('status') || 'all',
+        limit: Math.min(100, qNum(u, 'limit') || 50),
+        offset: qNum(u, 'offset'),
+      });
+      return dbOk(res, out);
+    }
+    if (m === 'POST') {
+      const body = await dbReadJson(req);
+      const key = req.headers['idempotency-key'];
+      const r = repo.withIdempotency(key, 'POST', u.pathname, () => ({
+        status: 200,
+        body: { code: 0, msg: 'success', data: repo.createProject({ title: body.title }) },
+      }));
+      return json(res, r.status, r.body);
+    }
+    throw httpErr(10002, '不支持的方法：' + m, 405);
+  }
+  const id = seg[seg.length - 1];
+  if (seg.length !== 1 || !ID_RE.test(id)) throw httpErr(10004, '项目不存在', 404);
+  if (m === 'GET') {
+    const proj = repo.getProject(id);
+    if (!proj) throw httpErr(10004, '项目不存在', 404);
+    let current = null;
+    if (u.searchParams.get('include') === 'current' && proj.currentSnapshotId) {
+      current = repo.getSnapshot(proj.currentSnapshotId, { includeDoc: true });
+    }
+    return dbOk(res, Object.assign({}, proj, { current }));
+  }
+  if (m === 'PATCH') {
+    const body = await dbReadJson(req);
+    return dbOk(res, repo.updateProject(id, {
+      title: body.title,
+      status: body.status,
+      currentSnapshotId: body.currentSnapshotId,
+      expectedRev: body.expectedRev,
+    }));
+  }
+  throw httpErr(10002, '不支持的方法：' + m, 405);
+}
+
+/* ---------- 快照 ---------- */
+function snapshotInput(body) {
+  const b = body || {};
+  return {
+    projectId: b.projectId,
+    name: b.name,
+    kind: b.kind,
+    origin: b.origin,
+    doc: b.doc,
+    patterns: b.patterns,
+    thumbDataUrl: b.thumbDataUrl,
+    legacyThumb: b.legacyThumb,
+    note: b.note,
+    tags: b.tags,
+    legacySnapshotId: b.legacyId != null ? b.legacyId : b.legacySnapshotId,
+    createdAt: b.time || b.createdAt,
+  };
+}
+
+async function dbSnapshots(req, res, u, seg) {
+  const m = req.method;
+  if (seg.length === 0) {
+    if (m === 'GET') {
+      const out = repo.listSnapshots({
+        projectId: u.searchParams.get('projectId') || undefined,
+        kind: u.searchParams.get('kind') || undefined,
+        limit: Math.min(200, qNum(u, 'limit') || 50),
+        offset: qNum(u, 'offset'),
+        q: u.searchParams.get('q') || undefined,
+      });
+      return dbOk(res, out);
+    }
+    if (m === 'POST') {
+      const body = await dbReadJson(req, DB_MAX_JSON_BODY);
+      const key = req.headers['idempotency-key'];
+      const r = repo.withIdempotency(key, 'POST', u.pathname, () => ({
+        status: 200,
+        body: { code: 0, msg: 'success', data: repo.createSnapshot(snapshotInput(body)) },
+      }));
+      return json(res, r.status, r.body);
+    }
+    throw httpErr(10002, '不支持的方法：' + m, 405);
+  }
+
+  /* POST /api/snapshots/autosave：同 POST /api/snapshots，kind 强制 autosave */
+  if (seg.length === 1 && seg[0] === 'autosave') {
+    if (m !== 'POST') throw httpErr(10002, '不支持的方法：' + m, 405);
+    const body = await dbReadJson(req, DB_MAX_JSON_BODY);
+    const input = snapshotInput(body);
+    input.kind = 'autosave';
+    if (!input.name) input.name = '自动存稿';
+    if (!input.origin) input.origin = 'web';
+    const key = req.headers['idempotency-key'];
+    const r = repo.withIdempotency(key, 'POST', u.pathname, () => ({
+      status: 200,
+      body: { code: 0, msg: 'success', data: repo.createSnapshot(input) },
+    }));
+    return json(res, r.status, r.body);
+  }
+
+  /* POST /api/snapshots/bulk-import：旧 localStorage 快照迁移，逐条 legacySnapshotId 幂等 */
+  if (seg.length === 1 && seg[0] === 'bulk-import') {
+    if (m !== 'POST') throw httpErr(10002, '不支持的方法：' + m, 405);
+    const body = await dbReadJson(req, DB_MAX_JSON_BODY);
+    const items = body.items;
+    if (!Array.isArray(items)) throw httpErr(10002, 'items 必须是数组', 400);
+    /* origin=import + kind 缺省 checkpoint；item.id 同时接受旧 localStorage 的 id 字段 */
+    let projectId = typeof body.projectId === 'string' && body.projectId ? body.projectId : undefined;
+    let okCount = 0;
+    const failed = [];
+    const seen = new Set();      // 本批出现过的 legacyId
+    const created = new Set();   // 本批（或先前轮次）已成功入库的 legacyId
+    for (const raw of items) {
+      const it = raw || {};
+      const legacyId = it.legacyId != null ? String(it.legacyId) : (it.id != null ? String(it.id) : '');
+      try {
+        if (!legacyId) throw httpErr(10002, '缺少 id/legacyId', 400);
+        /* temp_* 是 localStorage 里的临时草稿（自动存稿），不迁进快照库 */
+        if (/^temp_/.test(legacyId) || it.temporary === true) {
+          throw httpErr(10008, '临时条目跳过（temp_ 前缀）', 422);
+        }
+        if (created.has(legacyId)) { okCount++; continue; }  // 同批重复 id
+        seen.add(legacyId);
+        const snap = repo.createSnapshot({
+          projectId,
+          name: it.name,
+          kind: it.kind || 'checkpoint',
+          origin: 'import',
+          doc: it.doc,
+          patterns: Array.isArray(it.patterns) ? it.patterns : undefined,
+          thumbDataUrl: it.thumbDataUrl,
+          legacyThumb: it.thumb,
+          legacySnapshotId: legacyId,
+          createdAt: it.time || it.createdAt,
+          note: it.note,
+          tags: it.tags,
+        });
+        /* 未指定项目：整批落到第一条创建出来的「未命名项目」里 */
+        if (projectId == null) projectId = snap.projectId;
+        created.add(legacyId);
+        okCount++;
+      } catch (e) {
+        /* 10007 = legacy_snapshot_id 唯一索引冲突（本轮或其它路径已迁过）：幂等命中，算成功 */
+        if (e && e.code === 10007) { created.add(legacyId); okCount++; continue; }
+        failed.push({ legacyId, reason: (e && (e.msg || e.message)) || '导入失败' });
+      }
+    }
+    return dbOk(res, { ok: okCount, failed });
+  }
+
+  const id = seg[seg.length - 1];
+  if (seg.length !== 1 || !ID_RE.test(id)) throw httpErr(10004, '快照不存在', 404);
+  if (m === 'GET') {
+    const withDoc = u.searchParams.get('include') === 'doc';
+    const snap = repo.getSnapshot(id, { includeDoc: withDoc });
+    if (!snap) throw httpErr(10004, '快照不存在', 404);
+    return dbOk(res, snap);
+  }
+  if (m === 'PATCH') {
+    const body = await dbReadJson(req);
+    return dbOk(res, repo.patchSnapshot(id, {
+      name: body.name, note: body.note, tags: body.tags, pinned: body.pinned,
+    }));
+  }
+  if (m === 'DELETE') {
+    const done = repo.deleteSnapshot(id);
+    if (!done) throw httpErr(10004, '快照不存在', 404);
+    return dbOk(res, { deleted: true });
+  }
+  throw httpErr(10002, '不支持的方法：' + m, 405);
+}
+
+/* ---------- 素材 ---------- */
+async function dbAssets(req, res, u, seg) {
+  const m = req.method;
+
+  /* GET /api/assets/thumb/:name */
+  if (seg.length === 2 && seg[0] === 'thumb') {
+    if (m !== 'GET' && m !== 'HEAD') throw httpErr(10002, '不支持的方法：' + m, 405);
+    const name = safeRelName(seg[1]);
+    if (!name) throw httpErr(10004, '缩略图不存在', 404);
+    const abs = path.join(dbDataDir(), 'thumbs', name);
+    return sendFile(req, res, abs, { mime: 'image/jpeg', cacheControl: 'public, max-age=86400' });
+  }
+
+  if (seg.length === 0) {
+    if (m === 'POST') {
+      const body = await dbReadJson(req, DB_MAX_BODY);
+      if (ASSET_MIMES.indexOf(body.mime) < 0) throw httpErr(10002, 'mime 非法：' + JSON.stringify(body.mime), 400);
+      if (typeof body.data !== 'string' || !body.data) throw httpErr(10002, '缺少 data（base64）', 400);
+      let buf;
+      try { buf = Buffer.from(body.data.replace(/\s+/g, ''), 'base64'); } catch (e) { buf = Buffer.alloc(0); }
+      if (!buf.length) throw httpErr(10002, 'data 解码为空', 400);
+      if (buf.length > 20 * 1024 * 1024) throw httpErr(10004, '文件超过 20MB 上限', 404);
+      let source = body.role;
+      if (!source) source = 'uploaded';
+      if (source === 'upload') source = 'uploaded';
+      if (source === 'generated') source = 'generated';
+      const meta = { name: body.name };
+      if (body.width != null) meta.width = body.width;
+      if (body.height != null) meta.height = body.height;
+      const key = req.headers['idempotency-key'];
+      const r = repo.withIdempotency(key, 'POST', u.pathname, () => ({
+        status: 200,
+        body: { code: 0, msg: 'success', data: repo.putAsset({ buffer: buf, mime: body.mime, source, meta }) },
+      }));
+      return json(res, r.status, r.body);
+    }
+    throw httpErr(10002, '不支持的方法：' + m, 405);
+  }
+
+  const id = seg[seg.length - 1];
+  if (!ID_RE.test(id)) throw httpErr(10004, '素材不存在', 404);
+
+  if (m === 'GET' || m === 'HEAD') {
+    const asset = repo.getAsset(id);
+    if (!asset) throw httpErr(10004, '素材不存在', 404);
+    if (asset.fileState !== 'ok') throw httpErr(10004, '素材文件已失效（' + asset.fileState + '）', 410);
+    const ext = MIME_EXT[asset.mime] || 'bin';
+    const download = u.searchParams.get('download') === '1'
+      ? path.basename(asset.fileName || (id + '.' + ext)) : null;
+    return sendFile(req, res, asset.absPath, {
+      mime: asset.mime,
+      cacheControl: 'public, max-age=86400',
+      download,
+    });
+  }
+  if (m === 'PATCH') {
+    const body = await dbReadJson(req);
+    if (body.thumbBase64 !== undefined && body.thumbBase64 !== null) {
+      const s = String(body.thumbBase64);
+      const raw = s.replace(/^data:image\/[a-z]+;base64,/, '');
+      const bytes = Buffer.from(raw, 'base64').length;
+      if (!bytes) throw httpErr(10008, 'thumbBase64 解码为空', 422);
+      if (bytes > 512 * 1024) throw httpErr(10008, '缩略图超过 512KB', 422);
+    }
+    return dbOk(res, repo.setAsset(id, { hidden: body.hidden, thumbBase64: body.thumbBase64 }));
+  }
+  throw httpErr(10002, '不支持的方法：' + m, 405);
+}
+
+/* ---------- GET /api/db/health（永远 200） ---------- */
+function dbHealth(req, res) {
+  const t0 = Date.now();
+  if (!db) {
+    return json(res, 200, {
+      code: 10003,
+      msg: '数据库不可用：' + dbError,
+      detail: dbError,
+      data: { ok: false, version: 0, readonly: true, latencyMs: Date.now() - t0 },
+    });
+  }
+  refreshSelfCheck();
+  let version = 0;
+  try { version = db.version(); } catch (e) { version = 0; }
+  const readonly = !!dbReadonly || dbCheckedOk === false;
+  return json(res, 200, {
+    code: 0,
+    msg: 'success',
+    data: { ok: !readonly, version, readonly, latencyMs: Date.now() - t0 },
+  });
+}
+
+/**
+ * 数据库路由分发（规格 01 册 §3.4，14 条）。命中返回 true，未命中返回 false。
+ * 必须在静态文件分支之前调用。
+ */
+async function dbApi(req, res, u) {
+  const p = u.pathname;
+  if (p !== '/api/db' && !p.startsWith('/api/db/') &&
+      p !== '/api/projects' && !p.startsWith('/api/projects/') &&
+      p !== '/api/snapshots' && !p.startsWith('/api/snapshots/') &&
+      p !== '/api/assets' && !p.startsWith('/api/assets/')) {
+    return false;
+  }
+  const parts = p.split('/').filter(Boolean);   // ['api', <res>, ...segments]
+  const resName = parts[1];
+  const seg = parts.slice(2);
+  const m = req.method || 'GET';
+  const isWrite = m === 'POST' || m === 'PATCH' || m === 'DELETE' || m === 'PUT';
+
+  try {
+    /* /api/db/health：永远 200，无库/只读也照答 */
+    if (resName === 'db') {
+      if (seg.length === 1 && seg[0] === 'health' && (m === 'GET' || m === 'HEAD')) { dbHealth(req, res); return true; }
+      throw httpErr(10004, '接口不存在：' + p, 404);
+    }
+    if (!db || !repo) { dbUnavailable(res); return true; }
+    if (isWrite) {
+      refreshSelfCheck();
+      if (dbReadonly || dbCheckedOk === false) { dbWriteBlocked(res); return true; }
+    }
+    if (resName === 'projects') await dbProjects(req, res, u, seg);
+    else if (resName === 'snapshots') await dbSnapshots(req, res, u, seg);
+    else await dbAssets(req, res, u, seg);
+  } catch (e) {
+    dbFail(res, e);
+  }
+  return true;
+}
+
 /* ---------- 路由 ---------- */
 const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://localhost');
@@ -463,7 +943,12 @@ const server = http.createServer(async (req, res) => {
         axes: Object.keys(variants.VARIANT_AXES),
       },
       prefs: { total_choices: aiPrefs.summary().total_choices },
-      version: 3,
+      /* 数据库段（契约升级 version 3 → 4）：无库/只读时 ok=false，version=0 */
+      db: {
+        ok: !!(db && !dbReadonly && dbCheckedOk !== false),
+        version: db ? Number(db.version()) || 0 : 0,
+      },
+      version: 4,
     });
   }
   if (p === '/api/ai/text2image' && req.method === 'POST') {
@@ -501,6 +986,10 @@ const server = http.createServer(async (req, res) => {
     return res.end(img.buffer);
   }
 
+  /* 数据库路由（/api/db/*、/api/projects*、/api/snapshots*、/api/assets*）
+     必须放在下面的静态分支之前，否则 GET 会被静态服务兜底成 404 */
+  if (await dbApi(req, res, u)) return;
+
   if (req.method === 'GET' || req.method === 'HEAD') {
     return serveStatic(req, res, p);
   }
@@ -513,4 +1002,9 @@ server.listen(PORT, HOST, () => {
   console.log(`[徽章工作台] 服务已启动：http://${HOST}:${PORT}`);
   const configured = ['openai', 'doubao'].filter(k => isConfigured(k, config)).join(',') || '无';
   console.log(`[徽章工作台] AI 默认 provider：${config.provider}（每日额度 ${config.dailyLimit} 次；已配置：${configured}；未配置的模型会直接报错，不回退 mock）`);
+  if (db) {
+    console.log(`[徽章工作台] 数据库：${db.path}（schema_version=${db.version()}${dbReadonly ? '；只读模式：' + dbReadonly : ''}）`);
+  } else {
+    console.log(`[徽章工作台] 数据库不可用（无数据库模式）：${dbError}`);
+  }
 });
