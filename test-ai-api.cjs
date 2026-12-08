@@ -15,6 +15,8 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const QUOTA_REL = '.tmp/test-ai-quota.json';
 const CACHE_REL = '.tmp/test-ai-cache-' + Date.now().toString(36);
 const PREFS_REL = '.tmp/test-ai-prefs-' + Date.now().toString(36) + '.json';
+/* P0-3 起 server.js 启动即开库；必须给独立 WB_DB_FILE，否则会写进生产目录 server/data */
+const DB_REL = '.tmp/ai-api-db-' + Date.now().toString(36) + '/badge.db';
 const QUOTA_ABS = path.join(ROOT, QUOTA_REL);
 const PREFS_ABS = path.join(ROOT, PREFS_REL);
 
@@ -38,6 +40,7 @@ const srv = spawn(process.execPath, ['server/server.js'], {
     AI_QUOTA_FILE: QUOTA_REL,
     AI_CACHE_DIR: CACHE_REL,
     AI_PREFS_FILE: PREFS_REL,
+    WB_DB_FILE: DB_REL,
     DOUBAO_API_KEY: '',
   },
   // 沙箱下 piped stdio 会 EPERM；测试不依赖子进程日志
@@ -71,9 +74,11 @@ async function waitUp() {
 (async () => {
   const status = await waitUp();
 
-  /* 1. status 契约（v3） */
+  /* 1. status 契约（v4：P0-3 引入数据库，version 3 → 4 为计划声明的契约升级） */
   eq(status.code, 0, 'status code=0');
-  eq(status.version, 3, 'status version=3');
+  eq(status.version, 4, 'status version=4');
+  /* P0-3 新增 db 段：测试库在 .tmp 下、开库正常 → ok=true；其余字段未动 */
+  ok(status.db && status.db.ok === true, 'status.db.ok=true（数据库段新增）');
   eq(status.configured.mock, true, 'mock 已配置');
   eq(status.configured.doubao, false, '清空密钥后 doubao 未配置');
   eq(status.limits.max_prompt, 200, 'limits.max_prompt=200');

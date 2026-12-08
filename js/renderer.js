@@ -1330,22 +1330,39 @@
     return out;
   }
 
-  /* 捕获当前渲染结果作为快照缩略图（透明背景 PNG data URL，最长边 maxSize） */
-  function captureThumbnail(maxSize) {
+  /* 捕获当前渲染结果作为快照缩略图（可按 mime 编码，最长边 maxSize）。
+   * 快照保存默认走 JPEG 0.82 / 256px：PNG 的 base64 缩略图动辄 100–200KB，
+   * 5MB 配额下几条就把 localStorage 写满（spec-02 S9）；JPEG 同尺寸约 1/10。
+   * @param {'image/jpeg'|'image/png'|'image/webp'} [mime]
+   * @param {number} [quality] 0..1，仅 JPEG/WebP 生效
+   * @param {number} [maxSize] 最长边（px）
+   * @returns {string|null} dataURL
+   */
+  function captureThumbnailAs(mime, quality, maxSize) {
     if (!app || !layerRoot) return null;
+    const type = mime === 'image/png' || mime === 'image/webp' || mime === 'image/jpeg'
+      ? mime : 'image/jpeg';
+    const q = typeof quality === 'number' && quality > 0 && quality <= 1 ? quality : 0.82;
+    const limit = typeof maxSize === 'number' && maxSize > 0 ? maxSize : 256;
     try {
       const src = app.renderer.extract.canvas(layerRoot);
       const cropped = cropToContent(src);
-      const scale = Math.min(1, maxSize / Math.max(cropped.width, cropped.height, 1));
+      const scale = Math.min(1, limit / Math.max(cropped.width, cropped.height, 1));
       const tw = Math.max(1, Math.round(cropped.width * scale));
       const th = Math.max(1, Math.round(cropped.height * scale));
       const c = document.createElement('canvas');
       c.width = tw; c.height = th;
       c.getContext('2d').drawImage(cropped, 0, 0, tw, th);
-      return c.toDataURL('image/png');
+      /* PNG 忽略 quality 参数（传了也不影响），JPEG/WebP 用 0.82 压到很小 */
+      return type === 'image/png' ? c.toDataURL(type) : c.toDataURL(type, q);
     } catch (e) {
       return null;
     }
+  }
+
+  /* 兼容旧入口（快照/图层缩略图历史调用方）：默认仍输出透明背景 PNG */
+  function captureThumbnail(maxSize) {
+    return captureThumbnailAs('image/png', undefined, maxSize || 256);
   }
 
   /* 光照动画单帧（F5）：把当前图层根渲染到目标 canvas（不编码、不改 state）。
@@ -1409,7 +1426,7 @@
   NS.renderer = {
     init, setSdf, setBaseSdf, setBaseInner, clearSdf, fit, zoomBy, updateAa, viewCenter,
     alignPatterns, setPatternItem, setTextRegionLut, setPatternVisible,
-    setTextTexture, setTextMatIdTexture, setTextColorLut, setTextVisible, setPreviewAlpha,    readStats, diagnose, captureThumbnail, captureFrame, screenToSdfUv, setFillMode, setFillCursor,
+    setTextTexture, setTextMatIdTexture, setTextColorLut, setTextVisible, setPreviewAlpha,    readStats, diagnose, captureThumbnail, captureThumbnailAs, captureFrame, screenToSdfUv, setFillMode, setFillCursor,
     setLayerVisibility, extentOf, setLightProvider: setLightProviderImpl, buildFrameCtx, syncFrameUniforms,
     setTimeNeedsProvider: setTimeNeedsProviderImpl,
     frameTargets,

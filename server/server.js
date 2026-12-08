@@ -28,13 +28,32 @@ const path = require('path');
 const { assemblePrompt, assemblePromptV2, PROMPT_LIMITS, PROMPT_VERSION, DUPLICATE_TERMS } = require('./ai/prompt');
 const { callProvider, pickProvider, isConfigured, DEFAULTS } = require('./ai/providers');
 const { createStore } = require('./ai/store');
+const { createAssetMemory } = require('./ai/asset-memory');
+const {
+  buildPromptMeta, duplicateTermsOf, compatImageId, assetIdFromCompat, toLegacyResult, toFeedItem,
+} = require('./ai/history');
 const { validate } = require('./ai/validate');
 const { run: runVectorize } = require('./ai/vectorize');
 const variants = require('./ai/variants');
 const { createPrefs, AXIS_ORDER } = require('./ai/prefs');
+const { saveGenerationWithAsset } = require('./ai/save-generation');
+const { createHealthGate } = require('./ai/db/health');
 
 const ROOT = path.resolve(__dirname, '..');
 const PORT = Number(process.env.PORT || 8080);
+/* 测试钩子：模拟时钟推进（spec-03 §7.1「注入 now=+720h」），生产不设即真实时间 */
+const CLOCK_OFFSET_MS = (() => {
+  const n = Number(process.env.WB_CLOCK_OFFSET_MS || 0);
+  return Number.isFinite(n) ? Math.trunc(n) : 0;
+})();
+/* 测试钩子：覆盖 diskStats().free；'null' / 'unknown' 表示未知（不得当作磁盘已满） */
+function diskFreeOverride() {
+  const raw = process.env.WB_DISK_FREE_BYTES;
+  if (raw == null || raw === '') return undefined;
+  if (raw === 'null' || raw === 'unknown') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : undefined;
+}
 
 /* 从 server/.env 加载环境变量（不覆盖已存在的进程环境变量；无 dotenv 依赖） */
 (function loadDotEnv() {
@@ -151,12 +170,22 @@ function consumeQuota(n) {
   persistQuota();
 }
 
-/* ---------- 图片磁盘缓存（TTL + LRU，重启不丢） ---------- */
+/* ---------- 图片磁盘缓存（旧兼容读取层；text2image 写路径已改 data/images） ----------
+ * 这里只创建 store，不清理。旧缓存 → 永久素材库的迁移与 cleanup 都在 db/repo 就绪后执行
+ * （见 db 初始化成功分支），顺序不能反：先 cleanup 会删掉超过 24h 的旧图，历史就断了。 */
 const aiStore = createStore();
-aiStore.cleanup();
+
+/* ---------- 落盘失败时的 15 分钟内存兜底（spec-03 §3.1 步骤 8 / §5） ---------- */
+const assetMemory = createAssetMemory();
 
 /* ---------- 审美画像（选择 → 轴得分 → 【偏好】段；只影响提示词） ---------- */
-const aiPrefs = createPrefs();
+const aiPrefs = createPrefs({
+  onEvent(ev) {
+    /* 旁路归档：prefs_events 失败只 warn，绝不影响画像计算与出图 */
+    if (!repo) return;
+    try { repo.appendPrefsEvent(ev); } catch (e) { console.warn('[prefs] 事件归档失败（忽略）：' + (e && e.message)); }
+  },
+});
 
 /* 生成一个分组 id（前端未传或格式非法时使用） */
 function makeGroupId() {
@@ -167,15 +196,39 @@ const GROUP_ID_RE = /^grp_[a-z0-9]+_[a-z0-9]{6}$/;
 
 /* ---------- 矢量化（Otsu / 反相 / 预设，见 ai/vectorize.js） ---------- */
 
-/* ---------- 文生图主流程 ---------- */
+/* ---------- 文生图主流程（P2 插桩：调用/生成双记账 + 原图永久落盘，spec-03 §3.1） ---------- */
+function aiDiskInfo() {
+  let ds = { free: null, imageBytes: 0, count: 0 };
+  if (repo) {
+    try { ds = repo.diskStats(); } catch (e) {
+      console.warn('[history] diskStats 失败（按未知处理，绝不当作磁盘已满）：' + (e && e.message));
+    }
+  }
+  const override = diskFreeOverride();
+  const rawFree = override !== undefined
+    ? override
+    : (ds && Object.prototype.hasOwnProperty.call(ds, 'free') ? ds.free : null);
+  /* free === null 只表示「未知」（statfs 失败），绝不能当成磁盘已满；0 是真实的「没有剩余空间」 */
+  const free = (typeof rawFree === 'number' && Number.isFinite(rawFree) && rawFree >= 0) ? rawFree : null;
+  return {
+    free,
+    imageBytes: Number(ds && ds.imageBytes) || 0,
+    count: Number(ds && ds.count) || 0,
+  };
+}
+
+function fmtGB(bytes) {
+  return (Number(bytes) / (1024 * 1024 * 1024)).toFixed(1) + 'GB';
+}
+
 async function text2image(req, res) {
   const t0 = Date.now();
   const payload = await readJsonBody(req);
   const model = String(payload.model || '');
   const size = String(payload.size || '');
   const detail = payload.detail == null ? 'standard' : String(payload.detail);
-
-  /* 批量语义：batch 1–4，variantIndex 0..batch-1；越界 clamp 并标记 batch_clamped */
+  const rawPrompt = payload.prompt == null ? '' : String(payload.prompt);
+  /* 批次/变体夹取（与旧行为一致） */
   let batch = Math.trunc(Number(payload.batch) || 1);
   let clamped = false;
   if (!Number.isFinite(batch) || batch < 1) { batch = 1; if (Number(payload.batch) !== 1) clamped = true; }
@@ -185,60 +238,241 @@ async function text2image(req, res) {
   if (variantIndex > batch - 1) { variantIndex = batch - 1; clamped = true; }
   const groupRaw = String(payload.groupId || '');
   const groupId = GROUP_ID_RE.test(groupRaw) ? groupRaw : makeGroupId();
+  /* 工作台 / 项目归属：非法格式一律置空，不报错（spec-03 §3.1 步骤 1） */
+  const workspaceId = typeof payload.workspaceId === 'string' ? payload.workspaceId.slice(0, 128) : '';
+  const projectId = typeof payload.projectId === 'string' && ID_RE.test(payload.projectId) ? payload.projectId : null;
 
   if (size !== '1024x1024' && size !== '2048x2048') {
     return json(res, 400, { code: 10005, msg: '仅支持 1024x1024 / 2048x2048' });
   }
 
+  let inv = null;
+  const finishInv = patch => {
+    if (!inv || !repo) return;
+    try { repo.finishInvocation(inv.id, patch); } catch (e) { console.warn('[history] 收尾调用记录失败（忽略）：' + (e && e.message)); }
+  };
+
   try {
     const { active, model: modelName } = pickProvider(model, config);
 
-    /* 变体计划：纯函数，同一 (batch, prefs, detail) 必得同一计划，保证 variantIndex 可复现 */
+    /* 步骤 2：provider 已确定 → 立刻建调用行（建行失败只 warn，不拖垮主流程） */
+    if (repo) {
+      try {
+        inv = repo.createInvocation({
+          provider: active,
+          model: modelName,
+          ip: (req.socket && req.socket.remoteAddress) || '',
+          ua: req.headers && req.headers['user-agent'] ? String(req.headers['user-agent']) : '',
+        });
+      } catch (e) {
+        console.warn('[history] 创建调用记录失败（继续生成）：' + (e && e.message));
+      }
+    }
+
+    /* 步骤 3：变体计划 + 提示词组装（纯函数，同一入参必得同一结果） */
     const prefsSummary = aiPrefs.summary();
     const planList = variants.plan({ count: batch, prefs: prefsSummary, detail });
     const variant = planList[Math.min(variantIndex, Math.max(0, planList.length - 1))] || null;
     const prefPhrases = variants.preferencePhrases(prefsSummary);
 
-    const promptUsed = assemblePromptV2({
-      prompt: payload.prompt,
-      detail,
-      variant,
-      prefsApplied: prefsSummary.applied,
-      prefPhrases,
+    let promptUsed;
+    try {
+      promptUsed = assemblePromptV2({
+        prompt: payload.prompt,
+        detail,
+        variant,
+        prefsApplied: prefsSummary.applied,
+        prefPhrases,
+      });
+    } catch (e) {
+      finishInv({
+        status: 'failed', httpStatus: 400, errorCode: String((e && e.code) || 10002),
+        errorMsg: (e && (e.msg || e.message)) || '提示词校验失败', elapsedMs: Date.now() - t0,
+      });
+      throw e;
+    }
+
+    /* 命中重复词（与前端 js/ai-repeat.js 同口径）+ 组装输入快照 */
+    const duplicateTerms = duplicateTermsOf(rawPrompt);
+    const promptMeta = buildPromptMeta({
+      payload, prefsSummary, variant, duplicates: duplicateTerms, batch, variantIndex, detail, truncated: false,
     });
 
     const q = quotaInfo();
     if (q.remain <= 0) {
+      finishInv({
+        status: 'failed', httpStatus: 429, errorCode: '10001',
+        errorMsg: '额度已耗尽，禁止继续调用', elapsedMs: Date.now() - t0,
+      });
       return json(res, 429, { code: 10001, msg: '额度已耗尽，禁止继续调用', quota: q });
     }
 
-    const img = await callProvider({ provider: active, prompt: promptUsed, size, config });
+    /* 步骤 5：调上游；失败也要把上游原文记进 invocations */
+    let img;
+    try {
+      img = await callProvider({ provider: active, prompt: promptUsed, size, config });
+    } catch (err) {
+      const code = (err && err.code) || 10003;
+      const http = (err && err.http) || (code === 10001 ? 429 : code === 10002 ? 400 : code === 10005 ? 400 : code === 10004 ? 422 : 502);
+      finishInv({
+        status: 'failed',
+        httpStatus: (err && err.httpStatus) || http,
+        errorCode: String(code),
+        errorMsg: (err && (err.msg || err.message)) || '上游调用失败',
+        upstreamRaw: err && err.raw ? String(err.raw) : null,
+        elapsedMs: Date.now() - t0,
+      });
+      throw err;
+    }
     consumeQuota(1);
+    finishInv({ status: 'succeeded', httpStatus: 200, elapsedMs: Date.now() - t0 });
 
+    /* 步骤 7：合规校验 + 原图永久落盘 + 生成记录（事务） */
     const valid = validate(img.buffer, img.mime);
-    const saved = aiStore.save({
-      buffer: img.buffer,
-      mime: valid.mime === 'image/jpeg' ? 'image/jpeg' : img.mime,
-      meta: {
-        provider: active,
-        model: modelName,
-        prompt: String(payload.prompt || '').trim(),
-        prompt_used: promptUsed,
-        size,
-        detail,
-        group_id: groupId,
-        variant_id: variant ? variant.id : '',
-        variant_label: variant ? variant.label : '',
-        axes: variant ? variant.axes : [],
-        is_valid: valid.is_valid,
-        color_ratio: valid.color_ratio,
-        note: valid.note,
-        width: valid.width,
-        height: valid.height,
-      },
-    });
+    const saveMime = valid.mime === 'image/jpeg' ? 'image/jpeg'
+      : (img.mime === 'image/jpeg' || img.mime === 'image/png' || img.mime === 'image/webp') ? img.mime
+        : 'image/png';
 
-    json(res, 200, {
+    const disk = aiDiskInfo();
+    const warnings = [];
+    const tier = disk.free !== null && disk.free < 1024 * 1024 * 1024 ? 'full'
+      : (disk.free !== null && disk.free < 2 * 1024 * 1024 * 1024 ? 'warn' : 'ok');
+    if (disk.imageBytes > 10 * 1024 * 1024 * 1024) {
+      warnings.push('图片已占 ' + fmtGB(disk.imageBytes) + '，建议清理隐藏记录（不会自动删除）');
+    }
+
+    let asset = null;
+    let gen = null;
+    let memId = '';
+    const invocationInput = {
+      provider: active, model: modelName,
+      ip: (req.socket && req.socket.remoteAddress) || '',
+      ua: req.headers && req.headers['user-agent'] ? String(req.headers['user-agent']) : '',
+    };
+    const generationInput = {
+      workspaceId,
+      projectId,
+      groupId,
+      variantId: variant ? variant.id : '',
+      variantLabel: variant ? variant.label : '',
+      axes: variant ? variant.axes : [],
+      userPrompt: rawPrompt,
+      promptUsed,
+      promptMeta,
+      provider: active,
+      model: modelName,
+      size,
+      isValid: valid.is_valid,
+      colorRatio: valid.color_ratio,
+      note: valid.note,
+      width: valid.width,
+      height: valid.height,
+    };
+    let assetFallback = false;
+    let fallbackExplained = false;   // 模块已给出更准确的告警（例如「已删除临时文件」）时不再叠一句笼统的
+    try {
+      if (tier === 'full') {
+        const e = new Error('剩余磁盘 ' + fmtGB(disk.free) + ' < 1GB');
+        e.code = 10003;
+        throw e;
+      }
+      if (!repo) {
+        const e = new Error('数据库不可用，无法永久落盘');
+        e.code = 10003;
+        throw e;
+      }
+      /* 事务：putAsset + createGeneration + linkInvocation 同进同退。
+       * 回滚后的素材挽救（C2）在 save-generation 里：文件已落盘就不许谎报「未落盘」——
+       * 补回 assets 行后重试一次记录写入；记录仍失败也保留素材并如实告警。 */
+      const persist = saveGenerationWithAsset({
+        db,
+        repo,
+        invocation: inv,
+        invocationInput,
+        asset: {
+          buffer: img.buffer,
+          mime: saveMime,
+          source: 'generated',
+          meta: { width: valid.width, height: valid.height },
+        },
+        generation: generationInput,
+      });
+      asset = persist.asset;
+      gen = persist.generation;
+      if (persist.warning) { warnings.push(persist.warning); fallbackExplained = true; }
+      if (persist.outcome === 'recovered') {
+        console.warn('[history] 首次入库事务回滚，已恢复素材与生成记录：' +
+          ((persist.error && (persist.error.msg || persist.error.message)) || persist.error));
+      }
+      if (!asset) assetFallback = true;
+    } catch (e) {
+      /* 前置判断（磁盘 / 无库）或仓储层意外异常 → 按「没有素材」兜底 */
+      console.warn('[history] 原图落盘/入库失败，走内存兜底：' + ((e && (e.msg || e.message)) || e));
+      assetFallback = true;
+    }
+
+    if (assetFallback) {
+      /* 步骤 8：内存兜底 15 分钟（不落盘、不删已有历史） */
+      asset = null;
+      gen = null;
+      if (!fallbackExplained) {
+        warnings.push(tier === 'full'
+          ? '磁盘空间不足，本张图片仅保留 15 分钟'
+          : '图片未落盘，仅保留 15 分钟');
+      }
+      try { memId = assetMemory.put(img.buffer, saveMime); } catch (e2) {
+        console.warn('[history] 内存兜底失败：' + (e2 && e2.message));
+      }
+      /* 图片没落盘也要把这张生成记进历史（asset_id=''，15 分钟后原图不可取但记录仍在） */
+      if (repo) {
+        try {
+          if (!inv) inv = repo.createInvocation(invocationInput);
+          gen = repo.createGeneration(Object.assign({}, generationInput, {
+            invocationId: inv && inv.id ? inv.id : '',
+            assetId: '',
+          }));
+          try { repo.linkInvocation(inv.id, gen.id); } catch (e3) { /* 关联失败不影响历史记录 */ }
+        } catch (e3) {
+          console.warn('[history] 兜底生成记录写入失败（忽略）：' + (e3 && (e3.msg || e3.message)));
+          gen = null;
+        }
+      }
+    }
+
+    if (tier === 'warn') {
+      warnings.push('磁盘空间不足（剩余 ' + fmtGB(disk.free) + '），建议清理已隐藏记录');
+      try { if (repo) repo.audit('disk-warn', 'asset', asset ? asset.id : '', { free: disk.free }); } catch (e) { /* 忽略 */ }
+    }
+
+    const imageId = asset ? compatImageId(asset.id) : (memId || '');
+    const imgUrl = asset ? '/api/assets/' + asset.id : (memId ? '/api/ai/image/' + memId : '');
+    const saved = {
+      id: imageId,
+      img_url: imgUrl,
+      mime: saveMime,
+      bytes: img.buffer.length,
+      width: valid.width,
+      height: valid.height,
+      is_valid: valid.is_valid,
+      color_ratio: valid.color_ratio,
+      note: valid.note,
+      prompt: rawPrompt.trim(),
+      prompt_used: promptUsed,
+      group_id: groupId,
+      variant_id: variant ? variant.id : '',
+      variant_label: variant ? variant.label : '',
+      axes: variant ? variant.axes : [],
+      preferred: false,
+      provider: active,
+      model: modelName,
+      size,
+      detail,
+      created_at: gen ? gen.createdAt : new Date().toISOString(),
+      /* P2 新增（只增不改） */
+      generation_id: gen ? gen.id : '',
+      asset_id: asset ? asset.id : '',
+    };
+    const body = {
       code: 0,
       msg: 'success',
       provider: active,
@@ -246,6 +480,7 @@ async function text2image(req, res) {
       fallback: false,
       elapsed_ms: Date.now() - t0,
       prompt_used: promptUsed,
+      prompt_meta: promptMeta,
       variant,
       group_id: groupId,
       batch_clamped: clamped,
@@ -253,7 +488,9 @@ async function text2image(req, res) {
       prefs_applied: prefsSummary.applied,
       data: [saved],
       quota: quotaInfo(),
-    });
+    };
+    if (warnings.length) body.warnings = warnings;
+    json(res, 200, body);
   } catch (err) {
     const code = (err && err.code) || 10003;
     const msg = (err && err.msg) || (err && err.message) || '上游调用失败';
@@ -265,29 +502,56 @@ async function text2image(req, res) {
   }
 }
 
-/* ---------- 首选（选择最满意一张） → 画像 ---------- */
+/* ---------- 首选（选择最满意一张） → 画像（spec-03 §3.3） ---------- */
 async function preferImage(req, res) {
   try {
     const payload = await readJsonBody(req);
     const imageId = String(payload.imageId || '');
     if (!imageId) return json(res, 400, { code: 10002, msg: '缺少 imageId' });
+
+    /* 新路径：gen / ast / img 兼容 id 都能定位到 generation */
+    if (repo) {
+      const gen = repo.findGenerationByImageId(imageId);
+      if (gen) {
+        const groupId = String(payload.groupId || gen.groupId || '');
+        const updated = repo.setPreferred(groupId, gen.id);
+        const siblings = repo.listGenerations({ groupId, limit: 500, includeHidden: true }).items
+          .filter(x => x.id !== gen.id)
+          .map(x => ({
+            id: compatImageId(x.assetId) || x.id,
+            group_id: x.groupId,
+            variant_id: x.variantId || '',
+            axes: Array.isArray(x.axes) ? x.axes : [],
+          }));
+        const chosenAxes = Array.isArray(updated.axes) ? updated.axes : [];
+        const result = aiPrefs.record({
+          group_id: groupId,
+          chosen: { id: imageId, group_id: groupId, variant_id: updated.variantId || '', axes: chosenAxes },
+          siblings,
+        });
+        return json(res, 200, {
+          code: 0,
+          data: { image: toLegacyResult(updated, updated.asset), prefs: result.summary },
+          applied: result.summary.applied,
+        });
+      }
+    }
+
+    /* 兼容：旧 .cache 里的 img id（数据库不可用 / 历史旧记录） */
     const img = aiStore.get(imageId);
     if (!img) return json(res, 404, { code: 10004, msg: '图片不存在或已过期' });
     const rec = img.record;
     const groupId = String(payload.groupId || rec.group_id || '');
 
-    /* 同组旧首选取消 */
     if (groupId) {
       for (const meta of aiStore.list(50)) {
         if (meta.group_id !== groupId || !meta.preferred || meta.id === imageId) continue;
         try { aiStore.patch(meta.id, { preferred: false }); } catch (e) { console.warn('[prefs] 取消旧首选失败：', e.message); }
       }
     }
-    /* 新首选落盘（失败不阻断画像） */
     let updated = null;
     try { updated = aiStore.patch(imageId, { preferred: true }); } catch (e) { console.warn('[prefs] 写入首选失败：', e.message); }
 
-    /* 同组其他图作为弱负样本 */
     const chosenAxes = Array.isArray(rec.axes) ? rec.axes : [];
     const siblings = groupId
       ? aiStore.list(50).filter(m => m.group_id === groupId && m.id !== imageId)
@@ -305,7 +569,7 @@ async function preferImage(req, res) {
     });
   } catch (err) {
     const code = (err && err.code) || 10003;
-    json(res, code === 10003 ? 500 : 400, { code, msg: (err && err.message) || '偏好保存失败' });
+    json(res, code === 10003 ? 500 : 400, { code, msg: (err && (err.msg || err.message)) || '偏好保存失败' });
   }
 }
 
@@ -327,10 +591,41 @@ async function resetPrefs(req, res) {
   }
 }
 
+/**
+ * 统一解析 AI 图片（/api/ai/image/:id、/api/ai/vectorize）：
+ *  1. assets（新库，ast_ 或旧前端 img_ 兼容 id）；
+ *  2. assetMemory（落盘失败时的 15 分钟内存兜底）；
+ *  3. 旧 .cache/ai（兼容历史 id）。
+ * @returns {{buffer:Buffer, mime:string, source:string, asset?:object, record?:object}|null}
+ */
+function resolveAiImage(id) {
+  const s = String(id == null ? '' : id);
+  if (!s) return null;
+  if (repo) {
+    let asset = null;
+    if (/^ast_/.test(s)) asset = repo.getAsset(s);
+    else if (/^img_/.test(s)) {
+      const aid = assetIdFromCompat(s);
+      if (aid) asset = repo.getAsset(aid);
+    }
+    if (asset) {
+      if (asset.fileState !== 'ok') return null;
+      try {
+        return { buffer: fs.readFileSync(asset.absPath), mime: asset.mime, source: 'asset', asset };
+      } catch (e) { /* 文件丢失：继续尝试内存 / 旧缓存 */ }
+    }
+  }
+  const mem = assetMemory.get(s);
+  if (mem) return { buffer: mem.buffer, mime: mem.mime, source: 'memory' };
+  const legacy = aiStore.get(s);
+  if (legacy) return { buffer: legacy.buffer, mime: legacy.mime, source: 'cache', record: legacy.record };
+  return null;
+}
+
 async function vectorizeImage(req, res) {
   const payload = await readJsonBody(req);
   const id = String(payload.imageId || '');
-  const img = aiStore.get(id);
+  const img = resolveAiImage(id);
   if (!img) return json(res, 404, { code: 10004, msg: '图片不存在或已过期' });
   try {
     const result = runVectorize(img.buffer, {
@@ -421,6 +716,639 @@ function serveStatic(req, res, pathname) {
   });
 }
 
+/* ============================================================
+ * 数据库（node:sqlite，规格 01 册 §3.1 / 总册 §4.1）
+ * 开库失败 → 「无数据库模式」：/api/{projects,snapshots,assets,db} 一律 10003，
+ * /api/ai/* 与静态资源照常服务（只降级，不崩溃）。
+ * selfCheck() 不通过 → 「只读模式」：GET 照常，POST/PATCH/DELETE 返回 10003。
+ * ============================================================ */
+let db = null;
+let repo = null;
+let dbError = null;          // 无数据库模式的原因
+let dbWarned = false;        // 无数据库模式的日志只打一次
+/* 只读闸门（I4）：自检节流到 10 分钟一次、失败后可被后续成功自检解除。
+ * WB_DB_SELFCHECK_INTERVAL_MS 是测试钩子（0 = 每次写都查），生产不设即模块默认 10 分钟。 */
+const DB_SELF_CHECK_INTERVAL_MS = (() => {
+  const n = Number(process.env.WB_DB_SELFCHECK_INTERVAL_MS);
+  return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : undefined;
+})();
+const health = createHealthGate({
+  selfCheck: () => (db ? db.selfCheck() : { ok: false, detail: '数据库已关闭' }),
+  intervalMs: DB_SELF_CHECK_INTERVAL_MS,
+});
+const DB_MAX_BODY = 28 * 1024 * 1024;          // 素材上传体上限（路由层 413）
+const DB_MAX_JSON_BODY = 17 * 1024 * 1024;     // 快照 doc_json ≤ 16MB，留 JSON 包装余量
+/* 快照包单文件上限（spec-02 §3.6：50MB）。WB_PKG_MAX_BYTES 是测试钩子（默认 50MB），
+ * 用于在真实服务上低成本复现 413，不影响生产默认值。 */
+const DB_PKG_MAX_BYTES = (() => {
+  const n = Number(process.env.WB_PKG_MAX_BYTES);
+  return Number.isFinite(n) && n >= 1024 ? Math.trunc(n) : 50 * 1024 * 1024;
+})();
+
+try {
+  db = require('./ai/db').open({ now: () => Date.now() + CLOCK_OFFSET_MS });
+  repo = require('./ai/db/repo').createRepo(db);
+  console.log('[db] 数据库已打开：' + db.path + '（schema_version=' + db.version() + '）');
+  /* 自检默认关（01 册 §7.2：冷启动 ≤80ms）。只有 WB_DB_SELFCHECK=1 时 open() 才跑了，
+     这时把结论搬进闸门；没跑就只记一下时间点（checkedOk 保持 null = 「未检查」，
+     绝不能当成「已通过」，也绝不能当成「失败」）。 */
+  if (db.checkedOnOpen) {
+    health.startup(db.selfCheckResult || { ok: false, detail: '自检未给出结果' });
+  } else {
+    health.startup(null);
+    console.log('[db] 启动自检未开启（WB_DB_SELFCHECK=1 可启用）；机会式自检最多 10 分钟一次');
+  }
+  /* 旧图片缓存 → 永久素材库：必须在 aiStore.cleanup() 之前搬，否则超过 24h 的旧图
+   * 会被直接删掉（「历史上生成的所有图片都要留存」是本次改造的核心诉求）。
+   * ★ 迁移没完成（putAsset 失败 / 坏 JSON sidecar / 改名失败）时**绝不许**跑 cleanup：
+   *   那时旧目录还活着，cleanup 会按 24h TTL 连图一起删 —— 正好是没搬进 assets 的那几张。
+   *   搬迁失败只告警，不阻塞启动；成功后 .cache/ai 改名 .cache/ai.old，cleanup 已无可删。 */
+  let mig = null;
+  let migSafe = false;
+  try {
+    const migMod = require('./ai/migrate-cache');
+    mig = migMod.migrateCache({ repo, cacheDir: aiStore.dir });
+    migSafe = migMod.cleanupSafe(mig);
+    if (mig.migrated || mig.duplicated || mig.expired || mig.skipped || mig.failed.length) {
+      console.log('[数据库] 旧图片缓存迁移：新增 ' + mig.migrated + ' 张，去重命中 ' + mig.duplicated +
+        ' 张，原图已丢失 ' + mig.expired + ' 张，坏 sidecar ' + mig.skipped + ' 张，失败 ' + mig.failed.length +
+        ' 张' + (mig.renamed ? '（.cache/ai 已改名 .cache/ai.old）' : ''));
+    }
+  } catch (e) {
+    migSafe = false;
+    console.warn('[数据库] 旧图片缓存迁移失败（不阻塞启动）：' + (e && e.message));
+  }
+  if (migSafe) {
+    try { aiStore.cleanup(); } catch (e) { console.warn('[缓存] cleanup 失败（忽略）：' + (e && e.message)); }
+  } else {
+    console.warn('[缓存] 旧图片缓存迁移未完成（失败 ' + (mig ? mig.failed.length : 1) +
+      ' 张 / 坏 sidecar ' + (mig ? mig.skipped : 0) + ' 张 / 改名 ' + (mig && mig.renamed ? '成功' : '未完成') +
+      '）：本次启动跳过 aiStore.cleanup()，旧图片原样保留，下次启动重试');
+  }
+} catch (e) {
+  dbError = (e && e.message) || String(e);
+  console.error('[db] 数据库不可用，进入无数据库模式：' + dbError);
+  if (db) { try { db.close(); } catch (e2) { /* 忽略 */ } }
+  db = null;
+  repo = null;
+}
+
+/* 测试钩子：WB_DB_FORCE_READONLY=1 强制只读模式（线上不用；test-db-api.cjs 的 C 段验证写路由 10003）。
+   真实只读（selfCheck 不通过）由 health 闸门负责（启动自检 + 机会式自检）。 */
+if (db && health.readonly == null && process.env.WB_DB_FORCE_READONLY === '1') {
+  health.force('WB_DB_FORCE_READONLY（测试钩子）');
+  console.warn('[db] 测试钩子生效：只读模式');
+}
+
+/* ---------- 数据库路由的通用工具 ---------- */
+const ID_RE = /^(prj|snp|ast|pat|gen|inv|grp)_[a-z0-9]+_[a-z0-9]{6}$/;
+const ASSET_MIMES = ['image/jpeg', 'image/png', 'image/webp'];
+const MIME_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+
+/** 契约错误 → HTTP 状态（总册 §3.1） */
+function dbStatusOf(err) {
+  if (err && typeof err.http === 'number') return err.http;
+  const c = err && err.code;
+  if (c === 10002) return 400;
+  if (c === 10004) return 404;
+  if (c === 10006 || c === 10007) return 409;
+  if (c === 10008) return 422;
+  return 500;
+}
+
+/** 错误信封（成功走 json(res,200,{code:0,msg:'success',data:T})） */
+function dbFail(res, err) {
+  const status = dbStatusOf(err);
+  const code = typeof (err && err.code) === 'number' ? err.code : 10003;
+  const msg = (err && (err.msg || err.message)) || '数据库操作失败';
+  const out = { code, msg };
+  if (err && err.detail != null) out.detail = String(err.detail);
+  return json(res, status, out);
+}
+
+const dbOk = (res, data) => json(res, 200, { code: 0, msg: 'success', data });
+const httpErr = (code, msg, http, detail) =>
+  Object.assign(new Error(msg), { code, msg, http, detail });
+
+/**
+ * 快照类写路由的幂等选项（I1）：响应里带 doc + 每张 svgText，16MB 的快照若整包再存进
+ * idempotency_keys 等于同一份数据在库里放两遍、放 24 小时。这里只记「实体坐标 + warnings」，
+ * 重放时按快照 id 现读；快照已被删 → 重放层返回 409，绝不回一份陈旧 body。
+ * @param {boolean} withTopWarnings 响应顶层是否也带 warnings（POST /api/snapshots 带）
+ */
+function idemSnapshotOpts(withTopWarnings) {
+  return {
+    compact: true,
+    record: body => {
+      const data = body && body.data ? body.data : {};
+      return {
+        marker: 'snapshot',
+        entityId: typeof data.id === 'string' ? data.id : '',
+        warnings: Array.isArray(data.warnings) ? data.warnings : [],
+      };
+    },
+    replay: rec => {
+      const id = typeof rec.entityId === 'string' ? rec.entityId : '';
+      const snap = id ? repo.getSnapshot(id, { includeDoc: true }) : null;
+      if (!snap) return null;
+      const warnings = Array.isArray(rec.warnings) ? rec.warnings : [];
+      const data = Object.assign({}, snap, { warnings });
+      const body = { code: 0, msg: 'success', data };
+      if (withTopWarnings) body.warnings = warnings;
+      return { status: Number(rec.status) || 200, body };
+    },
+  };
+}
+
+/** 无数据库模式：全部新路由都从这里返回（HTTP 200，便于前端探测并显示原因） */
+function dbUnavailable(res) {
+  if (!dbWarned) {
+    dbWarned = true;
+    console.warn('[db] 无数据库模式：/api/db|projects|snapshots|assets 一律返回 10003（/api/ai/* 不受影响）');
+  }
+  return json(res, 200, { code: 10003, msg: '数据库不可用：' + dbError });
+}
+
+function dbWriteBlocked(res) {
+  return json(res, 200, { code: 10003, msg: '数据库只读：' + health.readonly });
+}
+
+/** query 参数转正整数；非法 → 忽略（由 repo 的 clamp 兜底） */
+function qNum(u, name) {
+  const raw = u.searchParams.get(name);
+  if (raw == null || raw === '') return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.trunc(n) : undefined;
+}
+
+/** 读 JSON 体（超限 → 413/10004）。
+ *  不用 readRawBody：它超限即 req.destroy()，连接被硬断，客户端只看到 ECONNRESET 而不是 413。
+ *  这里改为停止收数据、把剩余字节读完再回 413，保证状态码送达。 */
+function dbReadJson(req, maxBytes) {
+  const limit = Number(maxBytes) || 2 * 1024 * 1024;
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let over = false;
+    req.on('data', c => {
+      size += c.length;
+      if (size > limit) { over = true; chunks.length = 0; return; }   // 超限后不再缓存，继续读完
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (over) return reject(httpErr(10004, '请求体过大（>' + Math.round(limit / 1024 / 1024) + 'MB）', 413));
+      const buf = Buffer.concat(chunks);
+      if (!buf.length) return resolve({});
+      let out;
+      try {
+        out = JSON.parse(buf.toString('utf8'));
+      } catch (e) {
+        return reject(httpErr(10002, 'JSON 解析失败', 400));
+      }
+      if (!out || typeof out !== 'object' || Array.isArray(out)) {
+        return reject(httpErr(10002, '请求体必须是 JSON 对象', 400));
+      }
+      resolve(out);
+    });
+    req.on('error', reject);
+  });
+}
+
+function safeRelName(name) {
+  if (typeof name !== 'string' || !name) return null;
+  if (path.basename(name) !== name) return null;
+  if (name === '.' || name === '..') return null;
+  return name;
+}
+
+/** 素材/缩略图文件根目录（随库文件走：open() 已建 images/ thumbs/） */
+function dbDataDir() {
+  return db && db.path ? path.dirname(db.path) : path.join(__dirname, 'data');
+}
+
+function sendFile(req, res, abs, opts) {
+  const o = opts || {};
+  fs.readFile(abs, (err, buf) => {
+    if (err) { res.writeHead(404); return res.end('Not Found'); }
+    const headers = {
+      'Content-Type': o.mime || MIME[path.extname(abs).toLowerCase()] || 'application/octet-stream',
+      'Content-Length': buf.length,
+      'Cache-Control': o.cacheControl || 'public, max-age=86400',
+      'Access-Control-Allow-Origin': '*',
+    };
+    if (o.download) headers['Content-Disposition'] = 'attachment; filename="' + o.download + '"';
+    res.writeHead(200, headers);
+    if (req.method === 'HEAD') return res.end();
+    res.end(buf);
+  });
+}
+
+/* ---------- 项目 ---------- */
+async function dbProjects(req, res, u, seg) {
+  const m = req.method;
+  if (seg.length === 0) {
+    if (m === 'GET') {
+      const out = repo.listProjects({
+        status: u.searchParams.get('status') || 'all',
+        limit: Math.min(100, qNum(u, 'limit') || 50),
+        offset: qNum(u, 'offset'),
+      });
+      return dbOk(res, out);
+    }
+    if (m === 'POST') {
+      const body = await dbReadJson(req);
+      const key = req.headers['idempotency-key'];
+      const r = repo.withIdempotency(key, 'POST', u.pathname, () => ({
+        status: 200,
+        body: { code: 0, msg: 'success', data: repo.createProject({ title: body.title }) },
+      }));
+      return json(res, r.status, r.body);
+    }
+    throw httpErr(10002, '不支持的方法：' + m, 405);
+  }
+  const id = seg[seg.length - 1];
+  if (seg.length !== 1 || !ID_RE.test(id)) throw httpErr(10004, '项目不存在', 404);
+  if (m === 'GET') {
+    const proj = repo.getProject(id);
+    if (!proj) throw httpErr(10004, '项目不存在', 404);
+    /* 打开项目 = 使用一次：推进 last_opened_at（「最近打开」列表据此排序） */
+    repo.touchProject(id);
+    const opened = repo.getProject(id) || proj;
+    let current = null;
+    if (u.searchParams.get('include') === 'current' && opened.currentSnapshotId) {
+      current = repo.getSnapshot(opened.currentSnapshotId, { includeDoc: true });
+    }
+    return dbOk(res, Object.assign({}, opened, { current }));
+  }
+  if (m === 'PATCH') {
+    const body = await dbReadJson(req);
+    return dbOk(res, repo.updateProject(id, {
+      title: body.title,
+      status: body.status,
+      currentSnapshotId: body.currentSnapshotId,
+      expectedRev: body.expectedRev,
+    }));
+  }
+  throw httpErr(10002, '不支持的方法：' + m, 405);
+}
+
+/* ---------- 快照 ---------- */
+function snapshotInput(body) {
+  const b = body || {};
+  return {
+    projectId: b.projectId,
+    name: b.name,
+    kind: b.kind,
+    origin: b.origin,
+    doc: b.doc,
+    patterns: b.patterns,
+    thumbDataUrl: b.thumbDataUrl,
+    legacyThumb: b.legacyThumb,
+    note: b.note,
+    tags: b.tags,
+    legacySnapshotId: b.legacyId != null ? b.legacyId : b.legacySnapshotId,
+    createdAt: b.time || b.createdAt,
+  };
+}
+
+async function dbSnapshots(req, res, u, seg) {
+  const m = req.method;
+  if (seg.length === 0) {
+    if (m === 'GET') {
+      const out = repo.listSnapshots({
+        projectId: u.searchParams.get('projectId') || undefined,
+        kind: u.searchParams.get('kind') || undefined,
+        limit: Math.min(200, qNum(u, 'limit') || 50),
+        offset: qNum(u, 'offset'),
+        q: u.searchParams.get('q') || undefined,
+      });
+      return dbOk(res, out);
+    }
+    if (m === 'POST') {
+      const body = await dbReadJson(req, DB_MAX_JSON_BODY);
+      const key = req.headers['idempotency-key'];
+      const r = repo.withIdempotency(key, 'POST', u.pathname, () => {
+        const data = repo.createSnapshot(snapshotInput(body));
+        /* 走通用入口写自动存稿时同样执行 30 条上限（与 /autosave 行为一致） */
+        if (data && data.kind === 'autosave') {
+          try { repo.pruneAutosaves(data.projectId, 30); } catch (e) { console.warn('[db] 清理自动存稿失败（忽略）：' + e.message); }
+        }
+        return {
+          status: 200,
+          /* warnings 透传（总册 §3.3：超限标签 / 超长标签 / title 截断 …），前端据此提示用户 */
+          body: { code: 0, msg: 'success', data, warnings: data.warnings || [] },
+        };
+      }, idemSnapshotOpts(true));
+      return json(res, r.status, r.body);
+    }
+    throw httpErr(10002, '不支持的方法：' + m, 405);
+  }
+
+  /* ============================================================
+   * 快照包 v2 路由（spec-02 §3.6）
+   * ★ 路由顺序：/api/snapshots/export-all 与 /api/snapshots/:id/export 必须排在
+   *   `/api/snapshots/:id` 的 ID 校验之前，否则 "export-all" 会被当成非法 id 直接 404。
+   * ============================================================ */
+
+  /* GET /api/snapshots/export-all?projectId= → {format:'badge.snapshotlib', version:2, items:[pkg…]} */
+  if (seg.length === 1 && seg[0] === 'export-all') {
+    if (m !== 'GET') throw httpErr(10002, '不支持的方法：' + m, 405);
+    const projectId = u.searchParams.get('projectId') || undefined;
+    /* 导出全部不内嵌图片，按默认 50MB 上限判断（测试钩子只压单条包，避免把整库导出误伤） */
+    return dbOk(res, repo.exportSnapshotLibrary(projectId, {}));
+  }
+
+  /* POST /api/snapshots/import → 导入一个 v2 包（或直接传 {projectId, package}） */
+  if (seg.length === 1 && seg[0] === 'import') {
+    if (m !== 'POST') throw httpErr(10002, '不支持的方法：' + m, 405);
+    /* 包可内嵌图片，body 上限跟单包上限走（+1MB 给 JSON 包装/转义留余量） */
+    const body = await dbReadJson(req, DB_PKG_MAX_BYTES + 1024 * 1024);
+    const pkg = body.pkg || body.package || body;
+    const projectId = typeof body.projectId === 'string' && body.projectId ? body.projectId : undefined;
+    const key = req.headers['idempotency-key'];
+    const r = repo.withIdempotency(key, 'POST', u.pathname, () => ({
+      status: 200,
+      body: { code: 0, msg: 'success', data: repo.importSnapshotPackage(pkg, { projectId }) },
+    }), idemSnapshotOpts(false));
+    return json(res, r.status, r.body);
+  }
+
+  /* GET /api/snapshots/:id/export?embed=1 → 单个 badge.snapshot.pkg v2（超出单包上限 413） */
+  if (seg.length === 2 && seg[1] === 'export') {
+    if (m !== 'GET') throw httpErr(10002, '不支持的方法：' + m, 405);
+    const snapId = seg[0];
+    if (!ID_RE.test(snapId) || !/^snp_/.test(snapId)) throw httpErr(10004, '快照不存在', 404);
+    const embed = u.searchParams.get('embed') === '1';
+    return dbOk(res, repo.exportSnapshotPackage(snapId, { embed, maxBytes: DB_PKG_MAX_BYTES }));
+  }
+
+  /* POST /api/snapshots/autosave：同 POST /api/snapshots，kind 强制 autosave */
+  if (seg.length === 1 && seg[0] === 'autosave') {
+    if (m !== 'POST') throw httpErr(10002, '不支持的方法：' + m, 405);
+    const body = await dbReadJson(req, DB_MAX_JSON_BODY);
+    const input = snapshotInput(body);
+    input.kind = 'autosave';
+    if (!input.name) input.name = '自动存稿';
+    if (!input.origin) input.origin = 'web';
+    const key = req.headers['idempotency-key'];
+    const r = repo.withIdempotency(key, 'POST', u.pathname, () => {
+      const data = repo.createSnapshot(input);
+      /* 自动存稿只保留最近 30 条（spec-00 §4.2 步骤 5）；清理失败不阻断写入 */
+      try { repo.pruneAutosaves(data.projectId, 30); } catch (e) { console.warn('[db] 清理自动存稿失败（忽略）：' + e.message); }
+      return { status: 200, body: { code: 0, msg: 'success', data } };
+    }, idemSnapshotOpts(false));
+    return json(res, r.status, r.body);
+  }
+
+  /* POST /api/snapshots/bulk-import：旧 localStorage 快照迁移，逐条 legacySnapshotId 幂等 */
+  if (seg.length === 1 && seg[0] === 'bulk-import') {
+    if (m !== 'POST') throw httpErr(10002, '不支持的方法：' + m, 405);
+    const body = await dbReadJson(req, DB_MAX_JSON_BODY);
+    const items = body.items;
+    if (!Array.isArray(items)) throw httpErr(10002, 'items 必须是数组', 400);
+    /* origin=import + kind 缺省 checkpoint；item.id 同时接受旧 localStorage 的 id 字段 */
+    let projectId = typeof body.projectId === 'string' && body.projectId ? body.projectId : undefined;
+    let okCount = 0;
+    const failed = [];
+    const seen = new Set();      // 本批出现过的 legacyId
+    const created = new Set();   // 本批（或先前轮次）已成功入库的 legacyId
+    for (const raw of items) {
+      const it = raw || {};
+      const legacyId = it.legacyId != null ? String(it.legacyId) : (it.id != null ? String(it.id) : '');
+      try {
+        if (!legacyId) throw httpErr(10002, '缺少 id/legacyId', 400);
+        /* temp_* 是 localStorage 里的临时草稿（自动存稿），不迁进快照库 */
+        if (/^temp_/.test(legacyId) || it.temporary === true) {
+          throw httpErr(10008, '临时条目跳过（temp_ 前缀）', 422);
+        }
+        if (created.has(legacyId)) { okCount++; continue; }  // 同批重复 id
+        seen.add(legacyId);
+        const snap = repo.createSnapshot({
+          projectId,
+          name: it.name,
+          kind: it.kind || 'checkpoint',
+          origin: 'import',
+          doc: it.doc,
+          patterns: Array.isArray(it.patterns) ? it.patterns : undefined,
+          thumbDataUrl: it.thumbDataUrl,
+          legacyThumb: it.thumb,
+          legacySnapshotId: legacyId,
+          createdAt: it.time || it.createdAt,
+          note: it.note,
+          tags: it.tags,
+        });
+        /* 未指定项目：整批落到第一条创建出来的「未命名项目」里 */
+        if (projectId == null) projectId = snap.projectId;
+        created.add(legacyId);
+        okCount++;
+      } catch (e) {
+        /* 10007 = legacy_snapshot_id 唯一索引冲突（本轮或其它路径已迁过）：幂等命中，算成功 */
+        if (e && e.code === 10007) { created.add(legacyId); okCount++; continue; }
+        failed.push({ legacyId, reason: (e && (e.msg || e.message)) || '导入失败' });
+      }
+    }
+    return dbOk(res, { ok: okCount, failed });
+  }
+
+  const id = seg[seg.length - 1];
+  if (seg.length !== 1 || !ID_RE.test(id)) throw httpErr(10004, '快照不存在', 404);
+  if (m === 'GET') {
+    const withDoc = u.searchParams.get('include') === 'doc';
+    const snap = repo.getSnapshot(id, { includeDoc: withDoc });
+    if (!snap) throw httpErr(10004, '快照不存在', 404);
+    return dbOk(res, snap);
+  }
+  if (m === 'PATCH') {
+    const body = await dbReadJson(req);
+    const data = repo.patchSnapshot(id, {
+      name: body.name, note: body.note, tags: body.tags, pinned: body.pinned,
+    });
+    return json(res, 200, { code: 0, msg: 'success', data, warnings: data.warnings || [] });
+  }
+  if (m === 'DELETE') {
+    const done = repo.deleteSnapshot(id);
+    if (!done) throw httpErr(10004, '快照不存在', 404);
+    return dbOk(res, { deleted: true });
+  }
+  throw httpErr(10002, '不支持的方法：' + m, 405);
+}
+
+/* ---------- 素材 ---------- */
+async function dbAssets(req, res, u, seg) {
+  const m = req.method;
+
+  /* GET /api/assets/thumb/:name */
+  if (seg.length === 2 && seg[0] === 'thumb') {
+    if (m !== 'GET' && m !== 'HEAD') throw httpErr(10002, '不支持的方法：' + m, 405);
+    const name = safeRelName(seg[1]);
+    if (!name) throw httpErr(10004, '缩略图不存在', 404);
+    const abs = path.join(dbDataDir(), 'thumbs', name);
+    return sendFile(req, res, abs, { mime: 'image/jpeg', cacheControl: 'public, max-age=86400' });
+  }
+
+  if (seg.length === 0) {
+    if (m === 'POST') {
+      const body = await dbReadJson(req, DB_MAX_BODY);
+      if (ASSET_MIMES.indexOf(body.mime) < 0) throw httpErr(10002, 'mime 非法：' + JSON.stringify(body.mime), 400);
+      if (typeof body.data !== 'string' || !body.data) throw httpErr(10002, '缺少 data（base64）', 400);
+      let buf;
+      try { buf = Buffer.from(body.data.replace(/\s+/g, ''), 'base64'); } catch (e) { buf = Buffer.alloc(0); }
+      if (!buf.length) throw httpErr(10002, 'data 解码为空', 400);
+      if (buf.length > 20 * 1024 * 1024) throw httpErr(10004, '文件超过 20MB 上限', 404);
+      let source = body.role;
+      if (!source) source = 'uploaded';
+      if (source === 'upload') source = 'uploaded';
+      if (source === 'generated') source = 'generated';
+      const meta = { name: body.name };
+      if (body.width != null) meta.width = body.width;
+      if (body.height != null) meta.height = body.height;
+      const key = req.headers['idempotency-key'];
+      const r = repo.withIdempotency(key, 'POST', u.pathname, () => ({
+        status: 200,
+        body: { code: 0, msg: 'success', data: repo.putAsset({ buffer: buf, mime: body.mime, source, meta }) },
+      }));
+      return json(res, r.status, r.body);
+    }
+    throw httpErr(10002, '不支持的方法：' + m, 405);
+  }
+
+  const id = seg[seg.length - 1];
+  if (!ID_RE.test(id)) throw httpErr(10004, '素材不存在', 404);
+
+  if (m === 'GET' || m === 'HEAD') {
+    const asset = repo.getAsset(id);
+    if (!asset) throw httpErr(10004, '素材不存在', 404);
+    if (asset.fileState !== 'ok') throw httpErr(10004, '素材文件已失效（' + asset.fileState + '）', 410);
+    const ext = MIME_EXT[asset.mime] || 'bin';
+    /* 下载名带旧前端兼容 id（img_），旧测试/旧前端缓存都能对上；普通上传素材同样可用 */
+    const download = u.searchParams.get('download') === '1'
+      ? path.basename('ai-' + (compatImageId(id) || id) + '.' + ext) : null;
+    return sendFile(req, res, asset.absPath, {
+      mime: asset.mime,
+      cacheControl: 'public, max-age=86400',
+      download,
+    });
+  }
+  if (m === 'PATCH') {
+    const body = await dbReadJson(req);
+    if (body.thumbBase64 !== undefined && body.thumbBase64 !== null) {
+      const s = String(body.thumbBase64);
+      const raw = s.replace(/^data:image\/[a-z]+;base64,/, '');
+      const bytes = Buffer.from(raw, 'base64').length;
+      if (!bytes) throw httpErr(10008, 'thumbBase64 解码为空', 422);
+      if (bytes > 512 * 1024) throw httpErr(10008, '缩略图超过 512KB', 422);
+    }
+    return dbOk(res, repo.setAsset(id, { hidden: body.hidden, thumbBase64: body.thumbBase64 }));
+  }
+  throw httpErr(10002, '不支持的方法：' + m, 405);
+}
+
+/* ---------- 生成历史（spec-03 §3.4 / §3.5） ---------- */
+async function dbHistory(req, res, u, seg) {
+  const m = req.method;
+  if (seg.length === 1 && seg[0] === 'generations' && m === 'GET') {
+    const limitRaw = qNum(u, 'limit');
+    /* 与 repo.page() 完全一致的归一：limit ∈ [1,500]（默认 120），offset ≥ 0 */
+    const limit = Number.isFinite(Number(limitRaw)) ? Math.min(500, Math.max(1, Math.trunc(Number(limitRaw)) || 1)) : 120;
+    const offsetRaw = qNum(u, 'offset');
+    const offset = Number.isFinite(Number(offsetRaw)) ? Math.max(0, Math.trunc(Number(offsetRaw))) : 0;
+    const out = repo.listGenerations({
+      limit,
+      offset,
+      projectId: u.searchParams.get('projectId') || undefined,
+      groupId: u.searchParams.get('groupId') || undefined,
+      workspaceId: u.searchParams.get('workspaceId') || undefined,
+      q: u.searchParams.get('q') || undefined,
+      from: u.searchParams.get('from') || undefined,
+      to: u.searchParams.get('to') || undefined,
+      includeHidden: u.searchParams.get('includeHidden') === '1',
+    });
+    return dbOk(res, {
+      items: out.items.map(g => toFeedItem(g, g.asset)),
+      total: out.total,
+      page: { limit, offset, hasMore: offset + out.items.length < out.total },
+    });
+  }
+  if (seg.length === 2 && seg[0] === 'generations' && m === 'PATCH') {
+    const id = seg[1];
+    if (!ID_RE.test(id) || !/^gen_/.test(id)) throw httpErr(10004, '生成记录不存在', 404);
+    const body = await dbReadJson(req);
+    if (body.hidden === undefined) throw httpErr(10002, '缺少 hidden', 400);
+    return dbOk(res, repo.setGenerationHidden(id, !!body.hidden));
+  }
+  if (seg.length === 1 && seg[0] === 'summary' && m === 'GET') {
+    return dbOk(res, repo.historySummary({
+      projectId: u.searchParams.get('projectId') || undefined,
+      workspaceId: u.searchParams.get('workspaceId') || undefined,
+    }));
+  }
+  throw httpErr(10004, '接口不存在：' + u.pathname, 404);
+}
+
+/* ---------- GET /api/db/health（永远 200） ----------
+ * 成功信封约定 data 只在 code=0 时出现；数据库不可用也必须让前端能探测到原因，
+ * 所以这里把原因放在 msg/detail，data 只在正常路径返回（不变量：code!==0 ⇒ 无 data）。 */
+function dbHealth(req, res) {
+  const t0 = Date.now();
+  if (!db) {
+    return json(res, 200, {
+      code: 10003,
+      msg: '数据库不可用：' + dbError,
+      detail: dbError,
+      health: { ok: false, version: 0, readonly: true },
+    });
+  }
+  health.refresh();
+  let version = 0;
+  try { version = db.version(); } catch (e) { version = 0; }
+  const readonly = health.blocked;
+  return json(res, 200, {
+    code: 0,
+    msg: 'success',
+    data: { ok: !readonly, version, readonly, latencyMs: Date.now() - t0 },
+  });
+}
+
+/**
+ * 数据库路由分发（规格 01 册 §3.4，14 条）。命中返回 true，未命中返回 false。
+ * 必须在静态文件分支之前调用。
+ */
+async function dbApi(req, res, u) {
+  const p = u.pathname;
+  if (p !== '/api/db' && !p.startsWith('/api/db/') &&
+      p !== '/api/projects' && !p.startsWith('/api/projects/') &&
+      p !== '/api/snapshots' && !p.startsWith('/api/snapshots/') &&
+      p !== '/api/assets' && !p.startsWith('/api/assets/') &&
+      p !== '/api/history' && !p.startsWith('/api/history/')) {
+    return false;
+  }
+  const parts = p.split('/').filter(Boolean);   // ['api', <res>, ...segments]
+  const resName = parts[1];
+  const seg = parts.slice(2);
+  const m = req.method || 'GET';
+  const isWrite = m === 'POST' || m === 'PATCH' || m === 'DELETE' || m === 'PUT';
+
+  try {
+    /* /api/db/health：永远 200，无库/只读也照答 */
+    if (resName === 'db') {
+      if (seg.length === 1 && seg[0] === 'health' && (m === 'GET' || m === 'HEAD')) { dbHealth(req, res); return true; }
+      throw httpErr(10004, '接口不存在：' + p, 404);
+    }
+    if (!db || !repo) { dbUnavailable(res); return true; }
+    if (isWrite) {
+      health.refresh();
+      if (health.blocked) { dbWriteBlocked(res); return true; }
+    }
+    if (resName === 'projects') await dbProjects(req, res, u, seg);
+    else if (resName === 'snapshots') await dbSnapshots(req, res, u, seg);
+    else if (resName === 'history') await dbHistory(req, res, u, seg);
+    else await dbAssets(req, res, u, seg);
+  } catch (e) {
+    dbFail(res, e);
+  }
+  return true;
+}
+
 /* ---------- 路由 ---------- */
 const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://localhost');
@@ -463,7 +1391,12 @@ const server = http.createServer(async (req, res) => {
         axes: Object.keys(variants.VARIANT_AXES),
       },
       prefs: { total_choices: aiPrefs.summary().total_choices },
-      version: 3,
+      /* 数据库段（契约升级 version 3 → 4）：无库/只读时 ok=false，version=0 */
+      db: {
+        ok: !!(db && !health.blocked),
+        version: db ? Number(db.version()) || 0 : 0,
+      },
+      version: 4,
     });
   }
   if (p === '/api/ai/text2image' && req.method === 'POST') {
@@ -485,21 +1418,42 @@ const server = http.createServer(async (req, res) => {
     try { return await vectorizeImageRaw(req, res); } catch (e) { return json(res, 400, { code: 10004, msg: e.message }); }
   }
   if (p === '/api/ai/results' && req.method === 'GET') {
-    const limit = Number(u.searchParams.get('limit')) || 20;
+    const limit = Math.max(1, Math.min(500, Number(u.searchParams.get('limit')) || 20));
+    const offset = Math.max(0, Math.trunc(Number(u.searchParams.get('offset')) || 0));
+    /* 新数据源：generations + assets（响应结构保持 {code, data:[meta…]}，上限 50 → 500） */
+    if (repo) {
+      try {
+        const out = repo.listGenerations({ limit, offset });
+        return json(res, 200, {
+          code: 0,
+          data: out.items.map(g => toLegacyResult(g, g.asset)),
+          total: out.total,
+          page: { limit, offset, hasMore: offset + out.items.length < out.total },
+        });
+      } catch (e) {
+        console.warn('[history] /api/ai/results 读取数据库失败，回退旧缓存：' + (e && e.message));
+      }
+    }
     return json(res, 200, { code: 0, data: aiStore.list(limit) });
   }
   if (p.startsWith('/api/ai/image/') && req.method === 'GET') {
     const id = p.slice('/api/ai/image/'.length);
-    const img = aiStore.get(id);
+    /* 先 assets（含旧 img_ 兼容 id），再内存兜底，最后旧 .cache */
+    const img = resolveAiImage(id);
     if (!img) { res.writeHead(404); return res.end('Not Found'); }
     const headers = { 'Content-Type': img.mime, 'Cache-Control': 'public, max-age=3600' };
     if (u.searchParams.get('download') === '1') {
-      const ext = img.mime === 'image/jpeg' ? '.jpg' : '.png';
-      headers['Content-Disposition'] = `attachment; filename="ai-${id}${ext}"`;
+      const ext = img.mime === 'image/jpeg' ? '.jpg' : (img.mime === 'image/webp' ? '.webp' : '.png');
+      const name = compatImageId(id) || id;
+      headers['Content-Disposition'] = `attachment; filename="ai-${name}${ext}"`;
     }
     res.writeHead(200, headers);
     return res.end(img.buffer);
   }
+
+  /* 数据库路由（/api/db/*、/api/projects*、/api/snapshots*、/api/assets*）
+     必须放在下面的静态分支之前，否则 GET 会被静态服务兜底成 404 */
+  if (await dbApi(req, res, u)) return;
 
   if (req.method === 'GET' || req.method === 'HEAD') {
     return serveStatic(req, res, p);
@@ -513,4 +1467,9 @@ server.listen(PORT, HOST, () => {
   console.log(`[徽章工作台] 服务已启动：http://${HOST}:${PORT}`);
   const configured = ['openai', 'doubao'].filter(k => isConfigured(k, config)).join(',') || '无';
   console.log(`[徽章工作台] AI 默认 provider：${config.provider}（每日额度 ${config.dailyLimit} 次；已配置：${configured}；未配置的模型会直接报错，不回退 mock）`);
+  if (db) {
+    console.log(`[徽章工作台] 数据库：${db.path}（schema_version=${db.version()}${health.readonly ? '；只读模式：' + health.readonly : ''}）`);
+  } else {
+    console.log(`[徽章工作台] 数据库不可用（无数据库模式）：${dbError}`);
+  }
 });

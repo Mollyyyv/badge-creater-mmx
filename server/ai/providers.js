@@ -141,9 +141,23 @@ function renderLineArtPng(shapeIdx, w, h) {
   return PNG.sync.write(png);
 }
 
-function mockImage(size) {
+function mockImage(size, varySeed) {
   const [w, h] = String(size || '1024x1024').split('x').map(Number);
-  return { buffer: renderLineArtPng(0, w, h), mime: 'image/png' };
+  const buf = renderLineArtPng(0, w, h);
+  /* 测试钩子（AI_MOCK_VARY=1）：按提示词做极小像素扰动，让每张图内容不同。
+     生产默认不启用，mock 仍完全确定的离线示例。 */
+  if (!varySeed) return { buffer: buf, mime: 'image/png' };
+  const png = PNG.sync.read(buf);
+  const hash = require('crypto').createHash('sha256').update(String(varySeed)).digest();
+  const bits = Math.min(32, hash.length * 8);
+  for (let i = 0; i < bits; i++) {
+    const bit = (hash[i >> 3] >> (i & 7)) & 1;
+    const idx = ((h - 1) * w + i) * 4;
+    const v = bit ? 0 : 255;
+    png.data[idx] = png.data[idx + 1] = png.data[idx + 2] = v;
+    png.data[idx + 3] = 255;
+  }
+  return { buffer: PNG.sync.write(png), mime: 'image/png' };
 }
 
 /* ---------- 上游错误分类（2026-12-08） ----------
@@ -216,7 +230,20 @@ async function callProvider(opts) {
   const fetchImpl = o.fetchImpl || globalThis.fetch;
   const timeoutMs = Number(o.timeoutMs || process.env.AI_UPSTREAM_TIMEOUT_MS || 120000);
 
-  if (provider === 'mock') return mockImage(o.size);
+  if (provider === 'mock') {
+    /* 测试钩子：用哨兵提示词模拟上游失败，验证 invocations.status='failed' + upstream_raw
+       （生产提示词里几乎不可能出现这个标记，且只影响 mock provider）。 */
+    if (String(o.prompt || '').includes('__mock_upstream_fail__')) {
+      const e = providerError(10003, '上游账户欠费：请到火山方舟控制台充值后再试（当前请求未产生图像）', 502);
+      e.raw = 'The request failed because your account has an overdue balance. Request id: MOCK-021796';
+      e.upstreamCode = 'AccountOverdueError';
+      e.httpStatus = 502;
+      throw e;
+    }
+    /* mock 也要「每张内容不同」：否则内容寻址会把同一批的 N 张去重成 1 张，
+       历史记录/首选/矢量化都会指向同一张图（真实上游不会这样）。 */
+    return mockImage(o.size, String(o.prompt || ''));
+  }
 
   const cfg = (o.config && o.config[provider]) || {};
   const def = DEFAULTS[provider];

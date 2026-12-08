@@ -2,3 +2,4 @@
 .tmp/
 .perf/
 .worktrees/
+server/data/

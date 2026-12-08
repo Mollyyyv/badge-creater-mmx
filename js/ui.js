@@ -1595,41 +1595,291 @@
 
   /* ---------- 快照面板 ---------- */
 
-  function renderSnapshots(snapshots, selectedId) {
+  let snapshotFilter = '';
+  let snapshotTagFilter = '';
+  let autosaveCollapsed = true;
+  let snapshotsOffline = false;
+  let snapVirtualScrollTop = 0;
+  let lastSnapshotItems = [];
+  let lastSnapshotSelected = null;
+  const SNAP_ITEM_H = 72;       // 虚拟滚动行高（spec-04 §4.2）
+  const SNAP_GROUP_H = 28;
+  const SNAP_VIRTUAL_MIN = 50;  // > 50 条才启用（spec-02 §7.2 兜底）
+
+  function snapThumbSrc(s) {
+    return (s && (s.thumbUri || s.thumb)) || null;
+  }
+  function fmtSnapTime(s) {
+    if (s && s.time) return s.time;
+    const v = s && s.createdAt;
+    if (!v) return '—';
+    const d = new Date(v);
+    return isNaN(d.getTime()) ? String(v) : d.toLocaleString('zh-CN', { hour12: false });
+  }
+  function snapSummaryText(sum) {
+    if (!sum || typeof sum !== 'object') return '';
+    const parts = [];
+    if (sum.patternCount != null) parts.push('图案 ' + sum.patternCount);
+    if (sum.textCount != null) parts.push('文本 ' + sum.textCount);
+    if (sum.boxCount != null) parts.push('框 ' + sum.boxCount);
+    if (sum.sizeBytes != null) parts.push((Math.round(Number(sum.sizeBytes) / 102.4) / 10) + 'KB');
+    return parts.join(' · ');
+  }
+  function snapTagsOf(s) {
+    return s && Array.isArray(s.tags) ? s.tags : [];
+  }
+
+  /* 离线：面板顶部条（spec-04 §4.5 逐字）；main 在 refreshSnapshotUi 里设置 */
+  function setSnapshotsOffline(flag) { snapshotsOffline = !!flag; }
+  function isSnapshotsOffline() { return snapshotsOffline; }
+
+  /* 置顶 / 手动 / 自动存稿 三组（spec-04 §4.2） */
+  function groupSnapshots(items) {
+    const pinned = [];
+    const manual = [];
+    const autosave = [];
+    for (const s of (Array.isArray(items) ? items : [])) {
+      if (!s) continue;
+      if (s.pinned) pinned.push(s);
+      else if (s.kind === 'autosave') autosave.push(s);
+      else manual.push(s);
+    }
+    return [
+      { key: 'pinned', title: '📌 置顶', items: pinned },
+      { key: 'manual', title: '手动（' + manual.length + '）', items: manual },
+      { key: 'autosave', title: '自动存稿（' + autosave.length + '，默认折叠）', items: autosave, collapsible: true },
+    ].filter(g => g.items.length || g.key !== 'pinned');
+  }
+
+  /* 虚拟滚动窗口计算（纯函数，UI 测试可直接调用） */
+  function snapVirtualWindow(rows, scrollTop, viewH) {
+    const list = Array.isArray(rows) ? rows : [];
+    const heights = list.map(r => (r && r.h) || SNAP_ITEM_H);
+    let total = 0;
+    for (const h of heights) total += h;
+    const top = Math.max(0, Number(scrollTop) || 0);
+    const view = Math.max(1, Number(viewH) || 420);
+    const overscan = 3;
+    let start = 0;
+    let y = 0;
+    while (start < list.length && y + heights[start] <= top) { y += heights[start]; start++; }
+    start = Math.max(0, start - overscan);
+    let offset = 0;
+    for (let i = 0; i < start; i++) offset += heights[i];
+    let end = start;
+    let used = 0;
+    while (end < list.length && (used < view + SNAP_ITEM_H * 12)) { used += heights[end]; end++; }
+    return { start, end, top: offset, bottom: Math.max(0, total - offset - used), total, height: used };
+  }
+
+  function closeSnapMenu() {
+    const old = document.querySelector ? document.querySelector('.snap-menu') : null;
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+  }
+
+  function openSnapMenu(ev, s) {
+    closeSnapMenu();
+    const menu = el('div', 'snap-menu');
+    const opts = [
+      ['rename', '改名'], ['note', '备注'], ['tags', '标签'],
+      ['pin', s.pinned ? '取消置顶' : '置顶'], ['export', '导出包'], ['delete', '删除'],
+    ];
+    for (const [action, label] of opts) {
+      const b = el('button', 'snap-menu-item');
+      b.type = 'button';
+      b.textContent = label;
+      b.addEventListener('click', e => {
+        e.stopPropagation();
+        closeSnapMenu();
+        if (handlers.onSnapshotMenu) handlers.onSnapshotMenu(s.id, action);
+      });
+      menu.appendChild(b);
+    }
+    document.body.appendChild(menu);
+    try {
+      const x = Math.max(8, Math.min((ev && ev.clientX ? ev.clientX : 200), window.innerWidth - 130));
+      const y = Math.max(8, Math.min((ev && ev.clientY ? ev.clientY : 200), window.innerHeight - 220));
+      menu.style.left = x + 'px';
+      menu.style.top = y + 'px';
+    } catch (e) { /* 无事件坐标：默认定位 */ }
+  }
+
+  function snapCardNode(s, selectedId) {
+    const card = el('div', 'snap-card');
+    card.dataset = card.dataset || {};
+    card.dataset.snapId = s.id;   // data-snap-id 契约
+    if (s.id === selectedId) card.classList.add('selected');
+    const thumbSrc = snapThumbSrc(s);
+    let thumbEl;
+    if (thumbSrc) {
+      thumbEl = el('img', 'snap-thumb');
+      thumbEl.alt = s.name;
+      thumbEl.setAttribute('src', thumbSrc);
+    } else {
+      thumbEl = el('div', 'snap-thumb');
+    }
+    const info = el('div', 'snap-info');
+    const name = el('div', 'snap-name'); name.textContent = s.name || '未命名快照';
+    const time = el('div', 'snap-time'); time.textContent = fmtSnapTime(s);
+    info.append(name, time);
+    const summary = snapSummaryText(s.summary);
+    if (summary) {
+      const sum = el('div', 'snap-summary');
+      sum.textContent = summary;
+      info.appendChild(sum);
+    }
+    if (snapTagsOf(s).length) {
+      const tagRow = el('div', 'snap-tags');
+      for (const t of snapTagsOf(s)) {
+        const chip = el('span', 'snap-tag'); chip.textContent = t; tagRow.appendChild(chip);
+      }
+      info.appendChild(tagRow);
+    }
+    if (s.pending) {
+      const badge = el('span', 'snap-pending'); badge.textContent = '待同步';
+      info.appendChild(badge);
+    }
+    const ops = el('div', 'snap-ops');
+    const apply = el('button', 'btn primary'); apply.textContent = '应用';
+    const more = el('button', 'btn'); more.textContent = '⋮';
+    more.title = '更多操作';
+    apply.addEventListener('click', e => { e.stopPropagation(); handlers.onApplySnapshot(s.id); });
+    more.addEventListener('click', e => { e.stopPropagation(); openSnapMenu(e, s); });
+    ops.append(apply, more);
+    card.append(thumbEl, info, ops);
+    card.addEventListener('click', () => handlers.onSelectSnapshot(s.id));
+    return card;
+  }
+
+  function renderSnapshots(snapshots, selectedId, opts) {
+    const o = opts || {};
+    if (o.offline != null) snapshotsOffline = !!o.offline;
     selectedSnapshotId = selectedId;
+    lastSnapshotItems = Array.isArray(snapshots) ? snapshots : [];
+    lastSnapshotSelected = selectedId;
+    refreshSnapshotTagOptions();
     const list = $('snap-list');
+    if (!list) return;   // 启动诊断 / 无页面骨架时静默
     list.innerHTML = '';
-    if (!snapshots || !snapshots.length) {
+    /* 面板离线条：逐字「服务端不可用 · 只读缓存」 */
+    if (snapshotsOffline) {
+      const bar = el('div', 'snap-offline');
+      bar.textContent = (NS.historyStore && NS.historyStore.MESSAGES && NS.historyStore.MESSAGES.offlinePanel)
+        || '服务端不可用 · 只读缓存';
+      list.appendChild(bar);
+    }
+    if (!lastSnapshotItems.length) {
       const empty = el('div', 'snap-empty');
-      empty.textContent = '暂无快照，点击「保存当前快照」开始';
+      empty.textContent = snapshotsOffline ? '离线：暂无可显示的本地快照' : '暂无快照，点击「保存当前快照」开始';
       list.appendChild(empty);
       return;
     }
-    for (const s of snapshots) {
-      const card = el('div', 'snap-card');
-      if (s.id === selectedId) card.classList.add('selected');
-      let thumbEl;
-      if (s.thumb) {
-        thumbEl = el('img', 'snap-thumb');
-        thumbEl.alt = s.name;
-        thumbEl.src = s.thumb;
-      } else {
-        thumbEl = el('div', 'snap-thumb');
-      }
-      const info = el('div', 'snap-info');
-      const name = el('div', 'snap-name'); name.textContent = s.name;
-      const time = el('div', 'snap-time'); time.textContent = s.time;
-      info.append(name, time);
-      const ops = el('div', 'snap-ops');
-      const apply = el('button', 'btn primary'); apply.textContent = '应用';
-      const del = el('button', 'btn'); del.textContent = '删除';
-      apply.addEventListener('click', e => { e.stopPropagation(); handlers.onApplySnapshot(s.id); });
-      del.addEventListener('click', e => { e.stopPropagation(); handlers.onDeleteSnapshot(s.id); });
-      ops.append(apply, del);
-      card.append(thumbEl, info, ops);
-      card.addEventListener('click', () => handlers.onSelectSnapshot(s.id));
-      list.appendChild(card);
+    const q = String(snapshotFilter || '').trim().toLowerCase();
+    const tag = String(snapshotTagFilter || '');
+    const shown = lastSnapshotItems.filter(s => {
+      if (q && String(s.name || '').toLowerCase().indexOf(q) < 0) return false;
+      if (tag && snapTagsOf(s).indexOf(tag) < 0) return false;
+      return true;
+    });
+    if (!shown.length) {
+      const empty = el('div', 'snap-empty');
+      empty.textContent = '没有匹配当前筛选的快照';
+      list.appendChild(empty);
+      return;
     }
+    const groups = groupSnapshots(shown);
+    const rows = [];
+    for (const g of groups) {
+      rows.push({ kind: 'head', key: g.key, title: g.title, group: g, h: SNAP_GROUP_H });
+      if (g.key === 'autosave' && autosaveCollapsed) continue;
+      for (const s of g.items) rows.push({ kind: 'card', snap: s, h: SNAP_ITEM_H });
+    }
+    const cardCount = rows.filter(r => r.kind === 'card').length;
+    const virtual = cardCount > SNAP_VIRTUAL_MIN;
+    if (list.classList) list.classList.toggle('virtual', virtual);
+    if (!virtual) {
+      for (const row of rows) {
+        if (row.kind === 'head') {
+          const head = el('div', 'snap-group-head');
+          head.textContent = row.title;
+          head.addEventListener('click', () => {
+            if (row.group.key === 'autosave') { autosaveCollapsed = !autosaveCollapsed; renderSnapshots(lastSnapshotItems, lastSnapshotSelected); }
+          });
+          if (row.group.key === 'autosave') head.classList.add('collapsible');
+          list.appendChild(head);
+        } else {
+          list.appendChild(snapCardNode(row.snap, selectedId));
+        }
+      }
+      return;
+    }
+    /* 虚拟滚动：容器固定高，只渲染窗口区间 + 上下占位（spec-04 §4.2） */
+    let viewH = 420;
+    try { viewH = list.clientHeight || viewH; } catch (e) { /* 桩环境 */ }
+    /* 切换项目/筛选后列表可能变短：把滚动位置夹回有效区间，避免窗口落到列表外显示空白 */
+    let totalH = 0;
+    for (const row of rows) totalH += row.h;
+    snapVirtualScrollTop = Math.max(0, Math.min(snapVirtualScrollTop, Math.max(0, totalH - viewH)));
+    const win = snapVirtualWindow(rows, snapVirtualScrollTop, viewH);
+    const top = el('div', 'snap-vspacer'); top.style.height = win.top + 'px';
+    list.appendChild(top);
+    for (let i = win.start; i < win.end; i++) {
+      const row = rows[i];
+      if (row.kind === 'head') {
+        const head = el('div', 'snap-group-head');
+        head.textContent = row.title;
+        list.appendChild(head);
+      } else {
+        list.appendChild(snapCardNode(row.snap, selectedId));
+      }
+    }
+    const bottom = el('div', 'snap-vspacer'); bottom.style.height = win.bottom + 'px';
+    list.appendChild(bottom);
+    try {
+      list.scrollTop = snapVirtualScrollTop;
+      if (!list._snapScrollBound) {
+        list._snapScrollBound = true;
+        list.addEventListener('scroll', () => {
+          snapVirtualScrollTop = list.scrollTop || 0;
+          renderSnapshots(lastSnapshotItems, lastSnapshotSelected);
+        });
+      }
+    } catch (e) { /* 桩环境无 scroll */ }
+  }
+
+  /* 标签筛选（#snap-tag-filter）：选项来自当前项目的快照标签 */
+  function initSnapshotTagFilter() {
+    const sel = $('snap-tag-filter');
+    if (!sel) return;
+    sel.addEventListener('change', () => {
+      snapshotTagFilter = sel.value || '';
+      renderSnapshots(lastSnapshotItems, lastSnapshotSelected);
+    });
+  }
+  function refreshSnapshotTagOptions() {
+    const sel = $('snap-tag-filter');
+    if (!sel) return;
+    const tags = [];
+    for (const s of lastSnapshotItems) for (const t of snapTagsOf(s)) if (tags.indexOf(t) < 0) tags.push(t);
+    tags.sort();
+    try {
+      sel.innerHTML = '';
+      const all = el('option'); all.value = ''; all.textContent = '全部标签'; sel.appendChild(all);
+      for (const t of tags) { const o = el('option'); o.value = t; o.textContent = t; sel.appendChild(o); }
+      sel.value = tags.indexOf(snapshotTagFilter) >= 0 ? snapshotTagFilter : '';
+    } catch (e) { /* 桩环境 */ }
+  }
+
+  /* 快照列表筛选（#snap-filter）：纯客户端筛名称，输入即重渲染 */
+  function initSnapshotFilter() {
+    const input = $('snap-filter');
+    if (!input) return;
+    snapshotFilter = input.value || '';
+    input.addEventListener('input', () => {
+      snapshotFilter = input.value || '';
+      renderSnapshots(lastSnapshotItems, lastSnapshotSelected);
+    });
+    initSnapshotTagFilter();
   }
 
   function texName(t) {
@@ -1645,12 +1895,14 @@
   const CLIP_NAMES = { solid: '底座外侧', inner: '边框里侧', none: '不裁切' };
   function clipName(k) { return CLIP_NAMES[k] || CLIP_NAMES.solid; }
   function fmtNum(v) {
-    if (typeof v !== 'number') return String(v);
+    if (typeof v !== 'number') return String(v == null ? '—' : v);
     return String(Math.round(v * 100) / 100);
   }
 
   function sourceName(s) {
-    return s === 'ai-generate' ? 'AI 文生图' : (s === 'raster-import' ? '本地位图导入' : '本地/内置');
+    return s === 'ai-generate' ? 'AI 文生图'
+      : (s === 'raster-import' ? '本地位图导入'
+        : (s === 'builtin-material' ? '素材库' : '本地/内置'));
   }
 
   /* 旧快照（shapeOffset/shapeScale、base.radiusScale/offset）→ 新图层变换字段 */
@@ -1673,60 +1925,130 @@
     };
   }
 
+  const AI_LABELS = ['生成提示词', '生成模型', '生成尺寸', '矢量化', '生成时间'];
+
+  /**
+   * 快照文档（SnapshotDocV2）vs 当前状态的参数对比行。
+   * ★ 这里的历史缺陷（spec-02 S8）：AI 元数据在 **doc.patterns[i].aiMeta**，
+   *   不是 doc.aiMeta —— 旧实现读后者，所以 5 条 AI 行从未渲染过。
+   * @param {object} p  SnapshotDocV2
+   * @param {object} st 当前 state
+   * @returns {Array<{label:string, snapVal:string, curVal:string, href?:string, curHref?:string}>}
+   */
   function buildSnapshotRows(p, st) {
-    const add = (label, snapVal, curVal) => ({ label, snapVal, curVal });
+    const doc = p || {};
+    const curState = st || {};
+    const add = (label, snapVal, curVal, extra) => Object.assign({ label, snapVal, curVal }, extra || {});
     const rows = [];
-    const ai = p.aiMeta;
-    const cur = st.aiMeta;
-    const fmtTime = v => (v ? new Date(v).toLocaleString('zh-CN', { hour12: false }) : '—');
+    const docPatterns = Array.isArray(doc.patterns) ? doc.patterns
+      : (Array.isArray(doc.patternItems) ? doc.patternItems : []);
+    const curPatterns = Array.isArray(curState.patternItems) ? curState.patternItems
+      : (Array.isArray(curState.patterns) ? curState.patterns : []);
+    const curById = new Map();
+    for (const x of curPatterns) if (x && x.id != null) curById.set(String(x.id), x);
+
+    const docMat = doc.mat || {};
+    const curMat = curState.mat || {};
+    const docLayers = doc.layers || {};
+    const curLayers = curState.layers || {};
+    const docLight = doc.light || {};
+    const curLight = curState.light || {};
+    const docTex = doc.tex || {};
+    const curTex = curState.tex || {};
+    const docBase = doc.base || {};
+    const curBase = curState.base || {};
+    const docGroupT = doc.patternGroupTransform || snapPattern(doc);
+    const curGroupT = curState.patternGroupTransform || snapPattern(curState);
+    const docBaseT = doc.baseTransform || snapBase(doc);
+    const curBaseT = curState.baseTransform || snapBase(curState);
+
+    const fmtTime = v => (v ? (function () {
+      const d = new Date(v);
+      return isNaN(d.getTime()) ? String(v) : d.toLocaleString('zh-CN', { hour12: false });
+    })() : '—');
     const fmtVec = m => {
       if (!m || !m.vectorize) return '—';
       const v = m.vectorize;
       return `${v.auto ? '自动' : '手动'} · 阈值 ${v.threshold} · ${v.preset || 'line'}${v.invert ? ' · 反相' : ''}`;
     };
-    if (ai) {
-      rows.push(add('生成提示词', ai.prompt || '—', (cur && cur.prompt) || '—'));
-      rows.push(add('生成模型', (ai.provider || '—') + ' / ' + (ai.model || '—'), cur ? (cur.provider || '—') + ' / ' + (cur.model || '—') : '—'));
-      rows.push(add('生成尺寸', ai.size || '—', (cur && cur.size) || '—'));
-      rows.push(add('矢量化', fmtVec(ai), fmtVec(cur)));
-      rows.push(add('生成时间', fmtTime(ai.generatedAt), cur ? fmtTime(cur.generatedAt) : '—'));
+    const aiPatterns = docPatterns.filter(sp => sp && sp.aiMeta);
+    aiPatterns.forEach((sp, idx) => {
+      const ai = sp.aiMeta;
+      const cur = (curById.get(String(sp.id)) || {}).aiMeta || null;
+      /* 多个 AI 图案时加前缀，避免 5 行重名分不清；单个时保持 labels 精确 */
+      const prefix = aiPatterns.length > 1 ? ((sp.name || ('图案 ' + (idx + 1))) + ' · ') : '';
+      rows.push(add(prefix + '生成提示词', ai.prompt || '—', (cur && cur.prompt) || '—'));
+      rows.push(add(prefix + '生成模型',
+        (ai.provider || '—') + ' / ' + (ai.model || '—'),
+        cur ? ((cur.provider || '—') + ' / ' + (cur.model || '—')) : '—'));
+      rows.push(add(prefix + '生成尺寸', ai.size || '—', (cur && cur.size) || '—'));
+      rows.push(add(prefix + '矢量化', fmtVec(ai), fmtVec(cur)));
+      rows.push(add(prefix + '生成时间', fmtTime(ai.generatedAt), cur ? fmtTime(cur.generatedAt) : '—'));
+      if (ai.assetId) {
+        rows.push(add(prefix + '原图', '查看原图', cur && cur.assetId ? '查看当前原图' : '—', {
+          href: '/api/assets/' + String(ai.assetId),
+          curHref: cur && cur.assetId ? '/api/assets/' + String(cur.assetId) : null,
+        }));
+      } else {
+        rows.push(add(prefix + '原图', '—', cur && cur.assetId ? '查看当前原图' : '—'));
+      }
+    });
+
+    /* 全局参数对比（doc 与 state 字段口径见 spec-02 §2.2） */
+    rows.push(add('材质', matName(docMat.key), matName(curMat.key)));
+    rows.push(add('高光', fmtNum(docMat.specular), fmtNum(curMat.specular)));
+    rows.push(add('金属度', fmtNum(docMat.metallic), fmtNum(curMat.metallic)));
+    rows.push(add('粗糙', fmtNum(docMat.roughness), fmtNum(curMat.roughness)));
+    rows.push(add('光泽', fmtNum(docMat.shininess), fmtNum(curMat.shininess)));
+    rows.push(add('图案数', String(docPatterns.length), String(curPatterns.length)));
+    rows.push(add('图案 X', fmtNum(docGroupT.x), fmtNum(curGroupT.x)));
+    rows.push(add('图案 Y', fmtNum(docGroupT.y), fmtNum(curGroupT.y)));
+    rows.push(add('图案缩放', fmtNum(docGroupT.scale), fmtNum(curGroupT.scale)));
+    rows.push(add('图案旋转', fmtNum(docGroupT.rotation), fmtNum(curGroupT.rotation)));
+    rows.push(add('启用底座', docBase.enabled ? '开' : '关', curBase.enabled ? '开' : '关'));
+    rows.push(add('底座形状', shapeName(docBase.shape), shapeName(curBase.shape)));
+    rows.push(add('底板大小', fmtNum(docBaseT.scale), fmtNum(curBaseT.scale)));
+    rows.push(add('底板旋转', fmtNum(docBaseT.rotation), fmtNum(curBaseT.rotation)));
+    rows.push(add('边框宽度', fmtNum(docBase.borderWidth), fmtNum(curBase.borderWidth)));
+    rows.push(add('边框材质', matName(docBase.borderMaterial), matName(curBase.borderMaterial)));
+    rows.push(add('裁切基准', clipName(doc.clipMode), clipName(curState.clipMode)));
+    rows.push(add('倒角宽度', fmtNum(docLayers.chamferWidth), fmtNum(curLayers.chamferWidth)));
+    rows.push(add('倒角高度', fmtNum(docLayers.chamferHeight), fmtNum(curLayers.chamferHeight)));
+    rows.push(add('倒角峰值', fmtNum(docLayers.chamferFalloff), fmtNum(curLayers.chamferFalloff)));
+    rows.push(add('浮雕高度', fmtNum(docLayers.reliefHeight), fmtNum(curLayers.reliefHeight)));
+    rows.push(add('浮雕软边', fmtNum(docLayers.reliefSoft), fmtNum(curLayers.reliefSoft)));
+    rows.push(add('底板高度', fmtNum(docLayers.baseHeight), fmtNum(curLayers.baseHeight)));
+    rows.push(add('立体深度', fmtNum(docLayers.depthScale), fmtNum(curLayers.depthScale)));
+    rows.push(add('纹路', texName(docTex.type), texName(curTex.type)));
+    rows.push(add('纹路密度', fmtNum(docTex.density), fmtNum(curTex.density)));
+    rows.push(add('纹路深度', fmtNum(docTex.depth), fmtNum(curTex.depth)));
+    rows.push(add('主光强度', fmtNum(docLight.intensity), fmtNum(curLight.intensity)));
+    rows.push(add('环境光', fmtNum(docLight.ambient), fmtNum(curLight.ambient)));
+    rows.push(add('补光强度', fmtNum(docLight.fill), fmtNum(curLight.fill)));
+
+    /* 逐图案摘要（名称 + 来源 + 填色）：doc.patterns 是唯一真源 */
+    const p0 = docPatterns[0];
+    if (p0) {
+      const c0 = curById.get(String(p0.id));
+      rows.push(add('首个图案来源', sourceName(p0.source), sourceName(c0 && c0.source)));
+      rows.push(add('图案填色',
+        p0.fill && p0.fill.color ? String(p0.fill.color) : '自动',
+        c0 && c0.fill && c0.fill.color ? String(c0.fill.color) : '自动'));
     }
-    return rows.concat([
-      add('素材来源', sourceName(p.source), sourceName(st.svgSource)),
-      add('材质', matName(p.mat.key), matName(st.mat.key)),
-      add('高光', fmtNum(p.mat.specular), fmtNum(st.mat.specular)),
-      add('金属度', fmtNum(p.mat.metallic), fmtNum(st.mat.metallic)),
-      add('粗糙', fmtNum(p.mat.roughness), fmtNum(st.mat.roughness)),
-      add('光泽', fmtNum(p.mat.shininess), fmtNum(st.mat.shininess)),
-      add('图案 X', fmtNum(snapPattern(p).x), fmtNum(st.patternTransform.x)),
-      add('图案 Y', fmtNum(snapPattern(p).y), fmtNum(st.patternTransform.y)),
-      add('图案缩放', fmtNum(snapPattern(p).scale), fmtNum(st.patternTransform.scale)),
-      add('图案旋转', fmtNum(snapPattern(p).rotation), fmtNum(st.patternTransform.rotation)),
-      add('启用底座', p.base.enabled ? '开' : '关', st.base.enabled ? '开' : '关'),
-      add('底座形状', shapeName(p.base.shape), shapeName(st.base.shape)),
-      add('底板大小', fmtNum(snapBase(p).scale), fmtNum(st.baseTransform.scale)),
-      add('底板旋转', fmtNum(snapBase(p).rotation), fmtNum(st.baseTransform.rotation)),
-      add('边框宽度', fmtNum(p.base.borderWidth), fmtNum(st.base.borderWidth)),
-      add('边框材质', matName(p.base.borderMaterial), matName(st.base.borderMaterial)),
-      add('裁切基准', clipName(p.clipMode), clipName(st.clipMode)),
-      add('倒角宽度', fmtNum(p.layers.chamferWidth), fmtNum(st.layers.chamferWidth)),
-      add('倒角高度', fmtNum(p.layers.chamferHeight), fmtNum(st.layers.chamferHeight)),
-      add('倒角峰值', fmtNum(p.layers.chamferFalloff), fmtNum(st.layers.chamferFalloff)),
-      add('浮雕高度', fmtNum(p.layers.reliefHeight), fmtNum(st.layers.reliefHeight)),
-      add('浮雕软边', fmtNum(p.layers.reliefSoft), fmtNum(st.layers.reliefSoft)),
-      add('底板高度', fmtNum(p.layers.baseHeight), fmtNum(st.layers.baseHeight)),
-      add('立体深度', fmtNum(p.layers.depthScale), fmtNum(st.layers.depthScale)),
-      add('纹路', texName(p.tex.type), texName(st.tex.type)),
-      add('纹路密度', fmtNum(p.tex.density), fmtNum(st.tex.density)),
-      add('纹路深度', fmtNum(p.tex.depth), fmtNum(st.tex.depth)),
-      add('主光强度', fmtNum(p.light.intensity), fmtNum(st.light.intensity)),
-      add('环境光', fmtNum(p.light.ambient), fmtNum(st.light.ambient)),
-      add('补光强度', fmtNum(p.light.fill), fmtNum(st.light.fill)),
-    ]);
+    /* 文本层统计 */
+    const docText = Array.isArray(doc.textLayers) ? doc.textLayers : [];
+    const curText = Array.isArray(curState.textLayers) ? curState.textLayers : [];
+    let docBoxes = 0; let curBoxes = 0;
+    for (const l of docText) docBoxes += (l && Array.isArray(l.boxes) ? l.boxes.length : 0);
+    for (const l of curText) curBoxes += (l && Array.isArray(l.boxes) ? l.boxes.length : 0);
+    rows.push(add('文本层数', String(docText.length), String(curText.length)));
+    rows.push(add('文本框数', String(docBoxes), String(curBoxes)));
+    return rows;
   }
 
   function renderSnapshotDetail(snapshot, st) {
     const wrap = $('snap-detail');
+    if (!wrap) return;
     wrap.innerHTML = '';
     if (!snapshot) {
       const empty = el('div', 'snap-detail-empty');
@@ -1735,17 +2057,53 @@
       return;
     }
     const title = el('div', 'snap-detail-title');
-    title.textContent = snapshot.name + ' · 参数对比';
+    title.textContent = (snapshot.name || '未命名快照') + ' · 参数对比';
     wrap.appendChild(title);
+
+    const metaLine = el('div', 'snap-detail-meta');
+    const metaParts = [fmtSnapTime(snapshot)];
+    if (snapshot.kind) metaParts.push(snapshot.kind === 'autosave' ? '自动存稿' : (snapshot.kind === 'checkpoint' ? '检查点' : '手动'));
+    const sumText = snapSummaryText(snapshot.summary);
+    if (sumText) metaParts.push(sumText);
+    metaLine.textContent = metaParts.join(' · ');
+    wrap.appendChild(metaLine);
+
+    const doc = snapshot.doc || snapshot.params;
+    if (!doc) {
+      const empty = el('div', 'snap-detail-empty');
+      empty.textContent = '快照详情尚未加载（id：' + (snapshot.id || '?') + '）';
+      wrap.appendChild(empty);
+      return;
+    }
     const head = el('div', 'snap-param');
     head.innerHTML = '<span class="p-lbl">参数</span><span class="p-val" style="font-weight:600">快照</span><span class="p-cur" style="font-weight:600">当前</span>';
     wrap.appendChild(head);
-    for (const r of buildSnapshotRows(snapshot.params, st)) {
+    for (const r of buildSnapshotRows(doc, st)) {
       const row = el('div', 'snap-param');
       if (String(r.snapVal) !== String(r.curVal)) row.classList.add('diff');
       const lbl = el('span', 'p-lbl'); lbl.textContent = r.label;
-      const val = el('span', 'p-val'); val.textContent = r.snapVal;
-      const cur = el('span', 'p-cur'); cur.textContent = r.curVal;
+      const val = el('span', 'p-val');
+      if (r.href) {
+        const a = el('a', 'snap-link');
+        a.textContent = r.snapVal;
+        a.setAttribute('href', r.href);
+        a.setAttribute('target', '_blank');
+        a.setAttribute('rel', 'noopener noreferrer');
+        val.appendChild(a);
+      } else {
+        val.textContent = r.snapVal;
+      }
+      const cur = el('span', 'p-cur');
+      if (r.curHref) {
+        const a2 = el('a', 'snap-link');
+        a2.textContent = r.curVal;
+        a2.setAttribute('href', r.curHref);
+        a2.setAttribute('target', '_blank');
+        a2.setAttribute('rel', 'noopener noreferrer');
+        cur.appendChild(a2);
+      } else {
+        cur.textContent = r.curVal;
+      }
       row.append(lbl, val, cur);
       wrap.appendChild(row);
     }
@@ -1763,6 +2121,68 @@
   function closeSnapshotNameModal() {
     $('snap-name-mask').classList.remove('show');
     pendingSnapshotConfirm = null;
+  }
+
+  /* ---------- 顶栏：项目选择器 + 连接角标（spec-04 §4.1） ---------- */
+
+  function renderProjectSelect(projects, currentId, opts) {
+    const sel = $('project-select');
+    if (!sel) return;
+    const o = opts || {};
+    const items = Array.isArray(projects) ? projects.filter(Boolean) : [];
+    try {
+      sel.innerHTML = '';
+      const active = items.filter(p => p.status !== 'archived');
+      const archived = items.filter(p => p.status === 'archived');
+      const addOption = (p, parent) => {
+        const opt = el('option');
+        opt.value = p.id;
+        opt.textContent = p.title || p.id;
+        (parent || sel).appendChild(opt);
+      };
+      for (const p of active) addOption(p);
+      if (archived.length) {
+        const group = document.createElement('optgroup');
+        group.label = '（已归档）';
+        for (const p of archived) addOption(p, group);
+        sel.appendChild(group);
+      }
+      sel.value = currentId || '';
+      sel.disabled = !!o.offline;
+    } catch (e) { /* DOM 桩环境 */ }
+  }
+
+  function setConnState(st) {
+    const badge = $('conn-badge');
+    if (!badge) return;
+    const s = st || {};
+    let text = '已连接';
+    let cls = 'ok';
+    if (s.lowSpace) { text = '空间不足'; cls = 'warn'; }
+    else if (!s.available) {
+      text = ((NS.historyStore && NS.historyStore.MESSAGES && NS.historyStore.MESSAGES.offlineBadge)
+        || '离线·本地暂存') + (s.pending ? ' ' + s.pending : '');
+      cls = 'offline';
+    } else if (s.pending) {
+      text = '已连接 · ' + s.pending + ' 项待同步';
+      cls = 'sync';
+    }
+    badge.textContent = text;
+    badge.className = 'conn-badge ' + cls;
+    badge.title = s.available ? '数据库已连接' : '服务端不可用（本地暂存，恢复后自动补传）';
+  }
+
+  function initProjectBar() {
+    const sel = $('project-select');
+    if (sel) {
+      sel.addEventListener('change', () => {
+        if (handlers.onSwitchProject) handlers.onSwitchProject(sel.value);
+      });
+    }
+    const btnNew = $('btn-new-project');
+    if (btnNew) btnNew.addEventListener('click', () => handlers.onCreateProject && handlers.onCreateProject());
+    const btnExport = $('btn-export-project');
+    if (btnExport) btnExport.addEventListener('click', () => handlers.onExportProjectPackage && handlers.onExportProjectPackage());
   }
 
   /* ---------- 状态显示 ---------- */
@@ -2481,6 +2901,8 @@
     // 折叠持久化 + 面板开关
     initCollapse();
     initSnapshotPanel();
+    initSnapshotFilter();
+    initProjectBar();
     initLeftPanel();
     initLayerParams();
     initExportPopover();
@@ -3007,5 +3429,9 @@
     updatePatternScopeBadges, updateAutoColor, applyPatternPanelTab, renderSchemeSwatches,
     showLayerParams, closeLayerParams, focusTextEditor,
     renderSnapshots, renderSnapshotDetail, openSnapshotNameModal, appendLog,
+    buildSnapshotRows, initSnapshotFilter, initSnapshotTagFilter,
+    /* P3：项目台账 / 离线角标 / 快照分组虚拟滚动 */
+    renderProjectSelect, setConnState, setSnapshotsOffline, isSnapshotsOffline,
+    groupSnapshots, snapVirtualWindow, refreshSnapshotTagOptions, closeSnapMenu,
   };
 })();

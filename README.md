@@ -399,11 +399,93 @@ node test-perf-hud.cjs               # 计数器接线
 - SDF 以 16bit 双通道打包，线性滤波下无损；边缘 alpha = `smoothstep(-aaPx, aaPx, dist)`，aaPx 按屏幕像素折算（钳制 0.2–4 SDF px），缩放时轮廓始终锐利。
 - PixiJS 强制 WebGL1（`PIXI.settings.PREFER_ENV = PIXI.ENV.WEBGL`），片元按 GLSL ES 1.00 书写（`gl_FragColor`/`texture2D`/`attribute`/`varying`）。
 
+## 后端与数据目录（2026-12-08）
+
+默认用 Node 直接跑：`node server/server.js`（`npm start` 等价，带 `--no-warnings` 屏蔽 `node:sqlite` 的实验性警告）。
+需要 **Node ≥ 22.5**（内置 `node:sqlite`，无原生编译、无额外依赖）。
+
+数据落在 `server/data/`（**已被 `.gitignore` 忽略，不进版本库**）：
+
+| 路径 | 内容 | 生命周期 |
+| --- | --- | --- |
+| `server/data/badge.db` | SQLite 主库（WAL 模式，schema_version=3，13 表 + 2 视图） | 长期 |
+| `server/data/images/` | 文生图/上传的原图（内容寻址，按 sha256 去重） | 长期，不自动淘汰 |
+| `server/data/thumbs/` | 快照与素材缩略图（JPEG，最长边 256） | 随所属记录 |
+| `server/data/backups/` | 迁移前 / 每日 03:00 / 清理前（`db-gc --apply`）的 `VACUUM INTO` 副本 | 最近 14 份 + 每月各 1 份（合计上限 24 份，超出删最旧） |
+| `server/data/migrations.log` | 迁移执行记录（最近 200 行） | 滚动 |
+
+**环境变量**（写进 `server/.env` 或进程环境）：
+
+| 变量 | 默认 | 作用 |
+| --- | --- | --- |
+| `PORT` / `HOST` | `8080` / `127.0.0.1` | 监听地址 |
+| `WB_DB_FILE` | `server/data/badge.db` | 主库路径；换位置时备份目录跟随库文件所在目录 |
+| `WB_DATA_DIR` | `server/data` | 数据根目录（图片/缩略图/备份的相对基准） |
+| `WB_DB_SELFCHECK` | 不设（= 不跑） | 设为 `1` 时在 `open()` 里跑 `PRAGMA integrity_check`（冷启动会变慢，排障时才开）；写入时的机会式自检最多 10 分钟一次，失败后可由后续成功自检解除只读（不必重启） |
+| `WB_DB_SELFCHECK_INTERVAL_MS` | 不设（= 600000） | 机会式自检的最小间隔（**仅供测试**：`0` = 每次写都查） |
+| `WB_DB_FORCE_READONLY` | 不设 | 设为 `1` 强制只读模式（**仅供测试/演练**，正常不设） |
+| `AI_PROVIDER` / `OPENAI_*` / `DOUBAO_*` / `AI_DAILY_LIMIT` | 见 `server/.env.example` | 文生图 provider 与每日额度 |
+
+**数据库接口**（全部同源，成功信封 `{code:0,msg:'success',data:T}`，失败 `{code,msg,detail?}`）：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/db/health` | 永远 200；`{ok,version,readonly,latencyMs}`，数据库不可用时 `code=10003` |
+| GET | `/api/projects` | 项目列表（`status` / `limit≤100` / `offset`） |
+| POST | `/api/projects` | 新建项目（默认名「未命名项目 N」） |
+| GET | `/api/projects/:id` | 项目详情（`?include=current` 带当前快照与 doc），会推进 `last_opened_at` |
+| PATCH | `/api/projects/:id` | 改名 / 归档 / 切当前快照；带 `expectedRev` 做乐观锁 |
+| POST | `/api/snapshots` | 新建快照（`doc` + `patterns[].svgText`，服务端复算 sha256 校验） |
+| POST | `/api/snapshots/autosave` | 自动存稿（同 `doc_hash` 去重，保留最近 30 条） |
+| POST | `/api/snapshots/bulk-import` | 批量导入旧快照（按 `legacySnapshotId` 幂等） |
+| GET | `/api/snapshots` | 快照列表（`projectId` / `kind` / `q` / 分页） |
+| GET | `/api/snapshots/:id` | 快照详情（`?include=doc` 带 doc 与图案原文） |
+| PATCH | `/api/snapshots/:id` | 改名 / 备注 / 标签 / 置顶 |
+| DELETE | `/api/snapshots/:id` | 删除快照（级联删关联行，图案原文按引用保留） |
+| GET | `/api/assets/:id` | 读原图（`?download=1` 触发下载；文件缺失返回 410） |
+| GET | `/api/assets/thumb/:name` | 读缩略图 |
+| POST | `/api/assets` | 上传素材（base64 JSON，≤ 28MB；按 sha256 去重） |
+| PATCH | `/api/assets/:id` | 隐藏 / 补传缩略图 |
+
+已有接口保持不变：`/api/ai/text2image`、`/api/ai/prefer`、`/api/ai/prefs*`、`/api/ai/vectorize*`、
+`/api/ai/results`、`/api/ai/image/:id`、`/api/ai/status`（`status.version` 现为 4，新增 `db` 段）。
+
+**备份与维护**：
+
+```bash
+node scripts/db-backup.mjs                 # 立即备份一份（VACUUM INTO，可放心在运行中执行）
+node scripts/db-restore.mjs <备份文件>       # 校验 integrity_check 后恢复（会先备份当前库）
+node scripts/db-stats.mjs                  # 打印各表行数、图片/缩略图/库体积与剩余磁盘
+node scripts/db-gc.mjs --older-than 90 --dry-run   # 清理候选（默认干跑，不动库）
+node scripts/db-gc.mjs --older-than 90 --apply     # 真删：先 VACUUM INTO 备份，再删隐藏记录
+```
+
+> `VACUUM INTO` 生成的是干净完整副本；**不要**直接 `copy` 正在运行的 `.db` 文件——
+> WAL 模式下裸复制得到的副本可能读不到任何表（实测只剩 4096 字节的库头）。
+
+**用户可见行为（2026-12-08）**：
+
+- **顶栏项目切换**：顶部「项目」下拉列出全部活跃项目（归档项目收在「（已归档）」分组）。切换前会先把当前项目自动存稿，切过去后画布回到该项目的当前快照；「+ 新建」建新项目；地址栏 `?project=<项目 id>` 可直接打开某个项目，下次打开默认回到最近打开的项目。
+- **自动存稿**：每次可撤销的改动提交后，3 秒内没有新改动就自动存一条 `kind='autosave'` 快照；关闭/刷新页面前再尽力补发一次（`sendBeacon`，超过 ~64KB 退回 `keepalive` fetch）。服务端按「项目 + doc 哈希」去重，每个项目只保留最近 30 条；快照面板里「自动存稿」默认折叠，与手动快照分开展示。
+- **快照包导入 / 导出**：单条快照可导出为 `badge.snapshot.pkg` v2（含完整 doc 与图案 SVG 原文；`?embed=1` 时把 `doc.assets` 引用的原图一并内嵌），顶栏「导出快照包」导出当前项目全部快照（`badge.snapshotlib` v2）。「导入快照」/「导入快照库」接受单包或整个库，导入生成新快照 id、图案原文原样保留，单包上限 50MB。
+- **生成历史面板**：AI 面板底部「生成历史」按批次列出全部历史记录（项目 / 日期 / 关键词筛选、「显示已隐藏」、每次 120 张、「加载更早的 120 张」）。每张卡的「提示词」弹窗分三块：用户原文、实际发送的完整七段提示词、组装输入（变体侧重 / 偏好档位 / 细节档 / 提示词版本 / 命中重复词）。原图与提示词永久保存在 `server/data/images/` 与 `generations` 表，不再有 24 小时过期或 200 张上限；「删除」只做隔离（`hidden=1`），勾选「显示已隐藏」可恢复。
+- **离线降级**：后端不可用时页面照常启动，顶栏角标显示「离线·本地暂存」；快照与生成历史以只读缓存照常浏览，写操作改为本地暂存并在恢复后自动补传（成功 toast「已同步 N 条」）。数据目录不可用且没有缓存时面板显示「服务端不可用 · 只读缓存」，不会白屏。
+- **本机留存范围**：`localStorage` 只保留工作台 id、最近项目/快照引用与待同步队列；项目、快照正文、生成记录与图片都在 `server/data/`，换浏览器或清缓存不会丢。
+
+> **清理已隐藏的生成记录**：已隐藏记录不会被自动删除。需要回收磁盘时用 `scripts/db-gc.mjs`：
+>
+> - 只处理 `generations.hidden=1` 且 `created_at` 早于 N 天的记录；**未隐藏记录永不删除**。
+> - 默认 `--dry-run`（只看候选、不动库）；必须显式 `--apply` 才真删，删前先做一次 `VACUUM INTO` 备份（`badge-gc-pre-*.db`），备份失败即中止。
+> - 被删记录独占的素材（之后没有任何生成记录、快照 doc 或 patterns 再引用）连同原图/缩略图文件一起删除；仍被别处引用的素材保留。
+
+**端到端冒烟**（无需浏览器）：`node --no-warnings scripts/demo-smoke.mjs` —— 起真实后端（mock 文生图）跑「建项目 → 存快照 → 改动 → 应用 → doc 相等 → 生成 1 张 → 历史可见 → 导出包 → 导入回来」，数据落在 `.tmp/`，不碰 `server/data`。
+
+
 ## 模块帮助（「!」）
 
 每个参数模块右上角的「!」给出四段说明：**作用 / 参数 / 交互 / 误用**。
 
-- 内容唯一真源是 `js/help-content.js`（12 模块 × 4 段 + 控件映射），`js/help.js` 只负责渲染与交互。
+- 内容唯一真源是 `js/help-content.js`（13 模块 × 4 段 + 控件映射），`js/help.js` 只负责渲染与交互。
 - 交互：悬停 250ms 或点击打开；再次点击关闭；指针移入弹层保持展开；`Esc` 关闭并还焦点；
   触摸设备只用点击；长文案自动改为居中抽屉并内部滚动。
 - 一致性由 `node test-help-coverage.cjs` 守护：按钮集合 = 模块集合、`title` 与 `<summary>` 一致、

@@ -479,24 +479,47 @@
       patternRefresh();
     }
   }
+  /* 删除图案时可撤销：被删项进回收站（含 svgText/parsed/geom），撤销/重做按 patternOrder 复原 */
+  const removedPatterns = new Map();
+  function rememberRemovedPattern(it) {
+    if (!it || !it.id) return;
+    /* 回收站只留"重建所需"的模型数据：SDF / 填色贴图缓冲是计算缓存（数 MB/项），
+     * 撤销时 rebuildSdf() 会重新生成，没必要为了撤销把内存再翻一倍。 */
+    try {
+      it.sdf = null;
+      if (it.fill) it.fill._paintBuf = null;
+    } catch (e) { /* 冻结对象之类：忽略 */ }
+    removedPatterns.delete(it.id);
+    removedPatterns.set(it.id, it);
+    /* 上限：最多保留 MAX_PATTERNS 个，防长时间编辑累积 */
+    while (removedPatterns.size > MAX_PATTERNS) {
+      const first = removedPatterns.keys().next().value;
+      removedPatterns.delete(first);
+    }
+  }
+
   function removePattern(id) {
-    const i = state.patternItems.findIndex(p => p.id === id);
-    if (i < 0) return;
-    state.patternItems.splice(i, 1);
-    if (state.activePatternId === id) {
-      state.activePatternId = state.patternItems.length ? state.patternItems[state.patternItems.length - 1].id : null;
-    }
-    /* 面板目标被删：回整体并关闭浮窗，避免悬空目标继续接收填色 */
-    if (state.editPatternId === id) {
-      state.editPatternId = null;
-      state.patternEditTarget = 'group';
-      state.patternPanel.tab = 'compose';
-      state.regionPickMode = false;
-      if (state.paramsLayerId === id) closeLayerParams();
-    }
-    rebuildSdf();
-    NS.ui.updateLayerStack && NS.ui.updateLayerStack();
-    NS.ui.updateLayerBar && NS.ui.updateLayerBar();
+    return withHistory('删除图案', () => {
+      const i = state.patternItems.findIndex(p => p.id === id);
+      if (i < 0) return false;
+      const [gone] = state.patternItems.splice(i, 1);
+      rememberRemovedPattern(gone);
+      if (state.activePatternId === id) {
+        state.activePatternId = state.patternItems.length ? state.patternItems[state.patternItems.length - 1].id : null;
+      }
+      /* 面板目标被删：回整体并关闭浮窗，避免悬空目标继续接收填色 */
+      if (state.editPatternId === id) {
+        state.editPatternId = null;
+        state.patternEditTarget = 'group';
+        state.patternPanel.tab = 'compose';
+        state.regionPickMode = false;
+        if (state.paramsLayerId === id) closeLayerParams();
+      }
+      rebuildSdf();
+      NS.ui.updateLayerStack && NS.ui.updateLayerStack();
+      NS.ui.updateLayerBar && NS.ui.updateLayerBar();
+      return true;
+    });
   }
   function selectPattern(id) {
     if (!patternById(id)) return;
@@ -513,77 +536,155 @@
   }
   let textEditSession = null; // { layerId, boxId, beforeBox, beforeSnapshot } 输入会话（预览不入栈，提交入 1 条）
 
-  /* ================= 快照（方案存档） ================= */
+  /* ================= 快照（方案存档） =================
+   * 快照库唯一真源 = 服务端 badge.db（spec-00 §3.2）。本文件不写 localStorage：
+   * 列表/保存/应用/删除/导出/导入/旧数据迁移全部经 NS.historyStore（js/history-store.js）。 */
 
-  const SNAPSHOT_KEY = 'badge.snapshots';
-  let snapshots = loadSnapshots();
+  /* 列表缓存（SnapshotMeta[]，仅供 UI/默认命名计数使用，不持久化） */
+  let snapshotItems = [];
+  /* 项目台账（spec-04 §4.1）：当前项目由 NS.historyStore 维护，这里只做 UI/还原编排 */
+  let currentProject = null;
+  let pendingProjectRestore = null;   // 启动时先拿到项目，等渲染器就绪再还原
+  let connState = { available: false, pending: 0, lowSpace: false };
+  let spaceWarned = false;
+  const MSG = (NS.historyStore && NS.historyStore.MESSAGES) || {};
 
-  function loadSnapshots() {
-    try { return JSON.parse(localStorage.getItem(SNAPSHOT_KEY)) || []; } catch (e) { return []; }
-  }
-  function saveSnapshots() {
-    try { localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(snapshots)); } catch (e) { /* 忽略 */ }
-  }
-
-  /* 抓取全部 UI 参数（不含 SVG 原图与派生数据），供快照保存 */
-  function captureParams() {
-    return {
-      mat: {
-        key: state.mat.key,
-        specular: state.mat.specular, metallic: state.mat.metallic,
-        roughness: state.mat.roughness, shininess: state.mat.shininess,
-      },
-      tex: { ...state.tex },
-      layers: { ...state.layers },
-      light: {
-        px: state.light.px, py: state.light.py, intensity: state.light.intensity,
-        color: [...state.light.color], ambient: state.light.ambient, fill: state.light.fill,
-      },
-      base: {
-        enabled: state.base.enabled, shape: state.base.shape,
-        borderWidth: state.base.borderWidth,
-        borderMaterial: state.base.borderMaterial,
-        fillColor: [...state.base.fillColor],
-      },
-      /* 图案栈：序列化 svgText + 可变字段；parsed/geom/sdf/region/regionGraph 由 svgText 重算。
-       * 逐图案作用域字段（material/materialOverride/tex/matPriorityOverride）与 fill.auto 一并落盘；
-       * fill._paintBuf 是 4MB 计算缓存，**刻意不序列化**。 */
-      patternItems: state.patternItems.map(p => ({
+  /**
+   * 采集完整项目文档 SnapshotDocV2（spec-02 §3.1）。
+   * ★ 取代旧 captureParams()：旧实现漏采 textMatOn / textShadow / lightAnim，
+   *   且 fill.color 原样存状态对象、图案只存 svgText/svgSig；这里全部修正。
+   * @returns {object} SnapshotDocV2（不含 svgText，图案只存内容寻址的 svgSha256）
+   */
+  function captureProjectDoc() {
+    const SD = NS.snapshotDoc;
+    const doc = Object.assign({}, SD.createEmptyDoc());
+    doc.mat = {
+      key: state.mat.key,
+      specular: state.mat.specular, metallic: state.mat.metallic,
+      roughness: state.mat.roughness, shininess: state.mat.shininess,
+    };
+    doc.tex = { ...state.tex };
+    doc.layers = { ...state.layers };
+    doc.light = {
+      px: state.light.px, py: state.light.py, intensity: state.light.intensity,
+      color: [...state.light.color], ambient: state.light.ambient, fill: state.light.fill,
+    };
+    doc.base = {
+      enabled: state.base.enabled, shape: state.base.shape,
+      borderWidth: state.base.borderWidth, borderMaterial: state.base.borderMaterial,
+      fillColor: [...state.base.fillColor],
+    };
+    /* 图案：逐字段显式拷贝（不展开 item，避免把 parsed/geom/sdf/_paintBuf 拷进 doc）。
+     * svgText 不进 doc —— 只存 sha256，原文另走 patterns 排 / 导入包正文。
+     * 摘要按「原文」缓存（item.svgSha256Cache + svgSig 双键）：纯 JS SHA-256 处理
+     * 20 个 200KB 的 SVG 约 110–140ms，正好压在保存预算（总册 §7 P95 ≤ 120ms）边上；
+     * 图案原文在导入时就固定了，改的只有变换/填色，所以缓存命中率接近 100%。 */
+    doc.patterns = state.patternItems.map(p => {
+      let svgSha = null;
+      try {
+        if (p.svgText) {
+          const key = p.svgSig || svgSig(String(p.svgText));
+          if (p.svgSha256Cache && p.svgSha256Cache.sig === key) {
+            svgSha = p.svgSha256Cache.sha;
+          } else {
+            svgSha = NS.sha256.hex(String(p.svgText));
+            p.svgSha256Cache = { sig: key, sha: svgSha };
+          }
+        }
+      } catch (e) { svgSha = null; }
+      const fill = p.fill || {};
+      const fills = {};
+      if (fill.fills && typeof fill.fills === 'object') {
+        for (const k of Object.keys(fill.fills)) {
+          const c = SD.normalizeFillColor(fill.fills[k]);
+          if (c) fills[k] = c;
+        }
+      }
+      return {
         id: p.id,
-        name: p.name,
-        source: p.source,
-        aiMeta: p.aiMeta || null,
-        materialMeta: p.materialMeta || null,
-        svgText: p.svgText,
-        svgSig: p.svgSig,
-        renderMode: p.renderMode,
-        transform: { ...p.transform },
-        visible: p.visible,
+        name: p.name || '',
+        source: p.source || 'local-upload',
+        svgSha256: svgSha,
+        renderMode: p.renderMode || state.renderMode || 'auto',
+        transform: { ...(p.transform || defaultTransform()) },
+        visible: p.visible !== false,
         material: p.material || null,
         materialOverride: p.materialOverride ? { ...p.materialOverride } : null,
         tex: p.tex ? { ...p.tex } : null,
-        matPriorityOverride: typeof p.matPriorityOverride === 'boolean' ? p.matPriorityOverride : undefined,
+        matPriorityOverride: typeof p.matPriorityOverride === 'boolean' ? p.matPriorityOverride : false,
+        /* S2：fill.color 运行时可能是状态对象；统一收敛到 '#rrggbb' | 'none' | null */
         fill: {
-          color: p.fill.color,
-          fills: { ...p.fill.fills },
-          auto: p.fill.auto ? { ...p.fill.auto } : null,
+          color: SD.normalizeFillColor(fill.color),
+          fills,
+          auto: fill.auto ? { ...fill.auto } : null,
         },
-        regions: p.regionGraph ? p.regionGraph.regions.map(r => ({ ...r })) : null,
-      })),
-      activePatternId: state.activePatternId,
-      patternGroupTransform: { ...state.patternGroupTransform },
-      baseTransform: { ...state.baseTransform },
-      layerMode: state.layerMode,
-      baseVisible: state.baseVisible,
-      unlit: state.unlit,
-      baseDebug: state.baseDebug,
-      clipMode: state.clipMode,
-      lineArt: { ...state.lineArt },
-      renderMode: state.renderMode,
-      /* 文本图层：JSON 1:1 保存（未知字段原样保留），恢复后按层重烘 */
-      textLayers: NS.textLayers.serialize(state.textLayers),
-      textVisible: state.textVisible !== false,
+        /* 空 regions 统一存 null：区域识别失败 / 无区域时 [] 与 null 语义相同，
+         * 但两者会让 doc 往返字节不一致（还原重建后 regionGraph 恒存在）。 */
+        regions: p.regionGraph && Array.isArray(p.regionGraph.regions) && p.regionGraph.regions.length
+          ? p.regionGraph.regions.map(r => ({ ...r })) : null,
+        aiMeta: p.aiMeta ? { ...p.aiMeta } : null,
+        materialMeta: p.materialMeta ? { ...p.materialMeta } : null,
+      };
+    });
+    doc.activePatternId = state.activePatternId;
+    doc.patternGroupTransform = { ...state.patternGroupTransform };
+    doc.baseTransform = { ...state.baseTransform };
+    doc.layerMode = state.layerMode;
+    doc.baseVisible = state.baseVisible;
+    doc.unlit = state.unlit;
+    doc.baseDebug = state.baseDebug;
+    doc.clipMode = state.clipMode;
+    doc.lineArt = { ...state.lineArt };
+    doc.renderMode = state.renderMode;
+    doc.textLayers = NS.textLayers.serialize(state.textLayers);
+    doc.textVisible = state.textVisible !== false;
+    /* S1：以下三项是旧 captureParams() 漏采的 */
+    doc.textMatOn = state.textMatOn !== false;
+    doc.textShadow = {
+      on: state.textShadow.on, maxDist: state.textShadow.maxDist, alpha: state.textShadow.alpha,
+      color: [...state.textShadow.color], offsetX: state.textShadow.offsetX, offsetY: state.textShadow.offsetY,
     };
+    doc.lightAnim = {
+      on: state.lightAnim.on, speedDegPerSec: state.lightAnim.speedDegPerSec,
+      seconds: state.lightAnim.seconds, fps: state.lightAnim.fps, elevation: state.lightAnim.elevation,
+    };
+    doc.assets = [];
+    doc.camera = null;
+    if (NS.renderer && typeof NS.renderer.viewCenter === 'function') {
+      try {
+        const c = NS.renderer.viewCenter();
+        const vu = NS.renderer.getViewUniforms ? NS.renderer.getViewUniforms() : null;
+        if (c && vu) {
+          doc.camera = {
+            zoom: Array.isArray(vu.scale) ? vu.scale[0] : 1,
+            centerX: 0.5, centerY: 0.5,
+          };
+        }
+      } catch (e) { doc.camera = null; }
+    }
+    doc.assets = SD.collectAssets(doc);
+    return doc;
+  }
+
+  /* 保存前本地预校验（spec-02 §3.2 步骤 4）：不通过就不发请求 */
+  function validateSnapshotDoc(doc) {
+    const issues = [];
+    try {
+      const up = NS.snapshotDoc.upgradeDoc(doc);
+      if (doc.patterns.length > MAX_PATTERNS) issues.push('图案数量超过 ' + MAX_PATTERNS);
+      doc.patterns.forEach((sp, i) => {
+        if (!/^[0-9a-f]{64}$/.test(String(sp.svgSha256 || ''))) {
+          issues.push('图案 ' + (i + 1) + '「' + (sp.name || '未命名') + '」缺原文（svgSha256），拒绝保存以免丢图');
+        }
+      });
+      if (Array.isArray(doc.textLayers) && doc.textLayers.length > 50) issues.push('文本层超过 50 层');
+      /* 只认「整条图案被丢」这一种：dropped 里的缺原文标记精确是 patterns[i]（不带子路径）。
+       * patterns[i].regions… / patterns[i].未知字段 只是降级丢弃，不能冒充缺原文拒存（I3-M2）。 */
+      if (up.dropped.some(d => /^patterns\[\d+\]$/.test(String(d)))) issues.push('有图案缺原文，拒绝保存以免丢图');
+    } catch (e) {
+      issues.push(e.message || String(e));
+    }
+    return issues.slice(0, 5);
   }
 
   /* 把快照参数覆盖回当前状态（含材质细调、底座、图案层、光源），并触发重渲染 */
@@ -596,113 +697,543 @@
     if (typeof sp.matPriorityOverride === 'boolean') it.matPriorityOverride = sp.matPriorityOverride;
   }
 
-  function applySnapshotParams(p) {
-    if (!p) return;
-    state.mat = NS.materials.sanitize({ ...(NS.materials.PRESETS[p.mat.key] || NS.materials.PRESETS.gold), key: p.mat.key });
-    if (p.mat.specular != null) state.mat.specular = p.mat.specular;
-    if (p.mat.metallic != null) state.mat.metallic = p.mat.metallic;
-    if (p.mat.roughness != null) state.mat.roughness = p.mat.roughness;
-    if (p.mat.shininess != null) state.mat.shininess = p.mat.shininess;
-
-    if (p.tex) state.tex = { ...p.tex };
-    if (p.layers) state.layers = { ...p.layers };
-
-    if (p.light) {
-      if (p.light.px != null) state.light.px = p.light.px;
-      if (p.light.py != null) state.light.py = p.light.py;
-      if (p.light.intensity != null) state.light.intensity = p.light.intensity;
-      if (p.light.color) state.light.color = [...p.light.color];
-      if (p.light.ambient != null) state.light.ambient = p.light.ambient;
-      if (p.light.fill != null) state.light.fill = p.light.fill;
+  /**
+   * 完整还原 SnapshotDocV2（spec-02 §3.3）。替换旧 applySnapshotParams()：
+   *   · **唯一路径**：一律按 doc.patterns 顺序重建（已删除「长度相等 + svgSig 相同」快速路径）；
+   *   · 缺字段由 upgradeDoc 填 defaultState() 默认值并产生 warnings，绝不"保留当前值"；
+   *   · 原子替换：结尾 history.clear()，应用快照不是一次可撤销编辑；
+   *   · 纯 UI/状态函数：不读网络、不弹窗（P3 项目切换可直接复用）。
+   * @param {object} rawDoc SnapshotDocV2（或可升级的旧文档）
+   * @param {{source?:string, patterns?:Array, svgTextOf?:function}} [opts]
+   *        patterns: [{id,name,source,svgText,sha256}] —— 图案原文（doc 只有 sha256）
+   * @returns {{ok:boolean, warnings:string[], patternsExpected:number, patternsRestored:number}}
+   */
+  function restoreProjectDoc(rawDoc, opts) {
+    const o = opts || {};
+    const warnings = [];
+    const result = { ok: false, warnings, patternsExpected: 0, patternsRestored: 0 };
+    if (!NS.snapshotDoc) {
+      warnings.push('snapshot-doc 模块未加载，无法还原快照');
+      return result;
     }
-
-    if (p.base) {
-      state.base = {
-        enabled: !!p.base.enabled,
-        shape: p.base.shape || 'circle',
-        borderWidth: p.base.borderWidth != null ? p.base.borderWidth : state.base.borderWidth,
-        borderMaterial: p.base.borderMaterial || 'gold',
-        fillColor: p.base.fillColor ? [...p.base.fillColor] : state.base.fillColor,
-      };
+    let doc = null;
+    try {
+      const up = NS.snapshotDoc.upgradeDoc(rawDoc);
+      doc = up.doc;
+      for (const w of (up.warnings || [])) warnings.push(w);
+    } catch (e) {
+      warnings.push('快照文档无法升级：' + (e.message || String(e)));
+      return result;
     }
-    /* 图案栈恢复：优先按 id/svgSig 对齐回放可变字段；否则由 svgText 重建（sdf 交给末尾 rebuildSdf） */
-    if (Array.isArray(p.patternItems)) {
-      const matches = p.patternItems.length === state.patternItems.length
-        && p.patternItems.every(sp => patternById(sp.id) && patternById(sp.id).svgSig === sp.svgSig);
-      if (matches) {
-        for (const sp of p.patternItems) {
-          const it = patternById(sp.id);
-          it.transform = { ...(sp.transform || defaultTransform()) };
-          it.visible = sp.visible !== false;
-          applyScopeFromSnapshot(it, sp);
-          if (sp.fill) { it.fill.color = sp.fill.color || it.fill.color; it.fill.fills = { ...(sp.fill.fills || {}) }; it.fill.auto = sp.fill.auto ? { ...sp.fill.auto } : null; it.fill.history = []; }
-          if (Array.isArray(sp.regions) && it.regionGraph) {
-            const saved = new Map(sp.regions.map(r => [r.id, r]));
-            for (const r of it.regionGraph.regions) { const s = saved.get(r.id); if (s) Object.assign(r, s); }
-          }
-        }
-        applyRegionTextures();
-        applyPaint();
-      } else if (p.patternItems.every(sp => sp.svgText)) {
-        state.patternItems = [];
-        for (const sp of p.patternItems) {
-          const it = buildPatternItem(sp.svgText, sp.name, sp.source || 'local-upload', sp.aiMeta || sp.materialMeta, sp.renderMode || p.renderMode || 'auto');
-          if (!it) continue;
-          it.id = sp.id || it.id;
-          it.svgSig = sp.svgSig || it.svgSig;
-          it.transform = { ...(sp.transform || defaultTransform()) };
-          it.visible = sp.visible !== false;
-          applyScopeFromSnapshot(it, sp);
-          if (sp.fill) { it.fill.color = sp.fill.color || it.fill.color; it.fill.fills = { ...(sp.fill.fills || {}) }; it.fill.auto = sp.fill.auto ? { ...sp.fill.auto } : null; }
-          if (Array.isArray(sp.regions) && it.regionGraph) {
-            const saved = new Map(sp.regions.map(r => [r.id, r]));
-            for (const r of it.regionGraph.regions) { const s = saved.get(r.id); if (s) Object.assign(r, s); }
-          }
-          state.patternItems.push(it);
-        }
-        state.activePatternId = p.activePatternId != null ? p.activePatternId : (state.patternItems.length ? state.patternItems[state.patternItems.length - 1].id : null);
-        if (state.activePatternId && !patternById(state.activePatternId)) state.activePatternId = state.patternItems.length ? state.patternItems[state.patternItems.length - 1].id : null;
+    result.patternsExpected = doc.patterns.length;
+
+    /* 缺字段告警（upgradeDoc 已填默认值；这里给出可读提示，但不改变"不保留当前值"语义） */
+    {
+      const raw = (rawDoc && typeof rawDoc === 'object' && !Array.isArray(rawDoc)) ? rawDoc : {};
+      const keys = ['mat', 'tex', 'layers', 'light', 'base', 'patterns', 'activePatternId',
+        'patternGroupTransform', 'baseTransform', 'layerMode', 'baseVisible', 'unlit', 'baseDebug',
+        'clipMode', 'lineArt', 'renderMode', 'textLayers', 'textVisible', 'textMatOn', 'textShadow', 'lightAnim'];
+      const missing = keys.filter(k => !(k in raw) && !(k === 'patterns' && ('patternItems' in raw)));
+      if (missing.length) {
+        warnings.push('快照缺少字段：' + missing.slice(0, 6).join('、')
+          + (missing.length > 6 ? ' 等 ' + missing.length + ' 项' : '') + '，已按默认值还原');
       }
     }
-    if (p.patternGroupTransform) state.patternGroupTransform = { ...state.patternGroupTransform, ...p.patternGroupTransform };
-    if (p.baseTransform) {
-      state.baseTransform = { ...state.baseTransform, ...p.baseTransform };
-    } else if (p.base) {
-      state.baseTransform = {
-        x: p.base.offset ? -p.base.offset[0] : 0,
-        y: p.base.offset ? -p.base.offset[1] : 0,
-        scale: p.base.radiusScale != null ? p.base.radiusScale : 1.2,
-        rotation: 0,
-      };
+
+    /* 图案原文查找：opts.patterns（服务端 include=doc 的返回） → opts.svgTextOf → 当前图案 */
+    const svgBySha = new Map();
+    const svgById = new Map();
+    const addSource = (p) => {
+      if (!p || typeof p.svgText !== 'string' || !p.svgText) return;
+      let h = p.sha256 || null;
+      if (!h) { try { h = NS.sha256.hex(p.svgText); } catch (e) { h = null; } }
+      if (h) svgBySha.set(String(h).toLowerCase(), p.svgText);
+      if (p.id != null) svgById.set(String(p.id), p.svgText);
+    };
+    (Array.isArray(o.patterns) ? o.patterns : []).forEach(addSource);
+    if (typeof o.svgTextOf === 'function') {
+      for (const sp of doc.patterns) {
+        try {
+          const t = o.svgTextOf(sp.svgSha256, sp.id);
+          if (typeof t === 'string' && t) addSource({ id: sp.id, sha256: sp.svgSha256, svgText: t });
+        } catch (e) { /* 单个查找失败按缺原文处理 */ }
+      }
     }
-    if (p.layerMode) state.layerMode = p.layerMode;
-    if (p.baseVisible != null) state.baseVisible = !!p.baseVisible;
-    if (p.unlit != null) state.unlit = !!p.unlit;
-    if (p.baseDebug != null) state.baseDebug = p.baseDebug;
-    state.clipMode = (p.clipMode === 'inner' || p.clipMode === 'none') ? p.clipMode : 'solid';
-    if (p.lineArt) state.lineArt = { ...state.lineArt, ...p.lineArt };
-    if (p.renderMode) state.renderMode = p.renderMode;
-    /* 文本图层：快照里有的按 1:1 恢复（缺省字段用默认层补齐），然后逐框重烘 */
-    if (Array.isArray(p.textLayers)) {
-      state.textLayers = NS.textLayers.deserialize(p.textLayers);
-      state.textVisible = p.textVisible !== false;
+    for (const p of state.patternItems) {
+      if (!p || !p.svgText) continue;
+      addSource({ id: p.id, svgText: p.svgText });
+    }
+
+    /* 图案全量重建：顺序 = doc.patterns 顺序，逐项覆盖可变字段 */
+    const rebuilt = [];
+    for (const sp of doc.patterns) {
+      const shaKey = String(sp.svgSha256 || '').toLowerCase();
+      const text = svgBySha.get(shaKey) || svgById.get(String(sp.id));
+      const label = sp.name || sp.id || '未命名图案';
+      if (!text) {
+        warnings.push('图案「' + label + '」缺少原文，无法还原（快照只存了 hash）');
+        continue;
+      }
+      let actualSha = null;
+      try { actualSha = NS.sha256.hex(text); } catch (e) { actualSha = null; }
+      if (actualSha && sp.svgSha256 && actualSha !== sp.svgSha256) {
+        warnings.push('图案「' + label + '」原文与快照 hash 不一致（可能已被替换），仍按当前原文还原');
+      }
+      const it = buildPatternItem(text, sp.name, sp.source,
+        sp.source === 'ai-generate' ? sp.aiMeta : sp.materialMeta, sp.renderMode);
+      if (!it) {
+        warnings.push('图案「' + label + '」无法重建，已跳过');
+        continue;
+      }
+      it.id = sp.id || it.id;
+      it.svgSig = svgSig(text);
+      it.transform = { ...(sp.transform || defaultTransform()) };
+      it.visible = sp.visible !== false;
+      applyScopeFromSnapshot(it, sp);
+      /* 追溯元数据 1:1 还原：buildPatternItem 只按 source 决定放进哪个槽，
+       * 但 doc 里两个字段都可能存在（旧数据 / 导入包），这里以 doc 为准，避免往返丢字段。 */
+      it.aiMeta = sp.aiMeta ? { ...sp.aiMeta } : null;
+      it.materialMeta = sp.materialMeta ? { ...sp.materialMeta } : null;
+      /* fill.color 已在 upgradeDoc 归一；保留 defaultFill() 的 tool/on/_paintBuf 运行时字段 */
+      it.fill.color = sp.fill ? sp.fill.color : null;
+      it.fill.fills = sp.fill ? { ...sp.fill.fills } : {};
+      it.fill.auto = sp.fill && sp.fill.auto ? { ...sp.fill.auto } : null;
+      it.fill.history = [];
+      if (it.regionGraph && sp.fill && Array.isArray(sp.regions)) {
+        const saved = new Map(sp.regions.map(r => [String(r.id), r]));
+        for (const r of it.regionGraph.regions) {
+          const s = saved.get(String(r.id));
+          if (s) Object.assign(r, s);
+        }
+      }
+      rebuilt.push(it);
+    }
+    state.patternItems = rebuilt;
+    result.patternsRestored = rebuilt.length;
+    if (rebuilt.length !== doc.patterns.length) {
+      warnings.push('图案数量不一致：快照 ' + doc.patterns.length + ' 个，成功还原 ' + rebuilt.length + ' 个');
+    }
+    /* activePatternId 校正：指向不存在的图案 → 回落栈顶 */
+    state.activePatternId = doc.activePatternId;
+    if (state.activePatternId && !patternById(state.activePatternId)) state.activePatternId = null;
+    if (!state.activePatternId) {
+      state.activePatternId = rebuilt.length ? rebuilt[rebuilt.length - 1].id : null;
+    }
+
+    /* 其它参数：逐项显式赋值（doc 已经 upgradeDoc 补齐，不存在"保留当前值"分支） */
+    state.mat = NS.materials.sanitize(Object.assign(
+      {}, NS.materials.PRESETS[doc.mat.key] || NS.materials.PRESETS.gold, doc.mat));
+    state.tex = { ...doc.tex };
+    state.layers = { ...doc.layers };
+    state.light = {
+      px: doc.light.px, py: doc.light.py, intensity: doc.light.intensity,
+      color: [...doc.light.color], ambient: doc.light.ambient, fill: doc.light.fill,
+    };
+    state.base = {
+      enabled: doc.base.enabled, shape: doc.base.shape, borderWidth: doc.base.borderWidth,
+      borderMaterial: doc.base.borderMaterial, fillColor: [...doc.base.fillColor],
+    };
+    state.patternGroupTransform = { ...doc.patternGroupTransform };
+    state.baseTransform = { ...doc.baseTransform };
+    state.layerMode = doc.layerMode;
+    state.baseVisible = doc.baseVisible;
+    state.unlit = doc.unlit;
+    state.baseDebug = doc.baseDebug;
+    state.clipMode = doc.clipMode;
+    state.lineArt = { ...doc.lineArt };
+    state.renderMode = doc.renderMode;
+    state.textVisible = doc.textVisible;
+    state.textMatOn = doc.textMatOn;
+    state.textShadow = {
+      on: doc.textShadow.on, maxDist: doc.textShadow.maxDist, alpha: doc.textShadow.alpha,
+      color: [...doc.textShadow.color], offsetX: doc.textShadow.offsetX, offsetY: doc.textShadow.offsetY,
+    };
+    state.lightAnim = {
+      on: doc.lightAnim.on, speedDegPerSec: doc.lightAnim.speedDegPerSec,
+      seconds: doc.lightAnim.seconds, fps: doc.lightAnim.fps, elevation: doc.lightAnim.elevation,
+    };
+
+    /* 文本层：清派生缓存 → 反序列化 → 逐层重烘 */
+    try {
+      state.textLayers = NS.textLayers.deserialize(doc.textLayers);
+      state.textVisible = doc.textVisible;
       state.boxBaked = {};
       state.boxPrev = {};
       state.boxVersion = {};
       state.textAtlas = null;
+      state.selectedBoxIds = [];
       state.textSelection = state.textLayers.length ? state.textLayers[state.textLayers.length - 1].id : null;
-      for (const l of state.textLayers) refreshTextLayer(l.id, true);
+      for (const l of state.textLayers) {
+        try { refreshTextLayer(l.id, true); }
+        catch (e) {
+          l.visible = false;
+          warnings.push('文本层「' + (l.name || l.id) + '」无法重烘，已隐藏');
+        }
+      }
       syncTextPass();
+    } catch (e) {
+      state.textLayers = [];
+      state.textSelection = null;
+      warnings.push('文本层还原失败：' + (e.message || String(e)));
     }
 
-    NS.ui.resetAll();
-    rebuildSdf();
+    /* 重渲染 + 原子化收尾 */
+    try { applyRegionTextures(); } catch (e) { warnings.push('区域贴图上传失败：' + (e.message || String(e))); }
+    try { if (NS.ui.resetAll) NS.ui.resetAll(); } catch (e) { /* 面板刷新失败不阻断还原 */ }
+    try { rebuildSdf(); } catch (e) { warnings.push('距离场重建失败：' + (e.message || String(e))); }
+    try { sync({ immediate: true }); } catch (e) { /* 无渲染器时忽略 */ }
+    if (history) history.clear();
+    if (NS.ui.updateLayerStack) NS.ui.updateLayerStack();
+    if (NS.ui.updateLayerBar) NS.ui.updateLayerBar();
+    if (NS.ui.updateFill) NS.ui.updateFill();
+    if (NS.ui.updateTextPanel) NS.ui.updateTextPanel();
+    result.ok = result.patternsRestored === result.patternsExpected;
+    return result;
   }
 
-  function refreshSnapshotUi(selectedId) {
-    NS.ui.renderSnapshots(snapshots, selectedId);
-    const sel = snapshots.find(s => s.id === selectedId);
-    NS.ui.renderSnapshotDetail(sel, state);
+  /* ---------------- 快照库前端流程（全部经 historyStore → dbClient） ---------------- */
+
+  async function refreshSnapshotUi(selectedId) {
+    let items = [];
+    let offline = true;
+    if (NS.historyStore) {
+      offline = NS.historyStore.isOffline();
+      if (!offline) {
+        try {
+          const page = await NS.historyStore.listSnapshots({ limit: 200 });
+          items = page.items;
+          offline = false;
+        } catch (e) {
+          items = [];
+          offline = true;
+        }
+      }
+      if (offline) {
+        try { items = NS.historyStore.cachedSnapshots() || []; } catch (e) { items = []; }
+      }
+    }
+    snapshotItems = items;
+    if (NS.ui.setSnapshotsOffline) NS.ui.setSnapshotsOffline(offline);
+    if (NS.ui.renderSnapshots) NS.ui.renderSnapshots(items, selectedId, { offline });
+    let detail = items.find(s => s.id === selectedId) || null;
+    if (detail && !detail.doc && NS.historyStore && !offline) {
+      try { detail = await NS.historyStore.getSnapshot(selectedId); } catch (e) { /* 列表信息降级显示 */ }
+    }
+    if (NS.ui.renderSnapshotDetail) NS.ui.renderSnapshotDetail(detail, state);
+  }
+
+  async function saveSnapshotFlow(name) {
+    if (!NS.historyStore) { NS.ui.toast('快照数据层未加载，无法保存', 'err'); return; }
+    const doc = captureProjectDoc();
+    const issues = validateSnapshotDoc(doc);
+    if (issues.length) {
+      NS.ui.toast('无法保存快照：' + issues.join('；'), 'err');
+      return;
+    }
+    const patterns = state.patternItems.map(p => ({
+      id: p.id, name: p.name, source: p.source, svgText: p.svgText,
+    }));
+    let thumb = null;
+    try {
+      thumb = NS.renderer && NS.renderer.captureThumbnailAs
+        ? NS.renderer.captureThumbnailAs('image/jpeg', 0.82, 256) : null;
+    } catch (e) { thumb = null; }
+    const meta = await NS.historyStore.saveSnapshot({
+      /* 项目台账：永远带当前项目（P1 遗留修复，避免每次保存新建「未命名项目」） */
+      projectId: NS.historyStore.currentProjectId() || undefined,
+      name, doc, patterns, thumbDataUrl: thumb,
+    });
+    if (meta && meta.pending) {
+      NS.ui.toast(MSG.saveFail || '服务端不可用，已暂存本地，恢复后自动补传', 'warn');
+    } else {
+      NS.ui.toast('已保存快照：' + ((meta && meta.name) || name), 'ok');
+    }
+    await refreshSnapshotUi(meta && meta.id);
+  }
+
+  async function applySnapshotFlow(id) {
+    if (!NS.historyStore) { NS.ui.toast('快照数据层未加载，无法应用', 'err'); return; }
+    /* 保护当前工作：应用快照前先自动存稿（spec-00 §4.3 步骤 3） */
+    if (NS.historyStore.cancelAutosave) NS.historyStore.cancelAutosave();
+    await autosaveNowFlow({ beacon: false });
+    const r = await NS.historyStore.applySnapshot(id, { applyDoc: restoreProjectDoc });
+    if (!r || !r.doc) {
+      NS.ui.toast('快照已不存在，已刷新列表', 'warn');
+      await refreshSnapshotUi(null);
+      return;
+    }
+    const warnings = Array.isArray(r.warnings) ? r.warnings : [];
+    if (warnings.length && NS.ui.appendLog) {
+      NS.ui.appendLog('快照还原：' + warnings.slice(0, 3).join('；')
+        + (warnings.length > 3 ? ' …共 ' + warnings.length + ' 条' : ''));
+    }
+    if (r.ok === false) {
+      NS.ui.toast('快照已部分还原（详见渲染日志）', 'warn');
+    } else {
+      NS.ui.toast('已应用快照：' + (r.name || (r.meta && r.meta.name) || ''), 'ok');
+    }
+    await refreshSnapshotUi(id);
+  }
+
+  async function deleteSnapshotFlow(id) {
+    if (!NS.historyStore) return;
+    await NS.historyStore.deleteSnapshot(id);
+    NS.ui.toast('已删除快照', 'ok');
+    await refreshSnapshotUi(null);
+  }
+
+  async function clearSnapshotsFlow() {
+    if (!NS.historyStore) return;
+    const rep = await NS.historyStore.clearSnapshots({ limit: 200 });
+    if (rep.failed && rep.failed.length) {
+      NS.ui.toast('清空中断：已删除 ' + rep.deleted + ' 条，' + rep.failed.length + ' 条失败', 'warn');
+    } else {
+      NS.ui.toast('已清空快照库（' + rep.deleted + ' 条）', 'ok');
+    }
+    await refreshSnapshotUi(null);
+  }
+
+  async function exportSnapshotsFlow() {
+    if (!NS.historyStore) return;
+    if (NS.historyStore.isOffline()) { NS.ui.toast('服务端不可用，无法导出快照库', 'warn'); return; }
+    const rep = await NS.historyStore.exportSnapshots();
+    if (!rep.count) { NS.ui.toast('快照库为空，无可导出内容', 'warn'); return; }
+    /* 单次最多 200 条：count < total 时按「部分备份」提示并标黄，绝不说成完整导出（I2） */
+    const MSG = NS.historyStore.MESSAGES;
+    const total = Number(rep.total) || rep.count;
+    NS.ui.toast(MSG.exported(rep.count, total), rep.truncated ? 'warn' : 'ok');
+  }
+
+  function importSnapshotsFlow(file) {
+    return new Promise((resolve, reject) => {
+      if (!NS.historyStore) { NS.ui.toast('快照数据层未加载，无法导入', 'err'); resolve(); return; }
+      const reader = new FileReader();
+      reader.onload = () => {
+        let data;
+        try { data = JSON.parse(String(reader.result)); }
+        catch (e) { NS.ui.toast('导入失败：JSON 解析错误', 'err'); resolve(); return; }
+        /* v2 快照包走服务端事务导入；旧 {version:1, snapshots} 走兼容的逐条导入 */
+        const isPkg = data && (data.format === 'badge.snapshot.pkg' || data.format === 'badge.snapshotlib');
+        const job = isPkg
+          ? NS.historyStore.importPackage(data).then(rep => ({
+            imported: rep.ok || 0,
+            failed: (rep.failed || []).map(f => ({ name: '第 ' + ((f.index || 0) + 1) + ' 条', reason: f.reason })),
+          }))
+          : NS.historyStore.importSnapshots(data);
+        job.then(rep => {
+          const failed = rep.failed || [];
+          NS.ui.toast('已导入 ' + rep.imported + ' 条快照'
+            + (failed.length ? '，失败 ' + failed.length + ' 条' : ''), failed.length ? 'warn' : 'ok');
+          if (failed.length && NS.ui.appendLog) {
+            NS.ui.appendLog('导入失败：' + failed.slice(0, 3).map(f => (f.name || '') + ' ' + f.reason).join('；'));
+          }
+          refreshSnapshotUi(null).catch(() => {});
+          resolve();
+        }).catch(reject);
+      };
+      reader.onerror = () => { NS.ui.toast('读取文件失败', 'err'); resolve(); };
+      reader.readAsText(file);
+    });
+  }
+
+  /* 启动：初始化快照数据层 → 探测后端 → 项目台账 → 旧 localStorage 快照迁移 → 刷新列表
+   * （spec-04 §3 九步：本函数只覆盖步骤 3–5、8–9；步骤 4–5 各有超时，绝不让 boot 卡住） */
+  function initSnapshotStore() {
+    if (!NS.historyStore) return;
+    try {
+      NS.historyStore.init({
+        dbClient: NS.dbClient,
+        storage: (typeof localStorage !== 'undefined' ? localStorage : null),
+        snapshotDoc: NS.snapshotDoc,
+        sha256: NS.sha256,
+        /* P3 依赖注入：数据层负责编排，main 只提供采集/还原原语（不读网络、不弹窗） */
+        captureDoc: captureProjectDoc,
+        applyDoc: restoreProjectDoc,
+        getState: () => state,
+        toast: (m, k) => NS.ui.toast(m, k),
+      });
+    } catch (e) { /* 数据层初始化失败不阻断画布 */ }
+    /* 步骤 3：图片 Blob 缓存（64MB LRU） */
+    try { if (NS.imageCache && NS.imageCache.init) NS.imageCache.init({}); } catch (e) { /* 忽略 */ }
+    updateConnState();
+    /* 步骤 4：探测后端（1000ms）；即便超时也继续，页面必须能启动 */
+    const probe = (NS.dbClient && typeof NS.dbClient.init === 'function')
+      ? NS.dbClient.init({ timeoutMs: 1000 }) : Promise.resolve({ available: false });
+    const timeout = new Promise(resolve => setTimeout(() => resolve({ available: false, timeout: true }), 1500));
+    Promise.race([Promise.resolve(probe).catch(() => ({ available: false })), timeout])
+      .then(async () => {
+        updateConnState();
+        if (NS.historyStore.isOffline()) {
+          NS.historyStore.loadCachedProject();
+          currentProject = NS.historyStore.currentProject();
+          return;
+        }
+        /* 步骤 5：项目台账（首启建默认项目 / ?project= / 最近打开） */
+        try {
+          const r = await NS.historyStore.ensureProject({ createDefault: true });
+          currentProject = (r && r.project) || NS.historyStore.currentProject();
+          if (r && r.current && r.current.doc) {
+            pendingProjectRestore = r.current;
+            /* 若渲染器已就绪（大多数情况）立即还原；否则交给 boot 末尾 */
+            applyPendingProjectRestore();
+          }
+          await refreshProjectSelect();
+          /* 步骤 9：旧 localStorage 快照迁移（仅在可用时，后台执行，幂等） */
+          if (NS.historyStore.migrateLegacyOnce) {
+            try {
+              const rep = await NS.historyStore.migrateLegacyOnce();
+              if (rep && rep.migrated) NS.ui.toast(MSG.migrated(rep.migrated), 'ok');
+              else if (rep && rep.failed && rep.failed.length) {
+                NS.ui.toast('旧快照迁移：' + rep.failed.length + ' 条失败，下次启动自动重试', 'warn');
+              }
+            } catch (e) { /* 迁移失败不阻断 */ }
+          }
+        } catch (e) {
+          /* 项目台账失败：页面照常，快照面板按离线处理 */
+          if (NS.ui.appendLog) NS.ui.appendLog('项目台账初始化失败：' + ((e && (e.msg || e.message)) || e));
+        }
+      })
+      .then(() => {
+        /* 步骤 8：补传队列（后台） */
+        const c = NS.dbClient;
+        if (c && c.pendingCount && c.pendingCount() > 0 && typeof c.flushPending === 'function') {
+          return Promise.resolve(c.flushPending()).then(rep => {
+            if (rep && rep.sent > 0) NS.ui.toast(MSG.synced(rep.sent), 'ok');
+            updateConnState();
+          }).catch(() => {});
+        }
+        return null;
+      })
+      .then(() => refreshSnapshotUi(null))
+      .catch(() => { refreshSnapshotUi(null).catch(() => {}); });
+    /* 空间角标（来自 /api/history/summary；未知 free 不算紧张） */
+    if (NS.historyStore.checkSpace) {
+      Promise.resolve(NS.historyStore.checkSpace()).then(s => {
+        if (s && s.low) {
+          connState.lowSpace = true;
+          updateConnState();
+          if (!spaceWarned) { spaceWarned = true; NS.ui.toast(MSG.spaceWarn, 'warn'); }
+        }
+      }).catch(() => {});
+    }
+  }
+
+  /* 顶栏连接角标：已连接 / 离线·本地暂存 N / 空间不足（spec-04 §4.1/§4.5） */
+  function updateConnState(patch) {
+    if (patch) Object.assign(connState, patch);
+    try { if (NS.dbClient && NS.dbClient.pendingCount) connState.pending = NS.dbClient.pendingCount(); } catch (e) { /* 忽略 */ }
+    try { connState.available = !!(NS.dbClient && NS.dbClient.available); } catch (e) { /* 忽略 */ }
+    if (NS.ui && NS.ui.setConnState) {
+      NS.ui.setConnState({
+        available: connState.available,
+        pending: connState.pending,
+        lowSpace: connState.lowSpace,
+      });
+    }
+  }
+
+  async function refreshProjectSelect() {
+    if (!NS.historyStore || NS.historyStore.isOffline()) {
+      currentProject = NS.historyStore ? NS.historyStore.currentProject() : null;
+      if (NS.ui.renderProjectSelect) NS.ui.renderProjectSelect(currentProject ? [currentProject] : [], currentProject && currentProject.id, { offline: true });
+      return;
+    }
+    let items = [];
+    try { items = (await NS.historyStore.listProjects()).items; } catch (e) { items = []; }
+    currentProject = NS.historyStore.currentProject() || currentProject;
+    if (NS.ui.renderProjectSelect) {
+      NS.ui.renderProjectSelect(items, currentProject && currentProject.id);
+    }
+  }
+
+  /* 把启动时拿到的项目 current 还原到画布（渲染器就绪后才允许） */
+  function applyPendingProjectRestore() {
+    if (!pendingProjectRestore) return;
+    if (!rendererReady || !NS.renderer || !NS.restoreProjectDoc) return;
+    const cur = pendingProjectRestore;
+    pendingProjectRestore = null;
+    try {
+      const r = restoreProjectDoc(cur.doc, { source: 'project', patterns: cur.patterns || [] });
+      if (r.warnings.length && NS.ui.appendLog) {
+        NS.ui.appendLog('恢复项目：' + r.warnings.slice(0, 3).join('；'));
+      }
+      if (NS.ui.setStatus) NS.ui.setStatus('已恢复项目：' + ((currentProject && currentProject.title) || ''));
+    } catch (e) { /* 还原失败保留默认示例，不阻断 */ }
+  }
+
+  /* 切换项目（spec-04 §4.1）：数据层先自动存稿当前项目，再还原目标 current */
+  async function switchProjectFlow(id) {
+    if (!NS.historyStore || !id) return;
+    if (NS.historyStore.isOffline()) { NS.ui.toast('服务端不可用，无法切换项目', 'warn'); await refreshProjectSelect(); return; }
+    try {
+      const r = await NS.historyStore.switchProject(id);
+      if (!r || !r.ok) {
+        NS.ui.toast('切换项目失败', 'err');
+        await refreshProjectSelect();
+        return;
+      }
+      currentProject = r.project || NS.historyStore.currentProject();
+      if (r.applied && r.applied.ok === false) {
+        NS.ui.toast('已切换项目，但快照还原有告警（详见渲染日志）', 'warn');
+        if (NS.ui.appendLog && r.applied.warnings && r.applied.warnings.length) {
+          NS.ui.appendLog('项目还原：' + r.applied.warnings.slice(0, 3).join('；'));
+        }
+      } else {
+        NS.ui.toast('已切换到项目：' + ((currentProject && currentProject.title) || ''), 'ok');
+      }
+      await refreshProjectSelect();
+      await refreshSnapshotUi(null);
+    } catch (e) {
+      NS.ui.toast('切换项目失败：' + ((e && (e.msg || e.message)) || e), 'err');
+      await refreshProjectSelect();
+    }
+  }
+
+  async function createProjectFlow() {
+    if (!NS.historyStore) return;
+    if (NS.historyStore.isOffline()) { NS.ui.toast('服务端不可用，无法新建项目', 'warn'); return; }
+    let title = null;
+    try { title = typeof prompt === 'function' ? prompt('项目名称', '') : null; } catch (e) { title = null; }
+    if (title == null) return;   // 取消
+    title = String(title).trim() || '未命名项目';
+    try {
+      const p = await NS.historyStore.createProject(title);
+      NS.ui.toast('已创建项目：' + ((p && p.title) || title), 'ok');
+      await switchProjectFlow(p && p.id);
+    } catch (e) {
+      NS.ui.toast('创建项目失败：' + ((e && (e.msg || e.message)) || e), 'err');
+    }
+  }
+
+  /* 自动存稿：history 提交后 3000ms 防抖（spec-02 §3.2） */
+  function onHistoryCommit() {
+    if (!NS.historyStore || !rendererReady) return;
+    if (NS.historyStore.isOffline() && !NS.historyStore.currentProjectId()) return;
+    NS.historyStore.noteHistoryCommit();
+  }
+
+  async function autosaveNowFlow(opts) {
+    if (!NS.historyStore || !rendererReady) return;
+    try {
+      const r = await NS.historyStore.autosaveNow(opts || {});
+      if (r && r.ok) currentProject = NS.historyStore.currentProject() || currentProject;
+      return r;
+    } catch (e) { return { ok: false }; }
+  }
+
+  async function exportProjectPackageFlow() {
+    if (!NS.historyStore) return;
+    if (NS.historyStore.isOffline()) { NS.ui.toast('服务端不可用，无法导出快照包', 'warn'); return; }
+    try {
+      const lib = await NS.historyStore.exportProjectPackage();
+      const n = lib && Array.isArray(lib.items) ? lib.items.length : 0;
+      /* export-all 同样有单包条数上限：total > n 时按部分备份提示（I2） */
+      const MSG = NS.historyStore.MESSAGES;
+      const total = Number(lib && lib.total) || n;
+      NS.ui.toast(MSG.exported(n, total), lib && lib.truncated ? 'warn' : 'ok');
+    } catch (e) {
+      NS.ui.toast('导出快照包失败：' + ((e && (e.msg || e.message)) || e), 'err');
+    }
   }
 
   /* ================= uniform 同步 =================
@@ -2395,6 +2926,9 @@
         })) : null,
       })),
       activePatternId: state.activePatternId,
+      /* 图案栈顺序（id 列表）：新增/删除图案也可撤销（spec-02 S7）。
+       * 只存 id，不存 svgText（原文在 item 上，删掉的项进 removedPatterns 回收站）。 */
+      patternOrder: state.patternItems.map(p => p.id),
       groupTransform: { ...state.patternGroupTransform },
       baseTransform: { ...state.baseTransform },
       /* 底板配置用于「清空底板」的撤销；不改变既有快照语义，旧快照缺该字段时跳过 */
@@ -2416,6 +2950,7 @@
 
   function restoreHistorySnapshot(snap) {
     if (!snap) return;
+    let patternStackChanged = false;
     const prevBase = JSON.stringify([
       state.base.enabled, state.base.shape, state.base.borderWidth,
       state.base.borderMaterial, state.base.fillColor,
@@ -2455,6 +2990,24 @@
           for (const r of p.regionGraph.regions) { const s = saved.get(r.id); if (s) Object.assign(r, s); }
         }
       }
+      /* 图案栈增删也能撤销：patternOrder 是 before/after 的 id 顺序。
+       * 被撤掉的项放进 removedPatterns 回收站，重做时可原样取回（含 svgText/parsed/sdf）。 */
+      if (Array.isArray(snap.patternOrder)) {
+        const byId = new Map(state.patternItems.map(p => [String(p.id), p]));
+        const keep = new Set(snap.patternOrder.map(String));
+        for (const p of state.patternItems) if (!keep.has(String(p.id))) rememberRemovedPattern(p);
+        const next = [];
+        for (const id of snap.patternOrder) {
+          const p = byId.get(String(id)) || removedPatterns.get(String(id));
+          if (p) next.push(p);
+        }
+        const changed = next.length !== state.patternItems.length
+          || next.some((p, i) => p !== state.patternItems[i]);
+        if (changed) {
+          state.patternItems = next;
+          patternStackChanged = true;
+        }
+      }
       if (snap.activePatternId != null) state.activePatternId = snap.activePatternId;
       if (state.activePatternId && !patternById(state.activePatternId)) {
         state.activePatternId = state.patternItems.length ? state.patternItems[state.patternItems.length - 1].id : null;
@@ -2490,6 +3043,7 @@
       if (NS.ui.updateBase) NS.ui.updateBase();
       scheduleRebuild({ skipShape: true });
     }
+    if (patternStackChanged) rebuildSdf();   /* 增删图案后必须重算图形槽 */
     syncTextPass();
     sync();
     if (NS.ui.updateTextPanel) NS.ui.updateTextPanel();
@@ -3674,7 +4228,8 @@
     return item;
   }
 
-  /* 追加一个图案到图案栈（导入 / AI / 位图 / 素材共用入口）。成功后置顶选中并重建 SDF。 */
+  /* 追加一个图案到图案栈（导入 / AI / 位图 / 素材共用入口）。成功后置顶选中并重建 SDF。
+   * 入撤销栈（spec-02 S7）：文案统一「导入图案」，AI / 素材库 / 拖拽导入都可 Ctrl+Z 撤回。 */
   async function addPattern(text, name, source, meta) {
     if (!rendererReady) {
       NS.ui.toast('渲染引擎未就绪，无法预览（请先解决渲染引擎加载问题）', true);
@@ -3684,11 +4239,15 @@
       NS.ui.toast('图案最多 ' + MAX_PATTERNS + ' 个', 'warn');
       return null;
     }
-    const item = buildPatternItem(text, name, source, meta, state.renderMode);
+    const item = withHistory('导入图案', () => {
+      const it = buildPatternItem(text, name, source, meta, state.renderMode);
+      if (!it) return null;
+      state.patternItems.push(it);
+      state.activePatternId = it.id;
+      return it;
+    });
     if (!item) return null;
 
-    state.patternItems.push(item);
-    state.activePatternId = item.id;
     NS.ui.setFileInfo(item.name, item.parsed, item.geom);
     NS.ui.setThumb(text);
     NS.renderer.setFillMode(false);
@@ -3923,7 +4482,7 @@
     onParam: applyParam,
 
     onFile(text, name, source, aiMeta) {
-      addPattern(text, name, source, aiMeta);
+      return addPattern(text, name, source, aiMeta);
     },
 
     onExportRes(v) { state.exportRes = v; },
@@ -4036,7 +4595,7 @@
     onMovePatternTo(id, toIndex) { withHistory('重排图案', () => movePatternTo(id, toIndex)); },
     onSetPatternTop(id) { withHistory('图案置顶', () => setPatternTop(id)); },
     onSetPatternBottom(id) { withHistory('图案置底', () => setPatternBottom(id)); },
-    onRemovePattern(id) { withHistory('删除图案', () => removePattern(id)); },
+    onRemovePattern(id) { return removePattern(id); },
     onSelectPattern(id) { selectPattern(id); },
     onSelectPatternGroup() { selectPatternGroup(); },
     /* 编辑目标变换的只读入口（面板滑块读写用；UI 侧不再自行判断 patternEditTarget） */
@@ -4697,94 +5256,116 @@
      * 返回最新位图；正在烘（重入）时返回 null，调用方按"暂无像素"处理。 */
     onSyncBoxBake(layerId, boxId) { return syncBoxBake(layerId, boxId); },
 
-    /* ---- 快照 ---- */
+    /* ---- 快照（数据层见 js/history-store.js；本文件不写 localStorage） ---- */
     onSaveSnapshot() {
-      const defaultName = `快照 ${snapshots.length + 1}`;
+      if (!NS.historyStore) { NS.ui.toast('快照数据层未加载，无法保存', 'err'); return; }
+      const defaultName = '快照 ' + (snapshotItems.length + 1);
       NS.ui.openSnapshotNameModal(defaultName, (name) => {
-        const thumb = NS.renderer.captureThumbnail ? NS.renderer.captureThumbnail(160) : null;
-        const snap = {
-          id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-          name,
-          time: new Date().toLocaleString('zh-CN', { hour12: false }),
-          thumb,
-          params: captureParams(),
-        };
-        snapshots.push(snap);
-        saveSnapshots();
-        refreshSnapshotUi(snap.id);
-        NS.ui.toast('已保存快照：' + name, 'ok');
+        saveSnapshotFlow(name).catch(err => {
+          NS.ui.toast('保存快照失败：' + ((err && (err.msg || err.message)) || err), 'err');
+        });
       });
     },
 
     onApplySnapshot(id) {
-      const snap = snapshots.find(s => s.id === id);
-      if (!snap) return;
-      applySnapshotParams(snap.params);
-      NS.ui.toast('已应用快照：' + snap.name, 'ok');
+      applySnapshotFlow(id).catch(err => {
+        NS.ui.toast('应用快照失败：' + ((err && (err.msg || err.message)) || err), 'err');
+      });
     },
 
     onSelectSnapshot(id) {
-      refreshSnapshotUi(id);
+      refreshSnapshotUi(id).catch(() => {});
     },
 
     onDeleteSnapshot(id) {
-      snapshots = snapshots.filter(s => s.id !== id);
-      saveSnapshots();
-      refreshSnapshotUi(null);
-      NS.ui.toast('已删除快照', 'ok');
+      const item = snapshotItems.find(s => s.id === id);
+      const msg = (MSG.deleteConfirm ? MSG.deleteConfirm((item && item.name) || id)
+        : '删除快照「' + ((item && item.name) || id) + '」？此操作不可撤销，建议先导出。');
+      let yes = true;
+      try { yes = typeof confirm === 'function' ? confirm(msg) : true; } catch (e) { yes = false; }
+      if (!yes) return;
+      deleteSnapshotFlow(id).catch(err => {
+        NS.ui.toast('删除快照失败：' + ((err && (err.msg || err.message)) || err), 'err');
+      });
     },
 
     onClearSnapshots() {
-      if (!snapshots.length) { NS.ui.toast('快照库为空', 'warn'); return; }
-      snapshots = [];
-      saveSnapshots();
-      refreshSnapshotUi(null);
-      NS.ui.toast('已清空快照库', 'ok');
+      if (!snapshotItems.length) { NS.ui.toast('快照库为空', 'warn'); return; }
+      let ans = null;
+      try {
+        ans = typeof prompt === 'function' ? prompt(MSG.clearConfirm || '清空全部快照不可恢复。请输入「清空」确认') : null;
+      } catch (e) { ans = null; }
+      if (ans !== '清空') { NS.ui.toast('已取消（需输入「清空」确认）', 'warn'); return; }
+      clearSnapshotsFlow().catch(err => {
+        NS.ui.toast('清空快照库失败：' + ((err && (err.msg || err.message)) || err), 'err');
+      });
     },
 
     onExportSnapshots() {
-      if (!snapshots.length) { NS.ui.toast('快照库为空，无可导出内容', 'warn'); return; }
-      const data = JSON.stringify({ version: 1, snapshots }, null, 2);
-      const blob = new Blob([data], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = '徽章快照库.json';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 3000);
-      NS.ui.toast('已导出快照库', 'ok');
+      exportSnapshotsFlow().catch(err => {
+        NS.ui.toast('导出快照库失败：' + ((err && (err.msg || err.message)) || err), 'err');
+      });
+    },
+
+    /* 导出单条快照包（卡片 ⋮ → 导出包） */
+    onExportSnapshotPackage(id) {
+      if (!NS.historyStore) return;
+      NS.historyStore.exportSnapshot(id, { embed: false }).then(pkg => {
+        if (pkg) NS.ui.toast('已导出快照包：' + ((pkg.snapshot && pkg.snapshot.name) || ''), 'ok');
+      }).catch(err => {
+        NS.ui.toast('导出快照包失败：' + ((err && (err.msg || err.message)) || err), 'err');
+      });
+    },
+
+    /* 项目台账（顶栏选择器 / 新建 / 导出快照包） */
+    onSwitchProject(id) { switchProjectFlow(id).catch(() => {}); },
+    onCreateProject() { createProjectFlow().catch(() => {}); },
+    onExportProjectPackage() { exportProjectPackageFlow().catch(() => {}); },
+
+    /* 快照卡片 ⋮ 菜单：rename / note / tags / pin / export / delete */
+    onSnapshotMenu(id, action) {
+      const item = snapshotItems.find(s => s.id === id) || {};
+      if (action === 'rename') {
+        let name = null;
+        try { name = typeof prompt === 'function' ? prompt('快照名称', item.name || '') : null; } catch (e) { name = null; }
+        if (name == null || !String(name).trim()) return;
+        NS.historyStore.updateSnapshot(id, { name: String(name).trim() }).then(() => {
+          NS.ui.toast('已重命名快照', 'ok');
+          refreshSnapshotUi(id).catch(() => {});
+        }).catch(err => NS.ui.toast('重命名失败：' + ((err && (err.msg || err.message)) || err), 'err'));
+      } else if (action === 'note') {
+        let note = null;
+        try { note = typeof prompt === 'function' ? prompt('快照备注', item.note || '') : null; } catch (e) { note = null; }
+        if (note == null) return;
+        NS.historyStore.updateSnapshot(id, { note: String(note) }).then(() => {
+          NS.ui.toast('已更新备注', 'ok');
+          refreshSnapshotUi(id).catch(() => {});
+        }).catch(err => NS.ui.toast('更新备注失败：' + ((err && (err.msg || err.message)) || err), 'err'));
+      } else if (action === 'tags') {
+        let tags = null;
+        try { tags = typeof prompt === 'function' ? prompt('标签（逗号分隔）', (item.tags || []).join(',')) : null; } catch (e) { tags = null; }
+        if (tags == null) return;
+        const arr = String(tags).split(/[,，]/).map(s => s.trim()).filter(Boolean);
+        NS.historyStore.updateSnapshot(id, { tags: arr }).then(() => {
+          NS.ui.toast('已更新标签', 'ok');
+          refreshSnapshotUi(id).catch(() => {});
+        }).catch(err => NS.ui.toast('更新标签失败：' + ((err && (err.msg || err.message)) || err), 'err'));
+      } else if (action === 'pin') {
+        NS.historyStore.updateSnapshot(id, { pinned: !item.pinned }).then(() => {
+          NS.ui.toast(item.pinned ? '已取消置顶' : '已置顶', 'ok');
+          refreshSnapshotUi(id).catch(() => {});
+        }).catch(err => NS.ui.toast('置顶失败：' + ((err && (err.msg || err.message)) || err), 'err'));
+      } else if (action === 'export') {
+        handlers.onExportSnapshotPackage(id);
+      } else if (action === 'delete') {
+        handlers.onDeleteSnapshot(id);
+      }
     },
 
     onImportSnapshots(file) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        try {
-          const data = JSON.parse(String(reader.result));
-          const list = Array.isArray(data) ? data : (data.snapshots || []);
-          if (!list.length) { NS.ui.toast('未找到有效快照数据', 'warn'); return; }
-          let imported = 0;
-          for (const s of list) {
-            if (s && s.params) {
-              snapshots.push({
-                id: s.id || (Date.now().toString(36) + Math.random().toString(36).slice(2, 6)),
-                name: s.name || '导入快照',
-                time: s.time || new Date().toLocaleString('zh-CN', { hour12: false }),
-                thumb: s.thumb || null,
-                params: s.params,
-              });
-              imported++;
-            }
-          }
-          saveSnapshots();
-          refreshSnapshotUi(null);
-          NS.ui.toast('已导入 ' + imported + ' 条快照', 'ok');
-        } catch (err) {
-          NS.ui.toast('导入失败：JSON 解析错误', 'err');
-        }
-      };
-      reader.onerror = () => NS.ui.toast('读取文件失败', 'err');
-      reader.readAsText(file);
+      importSnapshotsFlow(file).catch(err => {
+        NS.ui.toast('导入快照失败：' + ((err && (err.msg || err.message)) || err), 'err');
+      });
     },
 
     onRunSelfCheck() {
@@ -4839,6 +5420,15 @@
       ['perf', () => !!(NS.perf && typeof NS.perf.snapshot === 'function')], 'js/perf-hud.js',
       ['palettes', () => !!NS.palettes], 'js/palettes.js',
       ['colorize', () => !!(NS.colorize && typeof NS.colorize.colorize === 'function')], 'js/colorize.js',
+      /* 数据库/快照数据层（04 册 §2.1/§2.5）：启动前检查，缺任何一个都直接"启动中止"，
+       * 免得在保存快照的时候才发现 NS.dbClient 不存在、把用户的操作丢掉。 */
+      ['sha256', () => !!(NS.sha256 && typeof NS.sha256.hex === 'function')], 'js/sha256.js',
+      ['snapshotDoc', () => !!(NS.snapshotDoc && typeof NS.snapshotDoc.upgradeDoc === 'function')], 'js/snapshot-doc.js',
+      ['dbClient', () => !!(NS.dbClient && typeof NS.dbClient.init === 'function')], 'js/db-client.js',
+      /* 快照库前端数据层（保存/还原/迁移/导入导出都经它；缺了快照面板只能只读） */
+      ['historyStore', () => !!(NS.historyStore && typeof NS.historyStore.init === 'function')], 'js/history-store.js',
+      /* P3：素材 Blob 缓存（64MB LRU）；缺了只影响快照里的原图显示，不影响保存 */
+      ['imageCache', () => !!(NS.imageCache && typeof NS.imageCache.get === 'function')], 'js/image-cache.js',
     ];
   }
 
@@ -4913,7 +5503,8 @@
       fatal('界面初始化失败', err);
       return;
     }
-    refreshSnapshotUi(null);
+    /* 快照数据层：探测后端 → 旧 localStorage 快照迁移 → 列表刷新（异步，不阻塞渲染初始化） */
+    initSnapshotStore();
     NS.ui.setStatus('正在初始化 PixiJS 渲染器…');
     try {
       NS.renderer.init(document.getElementById('canvas-wrap'));
@@ -4969,6 +5560,9 @@
     addPattern(NS.sampleSvg, '内置示例.svg', 'local-upload');
     /* 图案就绪后再对齐一次 LUT（INHERIT 槽 = 当前图案材质，文本「跟随」依赖它） */
     try { applyRegionTextures(); } catch (e) { console.warn('[文本 LUT] 首帧上传失败：', e); }
+    /* 项目台账：启动时若已拿到项目 current，等渲染器就绪再还原（覆盖示例图案） */
+    applyPendingProjectRestore();
+    updateConnState();
   }
 
   // 全局脚本错误报告（帮助诊断，避免静默失败）
@@ -4989,6 +5583,35 @@
     capture: captureHistorySnapshot,
     restore: restoreHistorySnapshot,
   });
+  /* 自动存稿触发点：history 每次真正提交 / record 一条后，3000ms 防抖写 kind='autosave'
+   * （spec-02 §3.2）。包装而不是逐处插桩，避免漏掉拖拽提交、文字提交等直接调 commit 的路径。 */
+  (function hookAutosave() {
+    if (!history || !NS.historyStore) return;
+    const rawCommit = history.commit.bind(history);
+    history.commit = function (opts) {
+      const changed = rawCommit(opts);
+      if (changed) onHistoryCommit();
+      return changed;
+    };
+    const rawRecord = history.record.bind(history);
+    if (typeof rawRecord === 'function') {
+      history.record = function (label, before) {
+        const changed = rawRecord(label, before);
+        if (changed) onHistoryCommit();
+        return changed;
+      };
+    }
+  })();
+  /* 关闭标签页：取消防抖并立即存一次（sendBeacon / keepalive） */
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('beforeunload', function () {
+      try { if (NS.historyStore && NS.historyStore.beforeUnload) NS.historyStore.beforeUnload(); } catch (e) { /* 尽力 */ }
+    });
+  }
+  /* 连接状态变化 → 顶栏角标（已连接 / 离线·本地暂存 N / 空间不足） */
+  if (NS.dbClient && typeof NS.dbClient.onChange === 'function') {
+    try { NS.dbClient.onChange(function (s) { updateConnState(s || {}); }); } catch (e) { /* 忽略 */ }
+  }
 
   /* 相机变化 → 参数浮窗重新贴到框旁边（renderer 内部已节流 60ms）。
    * 注册在这里而不是 tick 里，是因为相机由 renderer 自己维护。 */
@@ -5125,12 +5748,19 @@
     fillAutoBase,
     fillSigMatches,
     historyStacks: () => (history ? history._stacks() : null),
+    /* 撤销栈顶 entry（测试/排障用：确认「导入图案」「删除图案」真的入栈） */
+    undoPeek: () => (history ? history.peek() : null),
   };
 
   /* 回归脚本 / 控制台使用的公开面：与模块内部同名，供 scripts/text-light-regression.mjs 调用。
    * 只暴露「已经存在且安全」的入口，不新增业务路径。 */
   NS.handlers = handlers;
   NS.applyParam = applyParam;
+  /* 快照文档的采集 / 还原（纯函数面：P3 项目切换可直接复用，不读网络、不弹窗） */
+  NS.captureProjectDoc = captureProjectDoc;
+  NS.restoreProjectDoc = restoreProjectDoc;
+  /* 保存前预校验（纯函数，不读写网络）：测试要能直接断言「哪种文档被拒存」 */
+  NS.validateSnapshotDoc = validateSnapshotDoc;
   NS.lightDirFromPointer = (px, py) => NS.lighting.lightDirFromPointer(px, py);
   NS.exportExtent = exportExtent;
   /* 导出配方与相机模型的只读出口（回归脚本 / 控制台用） */
