@@ -3,3 +3,20 @@
 .perf/
 .worktrees/
 server/data/
+
+# —— 测试文件（2026-12-08 起移出版本库；磁盘副本保留，可手工运行排障）——
+/test-*.cjs
+/test*.html
+# 测试辅助（守卫库、浏览器自测页），同样只作本机排障
+/test-lib/
+/test/
+
+# —— 产物与截图（运行时生成，不进版本库）——
+.screenshots/
+.trae-html-share-packages/
+
+# —— 本机运行状态与旧缓存（数据根默认在 server/data/）——
+server/.cache/
+server/.prefs.json
+server/.prefs.json.bak
+server/.quota.json
