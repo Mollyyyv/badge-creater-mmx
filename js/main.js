@@ -880,7 +880,7 @@
     /* 重渲染 + 原子化收尾 */
     try { applyRegionTextures(); } catch (e) { warnings.push('区域贴图上传失败：' + (e.message || String(e))); }
     try { if (NS.ui.resetAll) NS.ui.resetAll(); } catch (e) { /* 面板刷新失败不阻断还原 */ }
-    try { rebuildSdf({ keepView: true }); } catch (e) { warnings.push('距离场重建失败：' + (e.message || String(e))); }
+    try { rebuildSdf(); } catch (e) { warnings.push('距离场重建失败：' + (e.message || String(e))); }
     try { sync({ immediate: true }); } catch (e) { /* 无渲染器时忽略 */ }
     if (history) history.clear();
     if (NS.ui.updateLayerStack) NS.ui.updateLayerStack();
@@ -4449,18 +4449,7 @@
       NS.renderer.alignPatterns(items.length);
       NS.renderer.setBaseSdf(baseOut);
       for (let i = 0; i < items.length; i++) uploadPatternTextures(items[i], i);
-      /* opts.keepView：不重新取景（应用快照 / 撤销重做时用）。
-       * 为什么需要：fit() 按「图层联合包围盒」取景，而快照里的底座/图案层带着用户的
-       * 拖拽偏移（例如 baseTransform.y=437、scale=1.59）。应用快照时若重算取景，
-       * 视野会被拉偏（实测 display 688 → 432），画面上就像整幅被挤压变形。
-       * 应用快照只该恢复内容，不该改变用户当前的视角。 */
-      if (opts.keepView) {
-        /* 保持当前相机：只重算抗锯齿（与 fit 里同一入口），不动 baseFit / viewPos */
-        if (NS.renderer.updateAa) NS.renderer.updateAa();
-        if (NS.ui && NS.ui.setZoomLabel && NS.renderer.zoom) NS.ui.setZoomLabel(NS.renderer.zoom);
-      } else if (!opts.skipShape && items.length) {
-        NS.renderer.fit();
-      }
+      if (!opts.skipShape && items.length) NS.renderer.fit();
       if (fitOnNextBuild) {
         fitOnNextBuild = false;
         NS.renderer.fit();
