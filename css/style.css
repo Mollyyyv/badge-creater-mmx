@@ -894,6 +894,61 @@ select:focus { outline: none; border-color: var(--accent); }
 .snap-link { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 .snap-link:hover { filter: brightness(1.15); }
 
+/* ---------- P3：项目选择器 / 连接角标 / 分组 / 虚拟滚动 / 卡片菜单 ---------- */
+.project-bar { display: flex; align-items: center; gap: 6px; flex: none; }
+.project-label { font-size: 11.5px; color: var(--muted); }
+.project-select {
+  max-width: 180px; padding: 5px 8px; font-size: 12.5px; color: inherit;
+  border: 1px solid var(--border-strong); border-radius: 8px; background: #fff;
+}
+.project-select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.project-select:disabled { opacity: .6; }
+.conn-badge {
+  flex: none; display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 9px; font-size: 11.5px; border-radius: 999px;
+  border: 1px solid var(--border); background: #F1F5F9; color: var(--muted);
+  white-space: nowrap;
+}
+.conn-badge::before { content: '●'; font-size: 9px; line-height: 1; }
+.conn-badge.ok { color: #0F7B3E; background: #E8F7EE; border-color: #B7E2C6; }
+.conn-badge.offline { color: #64748B; background: #EEF2F6; border-color: #CBD5E1; }
+.conn-badge.sync { color: #8A5A00; background: #FFF6E0; border-color: #F2D48A; }
+.conn-badge.warn { color: #9A3412; background: #FFF1E8; border-color: #F6C6A8; }
+
+.snap-tag-filter { margin-top: 6px; }
+.snap-offline {
+  padding: 6px 9px; margin-bottom: 8px; font-size: 11.5px; border-radius: 8px;
+  color: #64748B; background: #EEF2F6; border: 1px solid #CBD5E1;
+}
+.snap-group-head {
+  font-size: 11.5px; font-weight: 600; color: var(--muted);
+  padding: 4px 2px; margin-top: 6px; letter-spacing: .02em;
+}
+.snap-group-head.collapsible { cursor: pointer; user-select: none; }
+.snap-group-head.collapsible:hover { color: var(--text); }
+.snap-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.snap-tag {
+  font-size: 10px; padding: 1px 6px; border-radius: 999px;
+  color: var(--accent); background: rgba(47, 111, 237, .08); border: 1px solid rgba(47, 111, 237, .18);
+}
+.snap-pending {
+  display: inline-block; margin-top: 4px; font-size: 10px; padding: 1px 6px;
+  border-radius: 999px; color: #8A5A00; background: #FFF6E0; border: 1px solid #F2D48A;
+}
+.snap-list.virtual { display: block; max-height: 420px; overflow-y: auto; }
+.snap-list.virtual .snap-card { margin-bottom: 8px; }
+.snap-vspacer { height: 0; }
+.snap-menu {
+  position: fixed; z-index: 1200; min-width: 116px; padding: 4px;
+  background: #fff; border: 1px solid var(--border-strong); border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, .18);
+}
+.snap-menu-item {
+  display: block; width: 100%; text-align: left; padding: 6px 9px;
+  font-size: 12px; color: inherit; background: transparent; border: 0; border-radius: 7px; cursor: pointer;
+}
+.snap-menu-item:hover { background: #F1F5F9; }
+
 /* ---------- 拖拽覆盖层 / 提示 / 弹窗 ---------- */
 .drop-overlay {
   position: fixed; inset: 0; z-index: 50;

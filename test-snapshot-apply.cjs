@@ -205,6 +205,8 @@ NS.dbClient = {
 };
 
 run('js/history-store.js');
+/* P3：moduleSpec 增加 imageCache（脚本完整加载后 boot 才继续），本测试也必须装载 */
+run('js/image-cache.js');
 run('js/main.js');
 
 /* ---------- 工具 ---------- */

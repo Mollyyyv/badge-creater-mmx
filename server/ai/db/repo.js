@@ -56,6 +56,11 @@ const ASSET_MIMES = ['image/jpeg', 'image/png', 'image/webp'];
 const ASSET_SOURCES = ['generated', 'uploaded', 'builtin', 'migrated-cache', 'text-image'];
 const PATTERN_SOURCES = ['ai-generate', 'local-upload', 'raster-import', 'builtin-material', 'region-edit'];
 const MIME_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+/* 快照包 v2（spec-02 §3.6）：单文件上限 50MB；导出全部用不同的 format 区分 */
+const PKG_FORMAT = 'badge.snapshot.pkg';
+const LIB_FORMAT = 'badge.snapshotlib';
+const PKG_VERSION = 2;
+const PKG_MAX_BYTES = 50 * 1024 * 1024;
 
 /* ============================================================
  * 错误与工具
@@ -73,6 +78,8 @@ const err400 = msg => fail(10002, msg, 400);
 const err404 = msg => fail(10004, msg, 404);
 const err409 = msg => fail(10007, msg, 409);
 const err422 = msg => fail(10008, msg, 422);
+/* 快照包超过单文件上限：spec-02 §3.6 要求 HTTP 413（业务码沿用 10004，详情在 msg） */
+const err413 = msg => fail(10004, msg, 413);
 
 /** 数据库/磁盘层的原生错误 → 10003 */
 function asStoreError(e, what) {
@@ -916,6 +923,217 @@ function createRepo(db, opts) {
   }
 
   /* ============================================================
+   * 快照包 v2：导出 / 导入（spec-02 §3.6）
+   *
+   * 为什么放在仓储层而不是路由层：包体要与 doc / patterns / assets 三张表保持一致，
+   * 且导入必须在一个事务里完成（任一失败整体回滚），路由层不该碰 SQL 与文件。
+   * ============================================================ */
+
+  /** doc.assets 引用 → 去重后的 assetId 列表（含 patterns[].aiMeta.assetId） */
+  function assetIdsOf(doc) {
+    const seen = new Set();
+    const out = [];
+    const push = id => {
+      const s = id == null ? '' : String(id);
+      if (!s || seen.has(s)) return;
+      seen.add(s);
+      out.push(s);
+    };
+    for (const a of (doc && Array.isArray(doc.assets) ? doc.assets : [])) {
+      if (a && (a.assetId || a.id)) push(a.assetId || a.id);
+    }
+    for (const sp of (doc && Array.isArray(doc.patterns) ? doc.patterns : [])) {
+      if (sp && sp.aiMeta && sp.aiMeta.assetId) push(sp.aiMeta.assetId);
+    }
+    return out;
+  }
+
+  /** SnapshotMeta(+doc/patterns) → badge.snapshot.pkg v2 对象；embed=true 时内嵌 assets 文件 */
+  function toSnapshotPackage(snap, opts) {
+    const o = opts || {};
+    if (!snap) throw err404('快照不存在');
+    const pkg = {
+      format: PKG_FORMAT,
+      version: PKG_VERSION,
+      exportedAt: iso(now()),
+      snapshot: {
+        id: snap.id,
+        projectId: snap.projectId,
+        name: snap.name,
+        kind: snap.kind,
+        origin: snap.origin,
+        note: snap.note,
+        tags: Array.isArray(snap.tags) ? snap.tags : [],
+        createdAt: snap.createdAt,
+        summary: snap.summary || {},
+      },
+      doc: snap.doc || null,
+      patterns: (Array.isArray(snap.patterns) ? snap.patterns : []).map(p => ({
+        sha256: p.sha256, name: p.name, source: p.source, svgText: p.svgText,
+      })),
+      embeds: [],
+    };
+    if (o.embed) {
+      for (const assetId of assetIdsOf(pkg.doc)) {
+        let meta = null;
+        try { meta = getAsset(assetId); } catch (e) { meta = null; }
+        /* 文件已失效（410/missing）：exported package 跳过，doc 里仍保留 assetId 引用 */
+        if (!meta || meta.fileState !== 'ok' || !meta.absPath) continue;
+        let buf = null;
+        try { buf = fs.readFileSync(meta.absPath); } catch (e) { buf = null; }
+        if (!buf || !buf.length) continue;
+        pkg.embeds.push({
+          assetId: meta.id,
+          mime: meta.mime,
+          sha256: meta.sha256,
+          bytes: buf.length,
+          base64: buf.toString('base64'),
+        });
+      }
+    }
+    const max = Number(o.maxBytes) > 0 ? Number(o.maxBytes) : PKG_MAX_BYTES;
+    const bytes = Buffer.byteLength(JSON.stringify(pkg), 'utf8');
+    if (bytes > max) {
+      throw err413('快照包超过单文件上限（' + Math.round(max / 1024 / 1024) + 'MB，实际 '
+        + Math.round(bytes / 1024 / 1024) + 'MB）：请改用不内嵌图片（去掉 ?embed=1），'
+        + '或手动拷贝 server/data/images 目录');
+    }
+    return pkg;
+  }
+
+  function exportSnapshotPackage(id, opts) {
+    const snap = getSnapshot(id, { includeDoc: true });
+    if (!snap) throw err404('快照不存在');
+    return toSnapshotPackage(snap, opts);
+  }
+
+  /** 导出全部：{format:'badge.snapshotlib', version:2, items:[pkg…]}（不内嵌图片） */
+  function exportSnapshotLibrary(projectId, opts) {
+    const o = opts || {};
+    const list = listSnapshots({ projectId, limit: o.limit || 200, offset: 0 });
+    const items = [];
+    for (const meta of list.items) {
+      const snap = getSnapshot(meta.id, { includeDoc: true });
+      if (!snap) continue;
+      items.push(toSnapshotPackage(snap, { embed: false }));
+    }
+    const lib = {
+      format: LIB_FORMAT,
+      version: PKG_VERSION,
+      exportedAt: iso(now()),
+      projectId: isStr(projectId) && projectId ? projectId : null,
+      items,
+    };
+    const max = Number(o.maxBytes) > 0 ? Number(o.maxBytes) : PKG_MAX_BYTES;
+    if (Buffer.byteLength(JSON.stringify(lib), 'utf8') > max) {
+      throw err413('快照库导出包超过单文件上限（' + Math.round(max / 1024 / 1024) + 'MB）');
+    }
+    return lib;
+  }
+
+  /** doc 里的 assetId 全量改写（导入到本机后 id 变了：URL 失效自愈） */
+  function rewriteAssetIds(doc, map) {
+    const olds = Object.keys(map);
+    if (!olds.length) return doc;
+    if (Array.isArray(doc.assets)) {
+      doc.assets = doc.assets.map(a => {
+        if (!a) return a;
+        const id = a.assetId || a.id;
+        return map[id] ? Object.assign({}, a, { assetId: map[id] }) : a;
+      });
+    }
+    for (const sp of (Array.isArray(doc.patterns) ? doc.patterns : [])) {
+      if (sp && sp.aiMeta && map[sp.aiMeta.assetId]) sp.aiMeta.assetId = map[sp.aiMeta.assetId];
+    }
+    /* 文本层内容里的 <img data-asset="ast_…">：按字符串整体替换（id 是全局唯一 token） */
+    let json = JSON.stringify(doc);
+    for (const oldId of olds) json = json.split(oldId).join(map[oldId]);
+    return JSON.parse(json);
+  }
+
+  /**
+   * 导入 badge.snapshot.pkg v2（spec-02 §3.6）：
+   *  ① 校验 format/version/doc/patterns 一一对应；
+   *  ② embeds 逐条 putAsset（内容寻址，已存在则复用），建立 旧 assetId → 本机 assetId 映射；
+   *  ③ 改写 doc 内 assetId；
+   *  ④ 同一事务内 createSnapshot（失败整体回滚，不会留下半条快照）。
+   * @returns {object} 新 SnapshotMeta（含 warnings）
+   */
+  function importSnapshotPackage(pkg, opts) {
+    const o = opts || {};
+    if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) throw err400('快照包必须是 JSON 对象');
+    if (pkg.format !== PKG_FORMAT) throw err422('不是 badge.snapshot.pkg 快照包（format=' + JSON.stringify(pkg.format) + '）');
+    if (Number(pkg.version) !== PKG_VERSION) {
+      throw err422('不支持的快照包版本：' + JSON.stringify(pkg.version) + '（当前支持 ' + PKG_VERSION + '）');
+    }
+    if (!pkg.doc || typeof pkg.doc !== 'object' || Array.isArray(pkg.doc)) throw err422('快照包缺少 doc');
+    if (!Array.isArray(pkg.patterns)) throw err422('快照包缺少 patterns（图案原文）');
+    const docPatterns = Array.isArray(pkg.doc.patterns) ? pkg.doc.patterns : [];
+    if (pkg.patterns.length !== docPatterns.length) {
+      throw err422('patterns 数量（' + pkg.patterns.length + '）与 doc.patterns（' + docPatterns.length + '）不一致');
+    }
+    const patterns = pkg.patterns.map((p, k) => {
+      if (!p || !isStr(p.svgText) || !p.svgText) throw err422('patterns[' + k + '] 缺 svgText 原文，拒绝导入以免丢图');
+      const sha = sha256Hex(Buffer.from(p.svgText, 'utf8'));
+      const docSha = isStr(docPatterns[k].svgSha256) ? docPatterns[k].svgSha256.toLowerCase() : '';
+      if (docSha !== sha) {
+        throw err422('patterns[' + k + '] 原文与 doc.patterns[' + k + '].svgSha256 不一致，拒绝导入');
+      }
+      const source = isStr(p.source) && PATTERN_SOURCES.indexOf(p.source) >= 0 ? p.source
+        : (isStr(docPatterns[k].source) && PATTERN_SOURCES.indexOf(docPatterns[k].source) >= 0
+          ? docPatterns[k].source : 'local-upload');
+      return {
+        id: docPatterns[k].id,
+        name: (isStr(p.name) && p.name) ? p.name : (isStr(docPatterns[k].name) ? docPatterns[k].name : ''),
+        source,
+        svgText: p.svgText,
+      };
+    });
+
+    /* 目标项目：显式 projectId > 包内 projectId（本机存在时）> 新建 */
+    let projectId = null;
+    if (isStr(o.projectId) && o.projectId) {
+      if (!projectRow(o.projectId)) throw err404('目标项目不存在');
+      projectId = o.projectId;
+    } else if (pkg.snapshot && isStr(pkg.snapshot.projectId) && projectRow(pkg.snapshot.projectId)) {
+      projectId = pkg.snapshot.projectId;
+    }
+
+    const embeds = Array.isArray(pkg.embeds) ? pkg.embeds : [];
+    const idMap = {};
+    let created = null;
+    try {
+      created = tx(() => {
+        for (const e of embeds) {
+          if (!e || !isStr(e.base64) || !e.base64) continue;
+          if (ASSET_MIMES.indexOf(e.mime) < 0) throw err400('embeds.mime 非法：' + JSON.stringify(e.mime));
+          let buf;
+          try { buf = Buffer.from(String(e.base64).replace(/\s+/g, ''), 'base64'); } catch (err) { buf = null; }
+          if (!buf || !buf.length) throw err422('embeds 解码为空（assetId=' + (e.assetId || '?') + '）');
+          const meta = putAsset({ buffer: buf, mime: e.mime, source: 'uploaded', meta: { name: 'import-' + (e.assetId || 'asset') } });
+          if (isStr(e.assetId) && e.assetId && meta.id !== e.assetId) idMap[e.assetId] = meta.id;
+        }
+        const doc = rewriteAssetIds(pkg.doc, idMap);
+        const snapMeta = pkg.snapshot && typeof pkg.snapshot === 'object' ? pkg.snapshot : {};
+        return createSnapshot({
+          projectId: projectId || undefined,
+          name: isStr(snapMeta.name) && snapMeta.name ? snapMeta.name : '导入快照',
+          kind: KINDS.indexOf(snapMeta.kind) >= 0 ? snapMeta.kind : 'checkpoint',
+          origin: 'import',
+          note: snapMeta.note,
+          tags: snapMeta.tags,
+          doc,
+          patterns,
+          createdAt: isStr(snapMeta.createdAt) && snapMeta.createdAt ? snapMeta.createdAt : undefined,
+        });
+      });
+    } catch (e) {
+      throw asStoreError(e, '导入快照包失败');
+    }
+    return created;
+  }
+
+  /* ============================================================
    * 素材（§3.5 六步）
    * ============================================================ */
 
@@ -1436,6 +1654,8 @@ function createRepo(db, opts) {
     createProject, getProject, listProjects, updateProject, touchProject,
     /* 快照 */
     createSnapshot, getSnapshot, listSnapshots, patchSnapshot, deleteSnapshot, pruneAutosaves,
+    /* 快照包 v2 */
+    exportSnapshotPackage, exportSnapshotLibrary, importSnapshotPackage,
     /* 图案 */
     upsertPattern,
     /* 素材 */

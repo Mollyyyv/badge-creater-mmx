@@ -917,6 +917,14 @@ void main() {
     <button class="btn ghost nav-back" id="btn-back" title="返回砺安平台">‹ 返回砺安平台</button>
     <div class="brand">徽章渲染工作台<span class="brand-sub">砺安 · 徽章伪 3D</span></div>
     <div class="spacer"></div>
+    <!-- 项目台账（spec-04 §4.1）：活跃项目 + 已归档分组；+ 新建；导出快照包 -->
+    <div class="project-bar">
+      <label class="project-label" for="project-select">项目</label>
+      <select id="project-select" class="project-select" aria-label="切换项目" title="切换项目（Ctrl+Tab）"></select>
+      <button class="btn ghost" id="btn-new-project" title="新建项目">+ 新建</button>
+      <button class="btn ghost" id="btn-export-project" title="导出当前项目全部快照包">导出快照包</button>
+    </div>
+    <span class="conn-badge ok" id="conn-badge" title="数据库连接状态">已连接</span>
     <div class="progress" id="export-progress"><i id="export-progress-bar"></i></div>
     <span class="plabel" id="export-progress-label"></span>
     <button class="btn ghost" id="btn-toggle-panel" title="显示 / 隐藏参数面板">收起参数</button>
@@ -1613,6 +1621,9 @@ void main() {
           <button class="btn" id="btn-clear-snapshots" style="width:100%">清空快照库</button>
         </div>
         <input type="text" id="snap-filter" class="snap-filter" placeholder="按名称筛选快照…" spellcheck="false">
+        <select id="snap-tag-filter" class="snap-filter snap-tag-filter" aria-label="按标签筛选快照">
+          <option value="">全部标签</option>
+        </select>
         <div class="snap-hint">快照保存完整项目文档：图案原文（内容寻址 sha256）、文本层、填色与全部参数。应用快照 = 原子还原，旧快照会自动迁移进本机数据库。</div>
         <div class="snap-list" id="snap-list"></div>
         <div class="snap-detail" id="snap-detail">
@@ -1784,6 +1795,7 @@ window.__bootScriptError = (function () {
 <script src="js/snapshot-doc.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/db-client.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/history-store.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/image-cache.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/main.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 </body>
 </html>

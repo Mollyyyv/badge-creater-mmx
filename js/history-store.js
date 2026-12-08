@@ -24,6 +24,27 @@
   const BACKUP_PREFIX = '徽章快照库-迁移前-';
   const PAGE_MAX = 200;      // 单次清空/导出最多 200 条（spec-02 §3.4）
 
+  /* localStorage 中只允许存「引用」：当前项目与只读快照列表（spec-00 §3.2 / spec-04 步骤 5） */
+  const CURRENT_PROJECT_KEY = 'badge.currentProject';
+  const SNAPSHOT_CACHE_KEY = 'badge.snapshots.cache';
+
+  /* 自动存稿：withHistory 提交后 3000ms 防抖（spec-02 §3.2） */
+  const AUTOSAVE_DELAY_MS = 3000;
+  const AUTOSAVE_BEACON_LIMIT = 60 * 1024;   // sendBeacon 常用上限 ~64KB
+
+  /* 逐字文案唯一真源（spec-04 §4.5）：UI / main 都从这里取，测试逐条比对 */
+  const MESSAGES = {
+    offlineBadge: '离线·本地暂存',
+    offlinePanel: '服务端不可用 · 只读缓存',
+    saveFail: '服务端不可用，已暂存本地，恢复后自动补传',
+    synced: n => '已同步 ' + n + ' 条',
+    migrated: n => '已迁移 ' + n + ' 条旧快照',
+    spaceWarn: '磁盘空间不足，本张图片仅保留 15 分钟',
+    imageMissing: '原图缺失',
+    deleteConfirm: name => '删除快照「' + name + '」？此操作不可撤销，建议先导出。',
+    clearConfirm: '清空全部快照不可恢复。请输入「清空」确认',
+  };
+
   /* 可注入依赖；不注入时回落到浏览器全局 */
   const deps = {
     dbClient: null,
@@ -32,7 +53,21 @@
     sha256: null,
     download: null,
     now: null,
+    /* P3：项目台账 / 自动存稿 / 还原编排（main.js 注入；纯数据层不碰渲染） */
+    applyDoc: null,
+    captureDoc: null,
+    getState: null,
+    toast: null,
+    setTimer: null,
+    clearTimer: null,
+    search: null,
   };
+
+  /* 运行期状态（init 时重置：测试可反复初始化，不串项目） */
+  let currentProject = null;
+  let projects = [];
+  let legacyMigrated = false;
+  let autosaveTimer = null;
 
   function init(opts) {
     const o = opts || {};
@@ -42,6 +77,21 @@
     if (o.sha256) deps.sha256 = o.sha256;
     if (typeof o.download === 'function') deps.download = o.download;
     if (typeof o.now === 'function') deps.now = o.now;
+    if (typeof o.applyDoc === 'function') deps.applyDoc = o.applyDoc;
+    if (typeof o.captureDoc === 'function') deps.captureDoc = o.captureDoc;
+    if (typeof o.getState === 'function') deps.getState = o.getState;
+    if (typeof o.toast === 'function') deps.toast = o.toast;
+    if (typeof o.setTimer === 'function') deps.setTimer = o.setTimer;
+    if (typeof o.clearTimer === 'function') deps.clearTimer = o.clearTimer;
+    if (typeof o.search === 'string') deps.search = o.search;
+    /* 新会话：清项目/自动存稿状态，避免测试或二次 init 串数据 */
+    currentProject = null;
+    projects = [];
+    legacyMigrated = false;
+    if (autosaveTimer) {
+      try { timerClear()(autosaveTimer); } catch (e) { /* 忽略 */ }
+      autosaveTimer = null;
+    }
     return API;
   }
 
@@ -49,6 +99,12 @@
   function sdoc() { return deps.snapshotDoc || NS.snapshotDoc || null; }
   function nowMs() { return typeof deps.now === 'function' ? deps.now() : Date.now(); }
   function nowIso() { return new Date(nowMs()).toISOString(); }
+  function timerSet() { return deps.setTimer || (typeof setTimeout === 'function' ? setTimeout : null); }
+  function timerClear() { return deps.clearTimer || (typeof clearTimeout === 'function' ? clearTimeout : function () {}); }
+  function toast(msg, kind) {
+    if (typeof deps.toast === 'function') { try { deps.toast(msg, kind); } catch (e) { /* 忽略 */ } return; }
+    try { if (NS.ui && typeof NS.ui.toast === 'function') NS.ui.toast(msg, kind); } catch (e) { /* UI 未就绪 */ }
+  }
 
   function sha256Hex(s) {
     const own = deps.sha256 || NS.sha256;
@@ -76,10 +132,294 @@
     return !c || c.available === false;
   }
 
+  /* ================================================================
+   * 项目台账（spec-04 §4.1 / spec-00 问题 7）
+   *   首启建「默认项目」；?project=<id> 直达；切项目 = 先自动存稿当前 → 还原目标 current。
+   * ================================================================ */
+
+  function currentProjectId() {
+    return currentProject && currentProject.id ? currentProject.id : null;
+  }
+
+  function getCurrentProject() { return currentProject; }
+  function getProjects() { return projects.slice(); }
+
+  /** URL 上的 ?project=<id>（deps.search 可注入，Node 测试不依赖 location） */
+  function urlProjectId() {
+    let search = typeof deps.search === 'string' ? deps.search : '';
+    if (!search) {
+      try { search = typeof location !== 'undefined' && location ? (location.search || '') : ''; } catch (e) { search = ''; }
+    }
+    const m = /[?&]project=([^&#]+)/.exec(search || '');
+    if (!m) return null;
+    try { return decodeURIComponent(m[1]); } catch (e) { return m[1]; }
+  }
+
+  function cacheProject() {
+    const store = storageRef();
+    if (!store) return;
+    try {
+      if (!currentProject) store.removeItem(CURRENT_PROJECT_KEY);
+      else store.setItem(CURRENT_PROJECT_KEY, JSON.stringify({ id: currentProject.id, title: currentProject.title }));
+    } catch (e) { /* 配额/隐私模式：忽略 */ }
+  }
+
+  /** 离线冷启动：用最近一次项目引用撑住顶栏（只读） */
+  function loadCachedProject() {
+    const store = storageRef();
+    if (!store) return null;
+    try {
+      const raw = store.getItem(CURRENT_PROJECT_KEY);
+      if (!raw) return null;
+      const p = JSON.parse(raw);
+      if (p && p.id) currentProject = { id: p.id, title: p.title || '（离线项目）', status: 'active', offline: true };
+    } catch (e) { /* 坏引用忽略 */ }
+    return currentProject;
+  }
+
+  async function listProjects() {
+    const c = db();
+    if (!c) return { items: [], total: 0 };
+    const page = await c.get('/api/projects?status=all&limit=100');
+    projects = page && Array.isArray(page.items) ? page.items : [];
+    return { items: projects.slice(), total: Number(page && page.total) || projects.length };
+  }
+
+  async function createProject(title) {
+    const c = db();
+    if (!c) return Promise.reject(Object.assign(new Error('数据库客户端未初始化'), { code: 'NO_DB' }));
+    const p = await c.post('/api/projects', { title: title || '默认项目' });
+    if (p && p.id) {
+      projects = projects.filter(x => x && x.id !== p.id);
+      projects.unshift(p);
+    }
+    return p;
+  }
+
+  /** 打开项目：GET /api/projects/:id?include=current（服务端同时推进 last_opened_at） */
+  async function openProject(id) {
+    const c = db();
+    if (!c) return null;
+    const opened = await c.get('/api/projects/' + encodeURIComponent(String(id)) + '?include=current');
+    if (opened && opened.id) {
+      currentProject = opened;
+      projects = projects.filter(x => x && x.id !== opened.id);
+      projects.unshift(opened);
+      cacheProject();
+    }
+    return opened;
+  }
+
+  /**
+   * 启动台账：有 ?project 用它 → 否则最近打开 → 一个都没有就建「默认项目」。
+   * 离线时退回 localStorage 最近引用（只读，不抛错）。
+   * @returns {Promise<{ok:boolean, project:object|null, current:object|null, created?:boolean, offline?:boolean}>}
+   */
+  async function ensureProject(opts) {
+    const o = opts || {};
+    if (isOffline()) {
+      loadCachedProject();
+      return { ok: false, offline: true, project: currentProject, current: null };
+    }
+    let target = null;
+    if (o.projectId) {
+      target = { id: o.projectId };
+    } else {
+      try { await listProjects(); } catch (e) {
+        loadCachedProject();
+        return { ok: false, offline: true, project: currentProject, current: null, error: e };
+      }
+      const wanted = urlProjectId();
+      target = (wanted && projects.find(p => p && p.id === wanted))
+        || projects.find(p => p && p.status === 'active')
+        || projects[0] || null;
+    }
+    let created = false;
+    if (!target) {
+      if (o.createDefault === false) return { ok: false, reason: 'none', project: null, current: null };
+      target = await createProject(o.defaultTitle || '默认项目');
+      created = true;
+    }
+    const opened = await openProject(target.id);
+    return {
+      ok: true, project: currentProject, created,
+      current: (opened && opened.current) || null,
+    };
+  }
+
+  /** 项目列表刷新（last_opened_at 排序由服务端保证） */
+  function refreshProjects() { return listProjects(); }
+
+  /**
+   * 切换项目（spec-04 §4.1）：① 当前项目先自动存稿 ② GET 目标 current ③ applyDoc 还原。
+   * @returns {Promise<{ok:boolean, project:object|null, applied:object|null}>}
+   */
+  async function switchProject(id) {
+    const targetId = id == null ? '' : String(id);
+    if (!targetId) return { ok: false, project: currentProject, applied: null };
+    if (currentProject && currentProject.id === targetId) {
+      return { ok: true, project: currentProject, applied: null, same: true };
+    }
+    /* 先取消旧的防抖计时器：否则它会在切换完成后把「新项目状态」再存一次 */
+    clearAutosaveTimer();
+    if (currentProject) {
+      /* 自动存稿失败（离线/无 doc）不阻断切换：数据已在本地 pending 或没有可存的东西 */
+      try { await autosaveNow({ beacon: false }); } catch (e) { /* 继续切换 */ }
+    }
+    let opened = null;
+    try { opened = await openProject(targetId); } catch (e) {
+      toast('切换项目失败：' + ((e && (e.msg || e.message)) || '未知错误'), 'err');
+      return { ok: false, project: currentProject, applied: null, error: e };
+    }
+    if (!opened) return { ok: false, project: currentProject, applied: null };
+    let applied = null;
+    const cur = opened.current;
+    if (cur && cur.doc && typeof deps.applyDoc === 'function') {
+      try {
+        applied = deps.applyDoc(cur.doc, { source: 'project', patterns: cur.patterns || [] });
+        applied = applied || { ok: true, warnings: [] };
+      } catch (e) {
+        applied = { ok: false, warnings: ['还原项目「' + (opened.title || opened.id) + '」失败：' + ((e && e.message) || e)] };
+      }
+    }
+    try { await listProjects(); } catch (e) { /* 排序刷新失败不影响切换结果 */ }
+    return { ok: true, project: opened, applied };
+  }
+
+  /* ---------------- 自动存稿（3000ms 防抖 + beforeunload beacon） ---------------- */
+
+  function autosaveBody() {
+    const pid = currentProjectId();
+    if (!pid) return null;
+    if (typeof deps.captureDoc !== 'function') return null;
+    let doc = null;
+    try { doc = deps.captureDoc(); } catch (e) { return null; }
+    if (!doc || !Array.isArray(doc.patterns)) return null;
+    const st = typeof deps.getState === 'function' ? deps.getState() : null;
+    const items = st && Array.isArray(st.patternItems) ? st.patternItems : [];
+    if (items.length !== doc.patterns.length) return null;
+    const patterns = [];
+    for (const p of items) {
+      if (!p || typeof p.svgText !== 'string' || !p.svgText) return null;   // 缺原文宁可不存
+      patterns.push({ id: p.id, name: p.name, source: p.source, svgText: p.svgText });
+    }
+    return { projectId: pid, name: '自动存稿', kind: 'autosave', origin: 'web', doc, patterns };
+  }
+
+  function clearAutosaveTimer() {
+    if (!autosaveTimer) return;
+    try { timerClear()(autosaveTimer); } catch (e) { /* 忽略 */ }
+    autosaveTimer = null;
+  }
+
+  /**
+   * 立即自动存稿：beforeunload 用 sendBeacon（小包）；超 64KB / 无 beacon 时退化为
+   * fetch(..., {keepalive:true})（走 dbClient，仍然只经唯一 HTTP 出口）。
+   * @returns {Promise<{ok:boolean, transport?:string, reason?:string}>}
+   */
+  async function autosaveNow(opts) {
+    const o = opts || {};
+    const body = autosaveBody();
+    if (!body) return { ok: false, reason: 'no-doc' };
+    if (o.beacon !== false) {
+      try {
+        if (typeof navigator !== 'undefined' && navigator && typeof navigator.sendBeacon === 'function'
+          && typeof Blob === 'function') {
+          const blob = new Blob([JSON.stringify(body)], { type: 'application/json' });
+          if (!blob || !(blob.size > 0) || blob.size <= AUTOSAVE_BEACON_LIMIT) {
+            const sent = navigator.sendBeacon('/api/snapshots/autosave', blob);
+            if (sent !== false) return { ok: true, transport: 'beacon' };
+          }
+        }
+      } catch (e) { /* 落到 keepalive */ }
+    }
+    const c = db();
+    if (!c) return { ok: false, reason: 'no-db' };
+    try {
+      await c.post('/api/snapshots/autosave', body,
+        { keepalive: true, idempotencyKey: genId('idem_'), noRetry: true });
+      return { ok: true, transport: 'keepalive' };
+    } catch (e) {
+      return { ok: false, transport: 'keepalive', reason: 'request-failed', error: e };
+    }
+  }
+
+  /** history 提交后调用：重置 3000ms 防抖（连改 5 次 → 只写 1 条） */
+  function noteHistoryCommit() {
+    const setT = timerSet();
+    if (!setT) return null;
+    clearAutosaveTimer();
+    autosaveTimer = setT(function () {
+      autosaveTimer = null;
+      /* 后台失败不打扰用户：dbClient 已负责入队 + 文案 */
+      Promise.resolve(autosaveNow({ beacon: false })).catch(function () {});
+    }, AUTOSAVE_DELAY_MS);
+    return autosaveTimer;
+  }
+
+  /** beforeunload：取消防抖并立刻写一次（sendBeacon / keepalive） */
+  function beforeUnload() {
+    clearAutosaveTimer();
+    return autosaveNow({ beacon: true });
+  }
+
+  function hasPendingAutosave() { return !!autosaveTimer; }
+  function cancelAutosave() { clearAutosaveTimer(); }
+
+  /* ---------------- 连接状态 / 空间 ---------------- */
+
+  function connectionState() {
+    const c = db();
+    return {
+      available: !isOffline(),
+      pending: c && typeof c.pendingCount === 'function' ? Number(c.pendingCount()) || 0 : 0,
+    };
+  }
+
+  /** 磁盘空间是否紧张（来自 /api/history/summary → repo.diskStats；free=null 表示未知，不算紧张） */
+  async function checkSpace() {
+    if (isOffline()) return { low: false, free: null };
+    try {
+      const s = await db().get('/api/history/summary');
+      const disk = s && s.disk;
+      const free = disk && typeof disk.free === 'number' ? disk.free : null;
+      return { low: free != null && free < 2 * 1024 * 1024 * 1024, free };
+    } catch (e) {
+      return { low: false, free: null };
+    }
+  }
+
+  /* ---------------- 离线只读快照缓存 ---------------- */
+
+  function cacheSnapshotList(items) {
+    const store = storageRef();
+    if (!store) return;
+    try {
+      const slim = (Array.isArray(items) ? items : []).slice(0, PAGE_MAX).map(s => ({
+        id: s.id, projectId: s.projectId, name: s.name, kind: s.kind, createdAt: s.createdAt,
+        thumbUri: s.thumbUri || null, note: s.note || '', tags: s.tags || [],
+        pinned: !!s.pinned, summary: s.summary || {},
+      }));
+      store.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({ projectId: currentProjectId(), at: nowIso(), items: slim }));
+    } catch (e) { /* 配额满忽略 */ }
+  }
+
+  function cachedSnapshots() {
+    const store = storageRef();
+    if (!store) return [];
+    try {
+      const raw = store.getItem(SNAPSHOT_CACHE_KEY);
+      const parsed = raw ? JSON.parse(raw) : null;
+      return parsed && Array.isArray(parsed.items) ? parsed.items : [];
+    } catch (e) { return []; }
+  }
+
   function listUrl(opts) {
     const o = opts || {};
     const parts = [];
-    if (o.projectId) parts.push('projectId=' + encodeURIComponent(o.projectId));
+    /* 默认只看当前项目：P1 遗留的「快照散落在多个未命名项目」正是由不带 projectId 造成的 */
+    const projectId = o.projectId || (o.allProjects === true ? null : currentProjectId());
+    if (projectId) parts.push('projectId=' + encodeURIComponent(projectId));
     if (o.kind) parts.push('kind=' + encodeURIComponent(o.kind));
     if (o.q) parts.push('q=' + encodeURIComponent(o.q));
     parts.push('limit=' + Math.max(1, Math.min(PAGE_MAX, num(o.limit, 50))));
@@ -93,11 +433,16 @@
    */
   async function listSnapshots(opts) {
     const c = db();
-    if (!c) return { items: [], total: 0 };
+    if (!c) return { items: cachedSnapshots(), total: cachedSnapshots().length, source: 'cache', offline: true };
     const data = await c.get(listUrl(opts));
     if (!data) return { items: [], total: 0 };
-    if (Array.isArray(data)) return { items: data, total: data.length };
-    return { items: Array.isArray(data.items) ? data.items : [], total: num(data.total, 0) };
+    let out;
+    if (Array.isArray(data)) out = { items: data, total: data.length };
+    else out = { items: Array.isArray(data.items) ? data.items : [], total: num(data.total, 0) };
+    out.source = 'db';
+    out.offline = false;
+    try { cacheSnapshotList(out.items); } catch (e) { /* 缓存失败不影响列表 */ }
+    return out;
   }
 
   /** 详情：GET /api/snapshots/:id?include=doc（返回 meta + doc + patterns[]） */
@@ -108,13 +453,15 @@
   }
 
   /** 保存快照：POST /api/snapshots（唯一写入口，spec-00 §3.2） */
-  function saveSnapshot(input) {
+  async function saveSnapshot(input) {
     const i = input || {};
     const c = db();
     if (!c) return Promise.reject(Object.assign(new Error('数据库客户端未初始化'), { code: 'NO_DB' }));
     if (!i.doc) return Promise.reject(Object.assign(new Error('缺少 doc，无法保存快照'), { code: 'BAD_DOC' }));
+    /* ★ P1 遗留修复：永远带当前项目；否则服务端会为每次保存新建「未命名项目」 */
+    const pid = i.projectId || currentProjectId() || undefined;
     const body = {
-      projectId: i.projectId || undefined,
+      projectId: pid,
       name: i.name,
       kind: i.kind || 'manual',
       origin: i.origin || 'web',
@@ -123,11 +470,49 @@
       thumbDataUrl: i.thumbDataUrl || undefined,
     };
     const opts = { idempotencyKey: i.idempotencyKey || genId('idem_') };
-    return c.post('/api/snapshots', body, opts);
+    try {
+      const meta = await c.post('/api/snapshots', body, opts);
+      if (meta && meta.projectId && currentProject && meta.projectId === currentProject.id) {
+        currentProject.currentSnapshotId = meta.id;
+        cacheProject();
+      }
+      return meta;
+    } catch (e) {
+      /* 服务端不可用（已进 pending 队列）：返回本地占位，UI 上显示「待同步」而不是假成功 */
+      if (e && (e.queued === true || e.code === 'NETWORK' || e.code === 'TIMEOUT')) {
+        toast(MESSAGES.saveFail, 'warn');
+        return {
+          id: 'local_' + nowMs().toString(36) + '_' + Math.random().toString(36).slice(2, 8),
+          projectId: pid || null,
+          name: i.name || '未命名快照',
+          kind: i.kind || 'manual',
+          pending: true,
+          warnings: [],
+        };
+      }
+      throw e;
+    }
   }
 
   /** 应用快照用：取完整文档 + 图案原文（spec-00 §4.3 步骤 1） */
-  function applySnapshot(id) { return getSnapshot(id); }
+  async function applySnapshot(id, ctx) {
+    const full = await getSnapshot(id);
+    /* 无 ctx 时保持 P1 行为（返回完整快照），有 applyDoc 时在数据层完成还原编排 */
+    if (!ctx || typeof ctx.applyDoc !== 'function') return full;
+    if (!full || !full.doc) return { ok: false, warnings: ['快照文档缺失'], meta: full };
+    let r = null;
+    try {
+      r = ctx.applyDoc(full.doc, { source: 'snapshot', patterns: full.patterns || [] });
+    } catch (e) {
+      return { ok: false, warnings: ['还原失败：' + ((e && e.message) || e)], meta: full, doc: full.doc, patterns: full.patterns };
+    }
+    r = r || { ok: true, warnings: [] };
+    return Object.assign({}, full, {
+      ok: r.ok !== false,
+      warnings: Array.isArray(r.warnings) ? r.warnings : [],
+      meta: full,
+    });
+  }
 
   function deleteSnapshot(id) {
     const c = db();
@@ -152,7 +537,130 @@
     return { deleted, failed, total: list.total };
   }
 
-  /* ---------------- 导出 / 导入（快照包 v2 + 旧 v1 兼容） ---------------- */
+  /* ---------------- P3：快照元信息 / 快照包 ---------------- */
+
+  /** PATCH /api/snapshots/:id（改名 / 备注 / 标签 / 置顶） */
+  async function updateSnapshot(id, patch) {
+    const c = db();
+    if (!c) return Promise.reject(Object.assign(new Error('数据库客户端未初始化'), { code: 'NO_DB' }));
+    const meta = await c.patch('/api/snapshots/' + encodeURIComponent(String(id)), patch || {});
+    try {
+      const store = storageRef();
+      if (store) {
+        const raw = store.getItem(SNAPSHOT_CACHE_KEY);
+        const parsed = raw ? JSON.parse(raw) : null;
+        if (parsed && Array.isArray(parsed.items)) {
+          const hit = parsed.items.find(x => x && x.id === id);
+          if (hit) Object.assign(hit, patch || {});
+          store.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify(parsed));
+        }
+      }
+    } catch (e) { /* 缓存失败不影响数据库结果 */ }
+    return meta;
+  }
+
+  function safeFileName(s) {
+    return String(s || '快照').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 60) || '快照';
+  }
+
+  /**
+   * 导出单条快照包 v2（GET /api/snapshots/:id/export），触发下载。
+   * @param {string} id
+   * @param {{embed?:boolean}} [opts]
+   */
+  async function exportSnapshot(id, opts) {
+    const c = db();
+    if (!c) return Promise.reject(Object.assign(new Error('数据库客户端未初始化'), { code: 'NO_DB' }));
+    const o = opts || {};
+    const path = '/api/snapshots/' + encodeURIComponent(String(id)) + '/export' + (o.embed ? '?embed=1' : '');
+    const pkg = await c.get(path);
+    if (!pkg) return null;
+    const name = safeFileName(pkg.snapshot && pkg.snapshot.name);
+    downloadFile('徽章快照-' + name + '-' + stamp() + '.json', JSON.stringify(pkg, null, 2));
+    return pkg;
+  }
+
+  /** 导出当前项目全部快照（badge.snapshotlib v2） */
+  async function exportProjectPackage(projectId) {
+    const c = db();
+    if (!c) return Promise.reject(Object.assign(new Error('数据库客户端未初始化'), { code: 'NO_DB' }));
+    const pid = projectId || currentProjectId();
+    const lib = await c.get('/api/snapshots/export-all' + (pid ? '?projectId=' + encodeURIComponent(pid) : ''));
+    if (!lib) return null;
+    downloadFile('徽章快照库-' + stamp() + '.json', JSON.stringify(lib, null, 2));
+    return lib;
+  }
+
+  /** 把 File / Blob / 字符串 / 对象统一读成「已解析的包」 */
+  function readPackageInput(input) {
+    if (!input) return Promise.resolve(null);
+    if (typeof input === 'string') {
+      try { return Promise.resolve(JSON.parse(input)); } catch (e) { return Promise.resolve(null); }
+    }
+    if (typeof input === 'object') {
+      if (typeof input.format === 'string' || (Array.isArray(input.items) && input.items.length)) {
+        return Promise.resolve(input);   // 已解析的对象
+      }
+      try {
+        if (typeof input.text === 'function') return Promise.resolve(input.text()).then(t => JSON.parse(String(t)));
+        if (typeof FileReader !== 'undefined' && typeof input.size === 'number') {
+          return new Promise(function (resolve) {
+            const fr = new FileReader();
+            fr.onload = function () {
+              try { resolve(JSON.parse(String(fr.result))); } catch (e) { resolve(null); }
+            };
+            fr.onerror = function () { resolve(null); };
+            fr.readAsText(input);
+          });
+        }
+      } catch (e) { return Promise.resolve(null); }
+    }
+    return Promise.resolve(null);
+  }
+
+  /**
+   * 导入快照包：badge.snapshot.pkg v2（单条）或 badge.snapshotlib v2（多条）。
+   * 走服务端事务导入（POST /api/snapshots/import），前端逐条提交并汇总失败。
+   * @param {File|Blob|string|object} file
+   * @returns {Promise<{ok:number, failed:Array<{index:number, reason:string}>}>}
+   */
+  async function importPackage(file) {
+    const data = await readPackageInput(file);
+    if (!data) return { ok: 0, failed: [{ index: 0, reason: '无法识别的快照包格式' }] };
+    const items = (data.format === 'badge.snapshotlib' && Array.isArray(data.items))
+      ? data.items
+      : [data];
+    const failed = [];
+    let okCount = 0;
+    const pid = currentProjectId();
+    for (let i = 0; i < items.length; i++) {
+      const pkg = items[i] || {};
+      if (pkg.format !== 'badge.snapshot.pkg') {
+        failed.push({ index: i, reason: '不是 badge.snapshot.pkg 快照包' });
+        continue;
+      }
+      try {
+        const c = db();
+        if (!c) throw Object.assign(new Error('数据库客户端未初始化'), { code: 'NO_DB' });
+        await c.post('/api/snapshots/import',
+          Object.assign({}, pkg, pid ? { projectId: pid } : {}),
+          { idempotencyKey: genId('idem_') });
+        okCount++;
+      } catch (e) {
+        failed.push({ index: i, reason: (e && (e.msg || e.message)) || '导入失败' });
+      }
+    }
+    return { ok: okCount, failed };
+  }
+
+  /** 旧 localStorage 快照迁移，每次启动最多跑一次（main.js 步骤 9） */
+  async function migrateLegacyOnce() {
+    if (legacyMigrated) return { skipped: true, reason: 'already-run', migrated: 0, total: 0, failed: [], backup: null };
+    legacyMigrated = true;
+    return migrateLegacy();
+  }
+
+  /* ---------------- 导出 / 导入（旧 v1 兼容） ---------------- */
 
   function toPackage(meta) {
     const m = meta || {};
@@ -458,21 +966,55 @@
   const API = {
     init,
     isOffline,
+    /* 项目台账 */
+    currentProjectId,
+    currentProject: getCurrentProject,
+    projects: getProjects,
+    listProjects,
+    refreshProjects,
+    createProject,
+    openProject,
+    ensureProject,
+    switchProject,
+    connectionState,
+    checkSpace,
+    /* 连接 / 离线缓存 */
+    cachedSnapshots,
+    cacheSnapshotList,
+    loadCachedProject,
+    /* 快照 */
     listSnapshots,
     getSnapshot,
     saveSnapshot,
     applySnapshot,
     deleteSnapshot,
     clearSnapshots,
+    updateSnapshot,
+    exportSnapshot,
+    exportProjectPackage,
+    importPackage,
     exportSnapshots,
     importSnapshots,
+    /* 自动存稿 */
+    autosaveNow,
+    noteHistoryCommit,
+    beforeUnload,
+    hasPendingAutosave,
+    cancelAutosave,
+    /* 迁移 */
     migrateLegacy,
+    migrateLegacyOnce,
+    isLegacyMigrated: () => legacyMigrated,
+    /* 文案唯一真源（spec-04 §4.5） */
+    MESSAGES,
+    AUTOSAVE_DELAY_MS,
     /* 内部纯函数显式导出：迁移测试 / 诊断复用 */
     buildLegacyItem,
     exportLegacyBackup,
     patternsFromParams,
     patternsFromPackage,
     LEGACY_KEY, MIGRATED_KEY, ARCHIVED_KEY, BROKEN_KEY, BACKUP_PREFIX,
+    CURRENT_PROJECT_KEY, SNAPSHOT_CACHE_KEY,
   };
 
   NS.historyStore = API;

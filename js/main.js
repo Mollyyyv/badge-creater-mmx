@@ -542,6 +542,12 @@
 
   /* 列表缓存（SnapshotMeta[]，仅供 UI/默认命名计数使用，不持久化） */
   let snapshotItems = [];
+  /* 项目台账（spec-04 §4.1）：当前项目由 NS.historyStore 维护，这里只做 UI/还原编排 */
+  let currentProject = null;
+  let pendingProjectRestore = null;   // 启动时先拿到项目，等渲染器就绪再还原
+  let connState = { available: false, pending: 0, lowSpace: false };
+  let spaceWarned = false;
+  const MSG = (NS.historyStore && NS.historyStore.MESSAGES) || {};
 
   /**
    * 采集完整项目文档 SnapshotDocV2（spec-02 §3.1）。
@@ -887,18 +893,28 @@
 
   async function refreshSnapshotUi(selectedId) {
     let items = [];
-    if (NS.historyStore && !NS.historyStore.isOffline()) {
-      try {
-        const page = await NS.historyStore.listSnapshots({ limit: 200 });
-        items = page.items;
-      } catch (e) {
-        items = [];
+    let offline = true;
+    if (NS.historyStore) {
+      offline = NS.historyStore.isOffline();
+      if (!offline) {
+        try {
+          const page = await NS.historyStore.listSnapshots({ limit: 200 });
+          items = page.items;
+          offline = false;
+        } catch (e) {
+          items = [];
+          offline = true;
+        }
+      }
+      if (offline) {
+        try { items = NS.historyStore.cachedSnapshots() || []; } catch (e) { items = []; }
       }
     }
     snapshotItems = items;
-    if (NS.ui.renderSnapshots) NS.ui.renderSnapshots(items, selectedId);
+    if (NS.ui.setSnapshotsOffline) NS.ui.setSnapshotsOffline(offline);
+    if (NS.ui.renderSnapshots) NS.ui.renderSnapshots(items, selectedId, { offline });
     let detail = items.find(s => s.id === selectedId) || null;
-    if (detail && !detail.doc && NS.historyStore && !NS.historyStore.isOffline()) {
+    if (detail && !detail.doc && NS.historyStore && !offline) {
       try { detail = await NS.historyStore.getSnapshot(selectedId); } catch (e) { /* 列表信息降级显示 */ }
     }
     if (NS.ui.renderSnapshotDetail) NS.ui.renderSnapshotDetail(detail, state);
@@ -906,10 +922,6 @@
 
   async function saveSnapshotFlow(name) {
     if (!NS.historyStore) { NS.ui.toast('快照数据层未加载，无法保存', 'err'); return; }
-    if (NS.historyStore.isOffline()) {
-      NS.ui.toast('服务端不可用：快照未保存（本地缓存不再作为真源）', 'warn');
-      return;
-    }
     const doc = captureProjectDoc();
     const issues = validateSnapshotDoc(doc);
     if (issues.length) {
@@ -924,29 +936,39 @@
       thumb = NS.renderer && NS.renderer.captureThumbnailAs
         ? NS.renderer.captureThumbnailAs('image/jpeg', 0.82, 256) : null;
     } catch (e) { thumb = null; }
-    const meta = await NS.historyStore.saveSnapshot({ name, doc, patterns, thumbDataUrl: thumb });
-    NS.ui.toast('已保存快照：' + ((meta && meta.name) || name), 'ok');
+    const meta = await NS.historyStore.saveSnapshot({
+      /* 项目台账：永远带当前项目（P1 遗留修复，避免每次保存新建「未命名项目」） */
+      projectId: NS.historyStore.currentProjectId() || undefined,
+      name, doc, patterns, thumbDataUrl: thumb,
+    });
+    if (meta && meta.pending) {
+      NS.ui.toast(MSG.saveFail || '服务端不可用，已暂存本地，恢复后自动补传', 'warn');
+    } else {
+      NS.ui.toast('已保存快照：' + ((meta && meta.name) || name), 'ok');
+    }
     await refreshSnapshotUi(meta && meta.id);
   }
 
   async function applySnapshotFlow(id) {
     if (!NS.historyStore) { NS.ui.toast('快照数据层未加载，无法应用', 'err'); return; }
-    const full = await NS.historyStore.applySnapshot(id);
-    if (!full || !full.doc) {
+    /* 保护当前工作：应用快照前先自动存稿（spec-00 §4.3 步骤 3） */
+    if (NS.historyStore.cancelAutosave) NS.historyStore.cancelAutosave();
+    await autosaveNowFlow({ beacon: false });
+    const r = await NS.historyStore.applySnapshot(id, { applyDoc: restoreProjectDoc });
+    if (!r || !r.doc) {
       NS.ui.toast('快照已不存在，已刷新列表', 'warn');
       await refreshSnapshotUi(null);
       return;
     }
-    const r = restoreProjectDoc(full.doc, { source: 'snapshot', patterns: full.patterns || [] });
-    if (r.warnings.length && NS.ui.appendLog) {
-      NS.ui.appendLog('快照还原：' + r.warnings.slice(0, 3).join('；')
-        + (r.warnings.length > 3 ? ' …共 ' + r.warnings.length + ' 条' : ''));
+    const warnings = Array.isArray(r.warnings) ? r.warnings : [];
+    if (warnings.length && NS.ui.appendLog) {
+      NS.ui.appendLog('快照还原：' + warnings.slice(0, 3).join('；')
+        + (warnings.length > 3 ? ' …共 ' + warnings.length + ' 条' : ''));
     }
-    if (!r.ok) {
-      NS.ui.toast('快照已部分还原（' + r.patternsRestored + '/' + r.patternsExpected
-        + ' 个图案），详见渲染日志', 'warn');
+    if (r.ok === false) {
+      NS.ui.toast('快照已部分还原（详见渲染日志）', 'warn');
     } else {
-      NS.ui.toast('已应用快照：' + (full.name || ''), 'ok');
+      NS.ui.toast('已应用快照：' + (r.name || (r.meta && r.meta.name) || ''), 'ok');
     }
     await refreshSnapshotUi(id);
   }
@@ -985,7 +1007,15 @@
         let data;
         try { data = JSON.parse(String(reader.result)); }
         catch (e) { NS.ui.toast('导入失败：JSON 解析错误', 'err'); resolve(); return; }
-        NS.historyStore.importSnapshots(data).then(rep => {
+        /* v2 快照包走服务端事务导入；旧 {version:1, snapshots} 走兼容的逐条导入 */
+        const isPkg = data && (data.format === 'badge.snapshot.pkg' || data.format === 'badge.snapshotlib');
+        const job = isPkg
+          ? NS.historyStore.importPackage(data).then(rep => ({
+            imported: rep.ok || 0,
+            failed: (rep.failed || []).map(f => ({ name: '第 ' + ((f.index || 0) + 1) + ' 条', reason: f.reason })),
+          }))
+          : NS.historyStore.importSnapshots(data);
+        job.then(rep => {
           const failed = rep.failed || [];
           NS.ui.toast('已导入 ' + rep.imported + ' 条快照'
             + (failed.length ? '，失败 ' + failed.length + ' 条' : ''), failed.length ? 'warn' : 'ok');
@@ -1001,7 +1031,8 @@
     });
   }
 
-  /* 启动：初始化快照数据层 → 探测后端 → 旧 localStorage 快照迁移 → 刷新列表 */
+  /* 启动：初始化快照数据层 → 探测后端 → 项目台账 → 旧 localStorage 快照迁移 → 刷新列表
+   * （spec-04 §3 九步：本函数只覆盖步骤 3–5、8–9；步骤 4–5 各有超时，绝不让 boot 卡住） */
   function initSnapshotStore() {
     if (!NS.historyStore) return;
     try {
@@ -1010,25 +1041,190 @@
         storage: (typeof localStorage !== 'undefined' ? localStorage : null),
         snapshotDoc: NS.snapshotDoc,
         sha256: NS.sha256,
+        /* P3 依赖注入：数据层负责编排，main 只提供采集/还原原语（不读网络、不弹窗） */
+        captureDoc: captureProjectDoc,
+        applyDoc: restoreProjectDoc,
+        getState: () => state,
+        toast: (m, k) => NS.ui.toast(m, k),
       });
     } catch (e) { /* 数据层初始化失败不阻断画布 */ }
+    /* 步骤 3：图片 Blob 缓存（64MB LRU） */
+    try { if (NS.imageCache && NS.imageCache.init) NS.imageCache.init({}); } catch (e) { /* 忽略 */ }
+    updateConnState();
+    /* 步骤 4：探测后端（1000ms）；即便超时也继续，页面必须能启动 */
     const probe = (NS.dbClient && typeof NS.dbClient.init === 'function')
-      ? NS.dbClient.init({}) : Promise.resolve({ available: false });
-    Promise.resolve(probe).then(() => {
-      if (!NS.historyStore.isOffline() && NS.historyStore.migrateLegacy) {
-        return NS.historyStore.migrateLegacy().then(rep => {
-          if (rep && rep.migrated) {
-            NS.ui.toast('已迁移 ' + rep.migrated + ' 条旧快照到数据库', 'ok');
-          } else if (rep && rep.failed && rep.failed.length) {
-            NS.ui.toast('旧快照迁移：' + rep.failed.length + ' 条失败，下次启动自动重试', 'warn');
+      ? NS.dbClient.init({ timeoutMs: 1000 }) : Promise.resolve({ available: false });
+    const timeout = new Promise(resolve => setTimeout(() => resolve({ available: false, timeout: true }), 1500));
+    Promise.race([Promise.resolve(probe).catch(() => ({ available: false })), timeout])
+      .then(async () => {
+        updateConnState();
+        if (NS.historyStore.isOffline()) {
+          NS.historyStore.loadCachedProject();
+          currentProject = NS.historyStore.currentProject();
+          return;
+        }
+        /* 步骤 5：项目台账（首启建默认项目 / ?project= / 最近打开） */
+        try {
+          const r = await NS.historyStore.ensureProject({ createDefault: true });
+          currentProject = (r && r.project) || NS.historyStore.currentProject();
+          if (r && r.current && r.current.doc) {
+            pendingProjectRestore = r.current;
+            /* 若渲染器已就绪（大多数情况）立即还原；否则交给 boot 末尾 */
+            applyPendingProjectRestore();
           }
-        });
-      }
-      return null;
-    }).then(() => refreshSnapshotUi(null))
+          await refreshProjectSelect();
+          /* 步骤 9：旧 localStorage 快照迁移（仅在可用时，后台执行，幂等） */
+          if (NS.historyStore.migrateLegacyOnce) {
+            try {
+              const rep = await NS.historyStore.migrateLegacyOnce();
+              if (rep && rep.migrated) NS.ui.toast(MSG.migrated(rep.migrated), 'ok');
+              else if (rep && rep.failed && rep.failed.length) {
+                NS.ui.toast('旧快照迁移：' + rep.failed.length + ' 条失败，下次启动自动重试', 'warn');
+              }
+            } catch (e) { /* 迁移失败不阻断 */ }
+          }
+        } catch (e) {
+          /* 项目台账失败：页面照常，快照面板按离线处理 */
+          if (NS.ui.appendLog) NS.ui.appendLog('项目台账初始化失败：' + ((e && (e.msg || e.message)) || e));
+        }
+      })
+      .then(() => {
+        /* 步骤 8：补传队列（后台） */
+        const c = NS.dbClient;
+        if (c && c.pendingCount && c.pendingCount() > 0 && typeof c.flushPending === 'function') {
+          return Promise.resolve(c.flushPending()).then(rep => {
+            if (rep && rep.sent > 0) NS.ui.toast(MSG.synced(rep.sent), 'ok');
+            updateConnState();
+          }).catch(() => {});
+        }
+        return null;
+      })
+      .then(() => refreshSnapshotUi(null))
       .catch(() => { refreshSnapshotUi(null).catch(() => {}); });
-    if (NS.dbClient && typeof NS.dbClient.flushPending === 'function') {
-      try { Promise.resolve(NS.dbClient.flushPending()).catch(() => {}); } catch (e) { /* 忽略 */ }
+    /* 空间角标（来自 /api/history/summary；未知 free 不算紧张） */
+    if (NS.historyStore.checkSpace) {
+      Promise.resolve(NS.historyStore.checkSpace()).then(s => {
+        if (s && s.low) {
+          connState.lowSpace = true;
+          updateConnState();
+          if (!spaceWarned) { spaceWarned = true; NS.ui.toast(MSG.spaceWarn, 'warn'); }
+        }
+      }).catch(() => {});
+    }
+  }
+
+  /* 顶栏连接角标：已连接 / 离线·本地暂存 N / 空间不足（spec-04 §4.1/§4.5） */
+  function updateConnState(patch) {
+    if (patch) Object.assign(connState, patch);
+    try { if (NS.dbClient && NS.dbClient.pendingCount) connState.pending = NS.dbClient.pendingCount(); } catch (e) { /* 忽略 */ }
+    try { connState.available = !!(NS.dbClient && NS.dbClient.available); } catch (e) { /* 忽略 */ }
+    if (NS.ui && NS.ui.setConnState) {
+      NS.ui.setConnState({
+        available: connState.available,
+        pending: connState.pending,
+        lowSpace: connState.lowSpace,
+      });
+    }
+  }
+
+  async function refreshProjectSelect() {
+    if (!NS.historyStore || NS.historyStore.isOffline()) {
+      currentProject = NS.historyStore ? NS.historyStore.currentProject() : null;
+      if (NS.ui.renderProjectSelect) NS.ui.renderProjectSelect(currentProject ? [currentProject] : [], currentProject && currentProject.id, { offline: true });
+      return;
+    }
+    let items = [];
+    try { items = (await NS.historyStore.listProjects()).items; } catch (e) { items = []; }
+    currentProject = NS.historyStore.currentProject() || currentProject;
+    if (NS.ui.renderProjectSelect) {
+      NS.ui.renderProjectSelect(items, currentProject && currentProject.id);
+    }
+  }
+
+  /* 把启动时拿到的项目 current 还原到画布（渲染器就绪后才允许） */
+  function applyPendingProjectRestore() {
+    if (!pendingProjectRestore) return;
+    if (!rendererReady || !NS.renderer || !NS.restoreProjectDoc) return;
+    const cur = pendingProjectRestore;
+    pendingProjectRestore = null;
+    try {
+      const r = restoreProjectDoc(cur.doc, { source: 'project', patterns: cur.patterns || [] });
+      if (r.warnings.length && NS.ui.appendLog) {
+        NS.ui.appendLog('恢复项目：' + r.warnings.slice(0, 3).join('；'));
+      }
+      if (NS.ui.setStatus) NS.ui.setStatus('已恢复项目：' + ((currentProject && currentProject.title) || ''));
+    } catch (e) { /* 还原失败保留默认示例，不阻断 */ }
+  }
+
+  /* 切换项目（spec-04 §4.1）：数据层先自动存稿当前项目，再还原目标 current */
+  async function switchProjectFlow(id) {
+    if (!NS.historyStore || !id) return;
+    if (NS.historyStore.isOffline()) { NS.ui.toast('服务端不可用，无法切换项目', 'warn'); await refreshProjectSelect(); return; }
+    try {
+      const r = await NS.historyStore.switchProject(id);
+      if (!r || !r.ok) {
+        NS.ui.toast('切换项目失败', 'err');
+        await refreshProjectSelect();
+        return;
+      }
+      currentProject = r.project || NS.historyStore.currentProject();
+      if (r.applied && r.applied.ok === false) {
+        NS.ui.toast('已切换项目，但快照还原有告警（详见渲染日志）', 'warn');
+        if (NS.ui.appendLog && r.applied.warnings && r.applied.warnings.length) {
+          NS.ui.appendLog('项目还原：' + r.applied.warnings.slice(0, 3).join('；'));
+        }
+      } else {
+        NS.ui.toast('已切换到项目：' + ((currentProject && currentProject.title) || ''), 'ok');
+      }
+      await refreshProjectSelect();
+      await refreshSnapshotUi(null);
+    } catch (e) {
+      NS.ui.toast('切换项目失败：' + ((e && (e.msg || e.message)) || e), 'err');
+      await refreshProjectSelect();
+    }
+  }
+
+  async function createProjectFlow() {
+    if (!NS.historyStore) return;
+    if (NS.historyStore.isOffline()) { NS.ui.toast('服务端不可用，无法新建项目', 'warn'); return; }
+    let title = null;
+    try { title = typeof prompt === 'function' ? prompt('项目名称', '') : null; } catch (e) { title = null; }
+    if (title == null) return;   // 取消
+    title = String(title).trim() || '未命名项目';
+    try {
+      const p = await NS.historyStore.createProject(title);
+      NS.ui.toast('已创建项目：' + ((p && p.title) || title), 'ok');
+      await switchProjectFlow(p && p.id);
+    } catch (e) {
+      NS.ui.toast('创建项目失败：' + ((e && (e.msg || e.message)) || e), 'err');
+    }
+  }
+
+  /* 自动存稿：history 提交后 3000ms 防抖（spec-02 §3.2） */
+  function onHistoryCommit() {
+    if (!NS.historyStore || !rendererReady) return;
+    if (NS.historyStore.isOffline() && !NS.historyStore.currentProjectId()) return;
+    NS.historyStore.noteHistoryCommit();
+  }
+
+  async function autosaveNowFlow(opts) {
+    if (!NS.historyStore || !rendererReady) return;
+    try {
+      const r = await NS.historyStore.autosaveNow(opts || {});
+      if (r && r.ok) currentProject = NS.historyStore.currentProject() || currentProject;
+      return r;
+    } catch (e) { return { ok: false }; }
+  }
+
+  async function exportProjectPackageFlow() {
+    if (!NS.historyStore) return;
+    if (NS.historyStore.isOffline()) { NS.ui.toast('服务端不可用，无法导出快照包', 'warn'); return; }
+    try {
+      const lib = await NS.historyStore.exportProjectPackage();
+      const n = lib && Array.isArray(lib.items) ? lib.items.length : 0;
+      NS.ui.toast('已导出快照包（' + n + ' 条）', 'ok');
+    } catch (e) {
+      NS.ui.toast('导出快照包失败：' + ((e && (e.msg || e.message)) || e), 'err');
     }
   }
 
@@ -5075,7 +5271,8 @@
 
     onDeleteSnapshot(id) {
       const item = snapshotItems.find(s => s.id === id);
-      const msg = '删除快照「' + ((item && item.name) || id) + '」？此操作不可撤销，建议先导出。';
+      const msg = (MSG.deleteConfirm ? MSG.deleteConfirm((item && item.name) || id)
+        : '删除快照「' + ((item && item.name) || id) + '」？此操作不可撤销，建议先导出。');
       let yes = true;
       try { yes = typeof confirm === 'function' ? confirm(msg) : true; } catch (e) { yes = false; }
       if (!yes) return;
@@ -5088,9 +5285,7 @@
       if (!snapshotItems.length) { NS.ui.toast('快照库为空', 'warn'); return; }
       let ans = null;
       try {
-        ans = typeof prompt === 'function'
-          ? prompt('清空全部 ' + snapshotItems.length + ' 条快照？此操作不可撤销。请输入「清空」确认：')
-          : null;
+        ans = typeof prompt === 'function' ? prompt(MSG.clearConfirm || '清空全部快照不可恢复。请输入「清空」确认') : null;
       } catch (e) { ans = null; }
       if (ans !== '清空') { NS.ui.toast('已取消（需输入「清空」确认）', 'warn'); return; }
       clearSnapshotsFlow().catch(err => {
@@ -5102,6 +5297,61 @@
       exportSnapshotsFlow().catch(err => {
         NS.ui.toast('导出快照库失败：' + ((err && (err.msg || err.message)) || err), 'err');
       });
+    },
+
+    /* 导出单条快照包（卡片 ⋮ → 导出包） */
+    onExportSnapshotPackage(id) {
+      if (!NS.historyStore) return;
+      NS.historyStore.exportSnapshot(id, { embed: false }).then(pkg => {
+        if (pkg) NS.ui.toast('已导出快照包：' + ((pkg.snapshot && pkg.snapshot.name) || ''), 'ok');
+      }).catch(err => {
+        NS.ui.toast('导出快照包失败：' + ((err && (err.msg || err.message)) || err), 'err');
+      });
+    },
+
+    /* 项目台账（顶栏选择器 / 新建 / 导出快照包） */
+    onSwitchProject(id) { switchProjectFlow(id).catch(() => {}); },
+    onCreateProject() { createProjectFlow().catch(() => {}); },
+    onExportProjectPackage() { exportProjectPackageFlow().catch(() => {}); },
+
+    /* 快照卡片 ⋮ 菜单：rename / note / tags / pin / export / delete */
+    onSnapshotMenu(id, action) {
+      const item = snapshotItems.find(s => s.id === id) || {};
+      if (action === 'rename') {
+        let name = null;
+        try { name = typeof prompt === 'function' ? prompt('快照名称', item.name || '') : null; } catch (e) { name = null; }
+        if (name == null || !String(name).trim()) return;
+        NS.historyStore.updateSnapshot(id, { name: String(name).trim() }).then(() => {
+          NS.ui.toast('已重命名快照', 'ok');
+          refreshSnapshotUi(id).catch(() => {});
+        }).catch(err => NS.ui.toast('重命名失败：' + ((err && (err.msg || err.message)) || err), 'err'));
+      } else if (action === 'note') {
+        let note = null;
+        try { note = typeof prompt === 'function' ? prompt('快照备注', item.note || '') : null; } catch (e) { note = null; }
+        if (note == null) return;
+        NS.historyStore.updateSnapshot(id, { note: String(note) }).then(() => {
+          NS.ui.toast('已更新备注', 'ok');
+          refreshSnapshotUi(id).catch(() => {});
+        }).catch(err => NS.ui.toast('更新备注失败：' + ((err && (err.msg || err.message)) || err), 'err'));
+      } else if (action === 'tags') {
+        let tags = null;
+        try { tags = typeof prompt === 'function' ? prompt('标签（逗号分隔）', (item.tags || []).join(',')) : null; } catch (e) { tags = null; }
+        if (tags == null) return;
+        const arr = String(tags).split(/[,，]/).map(s => s.trim()).filter(Boolean);
+        NS.historyStore.updateSnapshot(id, { tags: arr }).then(() => {
+          NS.ui.toast('已更新标签', 'ok');
+          refreshSnapshotUi(id).catch(() => {});
+        }).catch(err => NS.ui.toast('更新标签失败：' + ((err && (err.msg || err.message)) || err), 'err'));
+      } else if (action === 'pin') {
+        NS.historyStore.updateSnapshot(id, { pinned: !item.pinned }).then(() => {
+          NS.ui.toast(item.pinned ? '已取消置顶' : '已置顶', 'ok');
+          refreshSnapshotUi(id).catch(() => {});
+        }).catch(err => NS.ui.toast('置顶失败：' + ((err && (err.msg || err.message)) || err), 'err'));
+      } else if (action === 'export') {
+        handlers.onExportSnapshotPackage(id);
+      } else if (action === 'delete') {
+        handlers.onDeleteSnapshot(id);
+      }
     },
 
     onImportSnapshots(file) {
@@ -5169,6 +5419,8 @@
       ['dbClient', () => !!(NS.dbClient && typeof NS.dbClient.init === 'function')], 'js/db-client.js',
       /* 快照库前端数据层（保存/还原/迁移/导入导出都经它；缺了快照面板只能只读） */
       ['historyStore', () => !!(NS.historyStore && typeof NS.historyStore.init === 'function')], 'js/history-store.js',
+      /* P3：素材 Blob 缓存（64MB LRU）；缺了只影响快照里的原图显示，不影响保存 */
+      ['imageCache', () => !!(NS.imageCache && typeof NS.imageCache.get === 'function')], 'js/image-cache.js',
     ];
   }
 
@@ -5300,6 +5552,9 @@
     addPattern(NS.sampleSvg, '内置示例.svg', 'local-upload');
     /* 图案就绪后再对齐一次 LUT（INHERIT 槽 = 当前图案材质，文本「跟随」依赖它） */
     try { applyRegionTextures(); } catch (e) { console.warn('[文本 LUT] 首帧上传失败：', e); }
+    /* 项目台账：启动时若已拿到项目 current，等渲染器就绪再还原（覆盖示例图案） */
+    applyPendingProjectRestore();
+    updateConnState();
   }
 
   // 全局脚本错误报告（帮助诊断，避免静默失败）
@@ -5320,6 +5575,35 @@
     capture: captureHistorySnapshot,
     restore: restoreHistorySnapshot,
   });
+  /* 自动存稿触发点：history 每次真正提交 / record 一条后，3000ms 防抖写 kind='autosave'
+   * （spec-02 §3.2）。包装而不是逐处插桩，避免漏掉拖拽提交、文字提交等直接调 commit 的路径。 */
+  (function hookAutosave() {
+    if (!history || !NS.historyStore) return;
+    const rawCommit = history.commit.bind(history);
+    history.commit = function (opts) {
+      const changed = rawCommit(opts);
+      if (changed) onHistoryCommit();
+      return changed;
+    };
+    const rawRecord = history.record.bind(history);
+    if (typeof rawRecord === 'function') {
+      history.record = function (label, before) {
+        const changed = rawRecord(label, before);
+        if (changed) onHistoryCommit();
+        return changed;
+      };
+    }
+  })();
+  /* 关闭标签页：取消防抖并立即存一次（sendBeacon / keepalive） */
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('beforeunload', function () {
+      try { if (NS.historyStore && NS.historyStore.beforeUnload) NS.historyStore.beforeUnload(); } catch (e) { /* 尽力 */ }
+    });
+  }
+  /* 连接状态变化 → 顶栏角标（已连接 / 离线·本地暂存 N / 空间不足） */
+  if (NS.dbClient && typeof NS.dbClient.onChange === 'function') {
+    try { NS.dbClient.onChange(function (s) { updateConnState(s || {}); }); } catch (e) { /* 忽略 */ }
+  }
 
   /* 相机变化 → 参数浮窗重新贴到框旁边（renderer 内部已节流 60ms）。
    * 注册在这里而不是 tick 里，是因为相机由 renderer 自己维护。 */

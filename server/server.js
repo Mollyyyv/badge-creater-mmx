@@ -728,6 +728,12 @@ let dbCheckedOk = null;      // 最近一次自检结果：null = 还没检查�
 let dbWarned = false;        // 无数据库模式的日志只打一次
 const DB_MAX_BODY = 28 * 1024 * 1024;          // 素材上传体上限（路由层 413）
 const DB_MAX_JSON_BODY = 17 * 1024 * 1024;     // 快照 doc_json ≤ 16MB，留 JSON 包装余量
+/* 快照包单文件上限（spec-02 §3.6：50MB）。WB_PKG_MAX_BYTES 是测试钩子（默认 50MB），
+ * 用于在真实服务上低成本复现 413，不影响生产默认值。 */
+const DB_PKG_MAX_BYTES = (() => {
+  const n = Number(process.env.WB_PKG_MAX_BYTES);
+  return Number.isFinite(n) && n >= 1024 ? Math.trunc(n) : 50 * 1024 * 1024;
+})();
 
 try {
   db = require('./ai/db').open({ now: () => Date.now() + CLOCK_OFFSET_MS });
@@ -996,6 +1002,10 @@ async function dbSnapshots(req, res, u, seg) {
       const key = req.headers['idempotency-key'];
       const r = repo.withIdempotency(key, 'POST', u.pathname, () => {
         const data = repo.createSnapshot(snapshotInput(body));
+        /* 走通用入口写自动存稿时同样执行 30 条上限（与 /autosave 行为一致） */
+        if (data && data.kind === 'autosave') {
+          try { repo.pruneAutosaves(data.projectId, 30); } catch (e) { console.warn('[db] 清理自动存稿失败（忽略）：' + e.message); }
+        }
         return {
           status: 200,
           /* warnings 透传（总册 §3.3：超限标签 / 超长标签 / title 截断 …），前端据此提示用户 */
@@ -1007,6 +1017,44 @@ async function dbSnapshots(req, res, u, seg) {
     throw httpErr(10002, '不支持的方法：' + m, 405);
   }
 
+  /* ============================================================
+   * 快照包 v2 路由（spec-02 §3.6）
+   * ★ 路由顺序：/api/snapshots/export-all 与 /api/snapshots/:id/export 必须排在
+   *   `/api/snapshots/:id` 的 ID 校验之前，否则 "export-all" 会被当成非法 id 直接 404。
+   * ============================================================ */
+
+  /* GET /api/snapshots/export-all?projectId= → {format:'badge.snapshotlib', version:2, items:[pkg…]} */
+  if (seg.length === 1 && seg[0] === 'export-all') {
+    if (m !== 'GET') throw httpErr(10002, '不支持的方法：' + m, 405);
+    const projectId = u.searchParams.get('projectId') || undefined;
+    /* 导出全部不内嵌图片，按默认 50MB 上限判断（测试钩子只压单条包，避免把整库导出误伤） */
+    return dbOk(res, repo.exportSnapshotLibrary(projectId, {}));
+  }
+
+  /* POST /api/snapshots/import → 导入一个 v2 包（或直接传 {projectId, package}） */
+  if (seg.length === 1 && seg[0] === 'import') {
+    if (m !== 'POST') throw httpErr(10002, '不支持的方法：' + m, 405);
+    /* 包可内嵌图片，body 上限跟单包上限走（+1MB 给 JSON 包装/转义留余量） */
+    const body = await dbReadJson(req, DB_PKG_MAX_BYTES + 1024 * 1024);
+    const pkg = body.pkg || body.package || body;
+    const projectId = typeof body.projectId === 'string' && body.projectId ? body.projectId : undefined;
+    const key = req.headers['idempotency-key'];
+    const r = repo.withIdempotency(key, 'POST', u.pathname, () => ({
+      status: 200,
+      body: { code: 0, msg: 'success', data: repo.importSnapshotPackage(pkg, { projectId }) },
+    }));
+    return json(res, r.status, r.body);
+  }
+
+  /* GET /api/snapshots/:id/export?embed=1 → 单个 badge.snapshot.pkg v2（超出单包上限 413） */
+  if (seg.length === 2 && seg[1] === 'export') {
+    if (m !== 'GET') throw httpErr(10002, '不支持的方法：' + m, 405);
+    const snapId = seg[0];
+    if (!ID_RE.test(snapId) || !/^snp_/.test(snapId)) throw httpErr(10004, '快照不存在', 404);
+    const embed = u.searchParams.get('embed') === '1';
+    return dbOk(res, repo.exportSnapshotPackage(snapId, { embed, maxBytes: DB_PKG_MAX_BYTES }));
+  }
+
   /* POST /api/snapshots/autosave：同 POST /api/snapshots，kind 强制 autosave */
   if (seg.length === 1 && seg[0] === 'autosave') {
     if (m !== 'POST') throw httpErr(10002, '不支持的方法：' + m, 405);
@@ -1016,10 +1064,12 @@ async function dbSnapshots(req, res, u, seg) {
     if (!input.name) input.name = '自动存稿';
     if (!input.origin) input.origin = 'web';
     const key = req.headers['idempotency-key'];
-    const r = repo.withIdempotency(key, 'POST', u.pathname, () => ({
-      status: 200,
-      body: { code: 0, msg: 'success', data: repo.createSnapshot(input) },
-    }));
+    const r = repo.withIdempotency(key, 'POST', u.pathname, () => {
+      const data = repo.createSnapshot(input);
+      /* 自动存稿只保留最近 30 条（spec-00 §4.2 步骤 5）；清理失败不阻断写入 */
+      try { repo.pruneAutosaves(data.projectId, 30); } catch (e) { console.warn('[db] 清理自动存稿失败（忽略）：' + e.message); }
+      return { status: 200, body: { code: 0, msg: 'success', data } };
+    });
     return json(res, r.status, r.body);
   }
 
