@@ -841,7 +841,9 @@ async function dbAssets(req, res, u, seg) {
   throw httpErr(10002, '不支持的方法：' + m, 405);
 }
 
-/* ---------- GET /api/db/health（永远 200） ---------- */
+/* ---------- GET /api/db/health（永远 200） ----------
+ * 成功信封约定 data 只在 code=0 时出现；数据库不可用也必须让前端能探测到原因，
+ * 所以这里把原因放在 msg/detail，data 只在正常路径返回（不变量：code!==0 ⇒ 无 data）。 */
 function dbHealth(req, res) {
   const t0 = Date.now();
   if (!db) {
@@ -849,7 +851,7 @@ function dbHealth(req, res) {
       code: 10003,
       msg: '数据库不可用：' + dbError,
       detail: dbError,
-      data: { ok: false, version: 0, readonly: true, latencyMs: Date.now() - t0 },
+      health: { ok: false, version: 0, readonly: true },
     });
   }
   refreshSelfCheck();

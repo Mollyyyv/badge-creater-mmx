@@ -439,8 +439,10 @@ async function phaseNoDb() {
   eq(h.status, 200, '[无库] /api/db/health HTTP 200（可探测）');
   eq(h.body.code, 10003, '[无库] health code=10003');
   ok(typeof h.body.detail === 'string' && h.body.detail.length > 0, '[无库] health detail 带原因');
-  ok(h.body.data && h.body.data.ok === false && h.body.data.readonly === true,
-    '[无库] health data.ok=false / readonly=true');
+  ok(h.body.health && h.body.health.ok === false && h.body.health.readonly === true,
+    '[无库] health.health.ok=false / readonly=true');
+  /* 信封不变量：code!==0 时不得出现 data（避免前端把错误当成功数据渲染） */
+  ok(!('data' in h.body), '[无库] health 错误信封不含 data');
 
   /* 14 条路由逐条：HTTP 200 + code=10003 + msg 前缀 */
   const probes = [
