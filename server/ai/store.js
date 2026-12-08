@@ -1,7 +1,15 @@
 /*!
  * store.js — AI 结果图片磁盘缓存（P1-1）
  *
- * 设计：
+ * @deprecated 2026-12-08 起降级为**只读兼容层**，不再是 AI 图片的写路径：
+ *  - 写：原图由 `repo.putAsset()` 写入永久素材库 `assets`（文件在 `server/data/images/`），
+ *    读取走 `GET /api/assets/:id`；`save()` 已无生产调用方，仅 `test-ai-store.cjs` 用它守护兼容层。
+ *  - 读：只保留给旧 `.cache/ai` 里的 `img_*` 记录做兼容读取（`resolveAiImage` 的第三级回退）、
+ *    `/api/ai/prefer` 的旧 id 分支与 `/api/ai/results` 旧数据源；`cleanup()` 也不再被
+ *    新写入触发（只在启动时清理一次旧目录）。
+ *  - 新代码请使用 `repo.putAsset` / `assets` + `/api/assets/:id`，不要调用本模块。导出签名保持不变。
+ *
+ * 设计（历史）：
  *  - 图片 + sidecar JSON 落在 server/.cache/ai/（AI_CACHE_DIR 可覆盖）；
  *  - TTL 默认 24h（AI_CACHE_TTL_H），上限 200 张 / 256MB，按 created_at 从旧到新淘汰；
  *  - id 为 img_<base36 时间>_<6 位随机>，重启不冲突；
@@ -118,6 +126,10 @@ function createStore(opts) {
     return { removed, count, bytes };
   }
 
+  /**
+   * @deprecated 仅测试（test-ai-store.cjs）还在调用；生产写路径已改 `repo.putAsset`。
+   * 保留是为了验证兼容层行为（TTL / LRU / 路径穿越），请勿在新代码里使用。
+   */
   function save(input) {
     const i = input || {};
     const buffer = i.buffer;

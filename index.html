@@ -1410,6 +1410,14 @@ void main() {
           <div class="log" id="render-log">—</div>
         </div>
       </details>
+
+      <details class="sec" data-panel="storage">
+        <summary>数据与备份<span class="unit-hint">本机 · 永久留存</span><button class="help-btn" type="button" data-help="storage" aria-label="模块说明">!</button></summary>
+        <div class="sec-body">
+          <p class="hint">项目、快照与生成历史存在本机 <code>server/data/</code>：数据库 <code>badge.db</code>，原图 <code>images/</code>，缩略图 <code>thumbs/</code>，备份 <code>backups/</code>。服务端不可用时页面以只读缓存照常浏览，写操作本地暂存、恢复后自动补传。</p>
+          <p class="hint">备份 <code>node scripts/db-backup.mjs</code> · 恢复 <code>node scripts/db-restore.mjs &lt;备份文件&gt;</code>（先停服务）· 清理隐藏记录 <code>node scripts/db-gc.mjs --older-than 90 --dry-run</code>（默认干跑，加 <code>--apply</code> 才删，删前自动备份）。</p>
+        </div>
+      </details>
       </div>
       <button class="side-expand" id="btn-expand-side" title="展开侧栏（Alt+0）" aria-label="展开侧栏" hidden>›</button>
     </aside>

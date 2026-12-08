@@ -15,7 +15,7 @@
  * A6  controls 每项在 index.html 存在，或在 dynamic 里且 ui.js 中真的出现
  * A7  覆盖率：该模块 <details> 内全部 id 中，被 controls+dynamic 覆盖的比例 ≥ 0.9
  * A8  since 为合法日期且在 [今天-365, 今天]
- * A9  模块 id 精确集合（12 个，不多不少）
+ * A9  模块 id 精确集合（13 个，不多不少；2026-12-08 P4 新增 storage）
  * A10 文案里出现的「…」控件名抽样存在（防写错控件名）
  *
  * 用法：node test-help-coverage.cjs
@@ -82,9 +82,9 @@ const noBtn = panelIds.filter(id => !btnIds.includes(id));
 ok(noBtn.length === 0, 'A2 每个 data-panel 都有 ! 按钮：' + (noBtn.length ? noBtn.join(',') : 'OK'));
 
 /* ============ A9 模块 id 精确集合 ============ */
-const EXPECTED = ['source', 'ai', 'shape', 'fill', 'region', 'base', 'layer', 'text', 'mat', 'tex', 'light', 'debug'];
+const EXPECTED = ['source', 'ai', 'shape', 'fill', 'region', 'base', 'layer', 'text', 'mat', 'tex', 'light', 'debug', 'storage'];
 ok(modIds.length === EXPECTED.length && EXPECTED.every(id => modIds.includes(id)),
-  'A9 模块 id 精确为 12 个：实际 ' + modIds.length + '（' + modIds.join(',') + '）');
+  'A9 模块 id 精确为 13 个：实际 ' + modIds.length + '（' + modIds.join(',') + '）');
 
 /* ============ 逐模块 ============ */
 const now = Date.now();
