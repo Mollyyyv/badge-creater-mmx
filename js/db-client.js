@@ -41,6 +41,20 @@
 
   /* ---------- 小工具 ---------- */
 
+  /* 空 catch 是"看不见的降级"：本项目踩过两次（静默 catch 让测试停在 18 条断言；
+   * 吞掉请求超时让 init() 永久挂起）。这里的 catch 只允许两种结局：
+   *   ① 预期内的失败 → 留一行可检索的 warn 说明降级了什么；
+   *   ② 一律不做"注释即忽略"。
+   * emit / toast / abort 都在每次请求的必经路径上，逐次打日志等于没有日志，
+   * 所以统一按「每进程一次」限流。 */
+  const warnedOnce = Object.create(null);
+  function warnOnce(key, msg, e) {
+    if (warnedOnce[key]) return;
+    warnedOnce[key] = true;
+    if (typeof console === 'undefined' || !console || typeof console.warn !== 'function') return;
+    console.warn('[db] ' + msg + '：' + ((e && (e.message || e.msg)) || String(e)));
+  }
+
   /** 造一个带 code 的 Error —— 调用方靠 code 分支，不靠 message 文本 */
   function err(code, msg, extra) {
     const e = new Error(msg || String(code));
@@ -97,14 +111,19 @@
   function emit() {
     const state = { available, pending: readQueue().length };
     for (const fn of listeners.slice()) {
-      try { fn(state); } catch (e) { /* 订阅者自己的异常不能影响发通知 */ }
+      try { fn(state); }
+      catch (e) { warnOnce('emit', '状态订阅回调抛错（已跳过该订阅者，其余照常通知）', e); }
     }
   }
 
   function toast(msg, kind) {
     try {
       if (NS.ui && typeof NS.ui.toast === 'function') NS.ui.toast(msg, kind || 'warn');
-    } catch (e) { /* UI 未就绪 */ }
+    } catch (e) {
+      /* UI 未就绪（脚本顺序/首屏）：提示没弹出来，但"离线暂存"这类关键文案
+       * 就靠它告知用户 —— 不能全静默，否则用户以为请求成功了。 */
+      warnOnce('toast', 'NS.ui.toast 不可用（离线/队列提示没有显示）', e);
+    }
   }
 
   /**
@@ -194,7 +213,8 @@
     }
     const timeoutPromise = new Promise((_, reject) => {
       timer = setTimeout(() => {
-        try { if (ctrl) ctrl.abort(); } catch (e) { /* 已结束 */ }
+        try { if (ctrl) ctrl.abort(); }
+        catch (e) { warnOnce('abort', '中断超时请求失败（该请求可能仍占着连接，直到对端关闭）', e); }
         reject(err('TIMEOUT', '请求超时（' + timeoutMs + 'ms）：' + method + ' ' + path));
       }, timeoutMs);
     });

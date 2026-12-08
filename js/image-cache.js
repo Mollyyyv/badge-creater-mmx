@@ -24,6 +24,9 @@
   let fetchImpl = null;
   let urlApi = null;
   let seq = 0;
+  /* 「revokeObjectURL 失败」是预期内的降级（URL 可能已失效），但淘汰路径每条都会走到，
+   * 逐次 warn 会刷满控制台 —— 每进程只喊一次，既有痕迹又不吵。 */
+  let warnedRevoke = false;
 
   function getFetch() {
     if (typeof fetchImpl === 'function') return fetchImpl;
@@ -48,7 +51,18 @@
   function revoke(entry) {
     if (!entry || !entry.blobUrl) return;
     const u = getUrl();
-    try { if (u && typeof u.revokeObjectURL === 'function') u.revokeObjectURL(entry.blobUrl); } catch (e) { /* 已失效 */ }
+    try {
+      if (u && typeof u.revokeObjectURL === 'function') u.revokeObjectURL(entry.blobUrl);
+    } catch (e) {
+      /* 预期内的降级：URL 可能已被 clear()/上一次淘汰回收，重新 revoke 会抛。
+       * 不能因此中断淘汰循环（会漏掉后面的 entry），但也不能全无痕迹 ——
+       * 淘汰每条都能走到这里，逐次打日志会刷满控制台，所以每进程只喊一次。 */
+      if (warnedRevoke) return;
+      warnedRevoke = true;
+      if (typeof console !== 'undefined' && console && typeof console.warn === 'function') {
+        console.warn('[image-cache] revokeObjectURL 失败（URL 可能已被回收）：' + ((e && (e.message || e.msg)) || String(e)));
+      }
+    }
   }
 
   function touch(assetId) {

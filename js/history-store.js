@@ -69,6 +69,37 @@
   let legacyMigrated = false;
   let autosaveTimer = null;
 
+  /* ================================================================
+   * 可观测性：这个文件里不许再有「静默 catch」
+   *
+   * 为什么（本项目两次真实事故）：
+   *   ① 静默 catch 让测试"绿"着停在 18 条断言 —— 后面的用例根本没跑；
+   *   ② 另一个静默 catch 吞掉请求超时，init() 永久挂起，界面一片空白却无任何线索。
+   * 持久化代码尤其致命：catch 吞掉 = 数据没落盘但用户以为存上了。
+   *
+   * 因此这里分两档处理，**没有"忽略"这一档**：
+   *   · 预期内的降级（隐私模式 / 配额满 / 坏缓存 / URL 已失效）→ console.warn 说清降级了什么；
+   *   · 用户以为成功、其实没写进去的（存稿 / 队列 / 缓存条目）→ 一律 warn，让"没存上"留痕。
+   * 会随每次请求或每次提交反复触发的，只喊一次（warnedOnce），否则控制台被刷满 = 等于没有日志。
+   * ================================================================ */
+  const warnedOnce = Object.create(null);
+
+  function errText(e) {
+    if (!e) return '未知错误';
+    return e.message || e.msg || String(e);
+  }
+
+  function warn(msg, e) {
+    if (typeof console === 'undefined' || !console || typeof console.warn !== 'function') return;
+    console.warn('[history-store] ' + msg + '：' + errText(e));
+  }
+
+  function warnOnce(key, msg, e) {
+    if (warnedOnce[key]) return;
+    warnedOnce[key] = true;
+    warn(msg, e);
+  }
+
   function init(opts) {
     const o = opts || {};
     if (o.dbClient) deps.dbClient = o.dbClient;
@@ -89,7 +120,8 @@
     projects = [];
     legacyMigrated = false;
     if (autosaveTimer) {
-      try { timerClear()(autosaveTimer); } catch (e) { /* 忽略 */ }
+      try { timerClear()(autosaveTimer); }
+      catch (e) { warnOnce('clearTimer', '清理自动存稿计时器失败（旧防抖可能仍会触发一次）', e); }
       autosaveTimer = null;
     }
     return API;
@@ -102,8 +134,14 @@
   function timerSet() { return deps.setTimer || (typeof setTimeout === 'function' ? setTimeout : null); }
   function timerClear() { return deps.clearTimer || (typeof clearTimeout === 'function' ? clearTimeout : function () {}); }
   function toast(msg, kind) {
-    if (typeof deps.toast === 'function') { try { deps.toast(msg, kind); } catch (e) { /* 忽略 */ } return; }
-    try { if (NS.ui && typeof NS.ui.toast === 'function') NS.ui.toast(msg, kind); } catch (e) { /* UI 未就绪 */ }
+    /* 提示没弹出来不会丢数据，但它是用户判断"存没存上"的唯一凭据 —— 失败要留痕；
+     * 一次操作至少一条 toast，逐次打日志会刷屏，故各只喊一次。 */
+    if (typeof deps.toast === 'function') {
+      try { deps.toast(msg, kind); } catch (e) { warnOnce('toastDep', 'toast 回调抛错（用户看不到提示）', e); }
+      return;
+    }
+    try { if (NS.ui && typeof NS.ui.toast === 'function') NS.ui.toast(msg, kind); }
+    catch (e) { warnOnce('toastUi', 'NS.ui.toast 不可用（用户看不到提示）', e); }
   }
 
   function sha256Hex(s) {
@@ -122,7 +160,11 @@
     if (deps.storage) return deps.storage;
     try {
       if (typeof localStorage !== 'undefined' && localStorage) return localStorage;
-    } catch (e) { /* 隐私模式 */ }
+    } catch (e) {
+      /* 隐私模式 / 被策略禁用：访问 localStorage 本身就会抛。整条离线降级链
+       * （最近项目引用、快照列表缓存、旧数据迁移）都靠它，必须让人知道它没了。 */
+      warnOnce('storage', 'localStorage 不可用（隐私模式或被禁用）→ 离线缓存与旧快照迁移停用', e);
+    }
     return null;
   }
 
@@ -161,7 +203,11 @@
     try {
       if (!currentProject) store.removeItem(CURRENT_PROJECT_KEY);
       else store.setItem(CURRENT_PROJECT_KEY, JSON.stringify({ id: currentProject.id, title: currentProject.title }));
-    } catch (e) { /* 配额/隐私模式：忽略 */ }
+    } catch (e) {
+      /* 配额满 / 隐私模式：这只是"最近项目"的引用缓存，坏了不丢数据，
+       * 但会让下次冷启动退回「（离线项目）」—— 用户会以为项目丢了，所以要留痕。 */
+      warnOnce('cacheProject', '当前项目引用未能写入本地缓存（配额满或隐私模式）→ 冷启动可能找不到最近项目', e);
+    }
   }
 
   /** 离线冷启动：用最近一次项目引用撑住顶栏（只读） */
@@ -173,7 +219,11 @@
       if (!raw) return null;
       const p = JSON.parse(raw);
       if (p && p.id) currentProject = { id: p.id, title: p.title || '（离线项目）', status: 'active', offline: true };
-    } catch (e) { /* 坏引用忽略 */ }
+    } catch (e) {
+      /* 缓存条目被别的版本写坏 / JSON 截断：预期内，退回"没有最近项目"。
+       * 仍然要留痕 —— 否则用户看到的是"项目莫名其妙没了"却查不到原因。 */
+      warnOnce('cachedProject', '本地缓存的项目引用已损坏，已忽略（冷启动没有最近项目）', e);
+    }
     return currentProject;
   }
 
@@ -263,8 +313,17 @@
     /* 先取消旧的防抖计时器：否则它会在切换完成后把「新项目状态」再存一次 */
     clearAutosaveTimer();
     if (currentProject) {
-      /* 自动存稿失败（离线/无 doc）不阻断切换：数据已在本地 pending 或没有可存的东西 */
-      try { await autosaveNow({ beacon: false }); } catch (e) { /* 继续切换 */ }
+      /* 自动存稿失败（离线/无 doc）不阻断切换：数据已在本地 pending 或没有可存的东西。
+       * 但"切换前那一份没存上"必须留痕 —— 用户切回来时发现改动没了，是数据丢失投诉的头号来源。 */
+      try {
+        const saved = await autosaveNow({ beacon: false });
+        if (saved && saved.ok === false && saved.reason !== 'no-doc') {
+          warnOnce('switchAutosave:' + saved.reason,
+            '切换项目前自动存稿未成功（reason=' + saved.reason + '），该次改动未入队', saved.error || saved.reason);
+        }
+      } catch (e) {
+        warnOnce('switchAutosave:throw', '切换项目前自动存稿抛错（继续切换，改动可能未存）', e);
+      }
     }
     let opened = null;
     try { opened = await openProject(targetId); } catch (e) {
@@ -282,7 +341,8 @@
         applied = { ok: false, warnings: ['还原项目「' + (opened.title || opened.id) + '」失败：' + ((e && e.message) || e)] };
       }
     }
-    try { await listProjects(); } catch (e) { /* 排序刷新失败不影响切换结果 */ }
+    try { await listProjects(); }
+    catch (e) { warn('切换项目后刷新项目列表失败（不影响切换结果，侧栏顺序可能过期）', e); }
     return { ok: true, project: opened, applied };
   }
 
@@ -293,7 +353,12 @@
     if (!pid) return null;
     if (typeof deps.captureDoc !== 'function') return null;
     let doc = null;
-    try { doc = deps.captureDoc(); } catch (e) { return null; }
+    try { doc = deps.captureDoc(); }
+    catch (e) {
+      /* 抓不到文档 → 本次自动存稿静默跳过。这正是"存稿悄悄没发生"的现场，必须留痕。 */
+      warnOnce('captureDoc', '自动存稿前抓取文档失败（本次自动存稿跳过）', e);
+      return null;
+    }
     if (!doc || !Array.isArray(doc.patterns)) return null;
     const st = typeof deps.getState === 'function' ? deps.getState() : null;
     const items = st && Array.isArray(st.patternItems) ? st.patternItems : [];
@@ -308,7 +373,8 @@
 
   function clearAutosaveTimer() {
     if (!autosaveTimer) return;
-    try { timerClear()(autosaveTimer); } catch (e) { /* 忽略 */ }
+    try { timerClear()(autosaveTimer); }
+    catch (e) { warnOnce('clearTimer', '清理自动存稿计时器失败（旧防抖可能仍会触发一次）', e); }
     autosaveTimer = null;
   }
 
@@ -331,7 +397,11 @@
             if (sent !== false) return { ok: true, transport: 'beacon' };
           }
         }
-      } catch (e) { /* 落到 keepalive */ }
+      } catch (e) {
+        /* 不致命：下面还有 keepalive fetch 兜底。但"beacon 这条路断了"必须留痕，
+         * 否则关页面时到底存没存上永远说不清。每次卸载只喊一次，不刷屏。 */
+        warnOnce('beacon', 'sendBeacon 自动存稿失败，退回 keepalive 请求', e);
+      }
     }
     const c = db();
     if (!c) return { ok: false, reason: 'no-db' };
@@ -351,8 +421,12 @@
     clearAutosaveTimer();
     autosaveTimer = setT(function () {
       autosaveTimer = null;
-      /* 后台失败不打扰用户：dbClient 已负责入队 + 文案 */
-      Promise.resolve(autosaveNow({ beacon: false })).catch(function () {});
+      /* 后台失败不打扰用户（dbClient 已负责入队 + 文案），但绝不静默：
+       * autosaveNow 自己会把请求失败转成 {ok:false}，走到这里说明是意料外的异常，
+       * 也就是"防抖到点了但什么都没存"—— 只喊一次，避免离线时每 3 秒刷一行。 */
+      Promise.resolve(autosaveNow({ beacon: false })).catch(function (e) {
+        warnOnce('autosaveBackground', '后台自动存稿失败（本次改动只在内存里，等下次提交再存）', e);
+      });
     }, AUTOSAVE_DELAY_MS);
     return autosaveTimer;
   }
@@ -401,7 +475,11 @@
         pinned: !!s.pinned, summary: s.summary || {},
       }));
       store.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({ projectId: currentProjectId(), at: nowIso(), items: slim }));
-    } catch (e) { /* 配额满忽略 */ }
+    } catch (e) {
+      /* 写缓存条目：这是"用户以为存在本地"的那份，配额满时写不进去。
+       * 不改变调用方语义（仍返回 undefined），但要让人知道离线列表已经过期。 */
+      warnOnce('snapshotCache', '快照列表未能写入本地缓存（配额满或隐私模式）→ 离线时看不到列表', e);
+    }
   }
 
   function cachedSnapshots() {
@@ -441,7 +519,8 @@
     else out = { items: Array.isArray(data.items) ? data.items : [], total: num(data.total, 0) };
     out.source = 'db';
     out.offline = false;
-    try { cacheSnapshotList(out.items); } catch (e) { /* 缓存失败不影响列表 */ }
+    try { cacheSnapshotList(out.items); }
+    catch (e) { warn('快照列表缓存失败（不影响本次列表，离线时读数可能过期）', e); }
     return out;
   }
 
@@ -555,7 +634,10 @@
           store.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify(parsed));
         }
       }
-    } catch (e) { /* 缓存失败不影响数据库结果 */ }
+    } catch (e) {
+      /* 数据库已改成功，只是本地那份副本没跟上：面板会显示旧名字/旧标签，容易被当成"没保存" */
+      warnOnce('updateCache', '更新本地快照缓存失败（元信息/标签可能仍显示旧值）', e);
+    }
     return meta;
   }
 
@@ -698,7 +780,10 @@
       document.body.appendChild(a);
       a.click();
       a.remove();
-      setTimeout(() => { try { URL.revokeObjectURL(a.href); } catch (e) { /* 忽略 */ } }, 3000);
+      setTimeout(() => {
+        try { URL.revokeObjectURL(a.href); }
+        catch (e) { warnOnce('revoke', '释放下载链接失败（URL 可能已被回收）', e); }
+      }, 3000);
       return true;
     } catch (e) {
       return false;
@@ -853,12 +938,17 @@
       try {
         store.setItem(BROKEN_KEY, raw);
         store.removeItem(LEGACY_KEY);
-      } catch (e) { /* 配额满：保持原样，下次会再进这里 */ }
+      } catch (e) {
+        /* 配额满：这次没搬成，下次启动会再进这里。用户数据还在原键里，没丢，
+         * 但"迁移一直不开始"必须有痕迹，否则永远查不出为什么旧快照没进库。 */
+        warn('损坏的旧快照未能移入 .broken（配额满？）→ 下次启动会再次尝试', e);
+      }
       return { skipped: true, reason: 'broken', migrated: 0, total: 0, failed: [], backup: null };
     }
     if (!entries.length) {
       /* 空库：视为全部成功（没有可失败项），写标记避免每次启动都解析 */
-      try { store.setItem(MIGRATED_KEY, nowIso()); store.removeItem(LEGACY_KEY); } catch (e) { /* 忽略 */ }
+      try { store.setItem(MIGRATED_KEY, nowIso()); store.removeItem(LEGACY_KEY); }
+      catch (e) { warn('空快照库的迁移标记写入失败 → 下次启动会再解析一遍（无数据风险）', e); }
       return { skipped: false, migrated: 0, total: 0, failed: [], backup: null };
     }
     if (isOffline()) {
@@ -901,7 +991,11 @@
         store.setItem(LEGACY_KEY, JSON.stringify(rest));
       }
     } catch (e) {
-      /* localStorage 写失败（配额）：迁移结果仍以返回值报告，下次启动按幂等键重试 */
+      /* localStorage 写失败（配额）：迁移结果仍以返回值报告，下次启动按幂等键重试。
+       * 这条一定要喊出来 —— 它是"迁移到底收没收尾"的唯一线索：库里已有 N 条，
+       * 但本地标记没写成功，用户会看到"每次启动都在迁移"。 */
+      warn('迁移收尾写 localStorage 失败（已迁移 ' + migrated + '/' + entries.length +
+        ' 条，下次启动按幂等键重试）', e);
     }
     return { skipped: false, migrated, total: entries.length, failed, backup };
   }

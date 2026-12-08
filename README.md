@@ -411,7 +411,7 @@ node test-perf-hud.cjs               # 计数器接线
 | `server/data/badge.db` | SQLite 主库（WAL 模式，schema_version=3，13 表 + 2 视图） | 长期 |
 | `server/data/images/` | 文生图/上传的原图（内容寻址，按 sha256 去重） | 长期，不自动淘汰 |
 | `server/data/thumbs/` | 快照与素材缩略图（JPEG，最长边 256） | 随所属记录 |
-| `server/data/backups/` | 迁移前 / 每日 03:00 / 清理前（`db-gc --apply`）的 `VACUUM INTO` 副本 | 保留 14 份 |
+| `server/data/backups/` | 迁移前 / 每日 03:00 / 清理前（`db-gc --apply`）的 `VACUUM INTO` 副本 | 最近 14 份 + 每月各 1 份（合计上限 24 份，超出删最旧） |
 | `server/data/migrations.log` | 迁移执行记录（最近 200 行） | 滚动 |
 
 **环境变量**（写进 `server/.env` 或进程环境）：

@@ -25,8 +25,12 @@
 (function (root, factory) {
   const API = factory();
   if (root) {
-    root.Badge = root.Badge || {};
-    root.Badge.snapshotDoc = API;
+    /* 导出写成 `NS.<name> = …`（而不是 `root.Badge.<name> = …`）：
+     * 仓库约定是「每个浏览器脚本都能被 test-boot-diagnostics 按 NS.<name> 静态核对导出名」，
+     * 本文件虽是双端共用，但 root 一定是那个运行时的 NS 容器（浏览器 window / Node globalThis），
+     * 给同一对象起个本地名 NS 语义完全不变，却能和其余脚本保持同一种可核对形态。 */
+    const NS = root.Badge = root.Badge || {};
+    NS.snapshotDoc = API;
   }
 })(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : null), function () {
   'use strict';

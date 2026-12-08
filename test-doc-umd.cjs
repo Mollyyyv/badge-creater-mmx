@@ -463,8 +463,10 @@ sameBoth('upgradeDoc(createEmptyDoc())', sd => sd.upgradeDoc(sd.createEmptyDoc()
   ok(!/require\(/.test(shaSrc), 'js/sha256.js 不 require 任何东西（纯浏览器实现）');
   const docSrc = fs.readFileSync(path.join(ROOT, 'js/snapshot-doc.js'), 'utf8');
   ok(/双端共享文件/.test(docSrc), 'js/snapshot-doc.js 文件头注明「双端共享文件，不得移动」');
-  /* UMD 形态与 js/ai-repeat.js 同款：往 root（window / globalThis）上挂，不碰 CommonJS module */
-  ok(/typeof window !== 'undefined' \? window :/.test(docSrc) && /Badge\.snapshotDoc = API/.test(docSrc),
+  /* UMD 形态与 js/ai-repeat.js 同款：往 root（window / globalThis）上挂，不碰 CommonJS module。
+   * 导出语句接受 `NS.snapshotDoc = API`（= root.Badge.snapshotDoc，仓库统一的 NS.<name> 形态，
+   * test-boot-diagnostics 靠它静态核对导出名）或历史写法 `Badge.snapshotDoc = API`。 */
+  ok(/typeof window !== 'undefined' \? window :/.test(docSrc) && /(?:Badge|NS)\.snapshotDoc = API/.test(docSrc),
     'js/snapshot-doc.js 用 UMD 薄壳导出（浏览器挂 NS.snapshotDoc / Node 挂 globalThis.Badge）');
   ok(!/\bBuffer\b/.test(docSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')),
     'js/snapshot-doc.js 运行期不依赖 Buffer（浏览器没有）');
