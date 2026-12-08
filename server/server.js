@@ -168,9 +168,10 @@ function consumeQuota(n) {
   persistQuota();
 }
 
-/* ---------- 图片磁盘缓存（旧兼容读取层；text2image 写路径已改 data/images） ---------- */
+/* ---------- 图片磁盘缓存（旧兼容读取层；text2image 写路径已改 data/images） ----------
+ * 这里只创建 store，不清理。旧缓存 → 永久素材库的迁移与 cleanup 都在 db/repo 就绪后执行
+ * （见 db 初始化成功分支），顺序不能反：先 cleanup 会删掉超过 24h 的旧图，历史就断了。 */
 const aiStore = createStore();
-aiStore.cleanup();
 
 /* ---------- 落盘失败时的 15 分钟内存兜底（spec-03 §3.1 步骤 8 / §5） ---------- */
 const assetMemory = createAssetMemory();
@@ -746,6 +747,19 @@ try {
     dbSelfCheckAt = Date.now();
     console.log('[db] 启动自检未开启（WB_DB_SELFCHECK=1 可启用）；写入前仅有 1s 一次的机会式自检');
   }
+  /* 旧图片缓存 → 永久素材库：必须在 aiStore.cleanup() 之前搬，否则超过 24h 的旧图
+   * 会被直接删掉（「历史上生成的所有图片都要留存」是本次改造的核心诉求）。
+   * 搬迁失败只告警，不阻塞启动；成功后 .cache/ai 改名 .cache/ai.old，cleanup 已无可删。 */
+  try {
+    const mig = require('./ai/migrate-cache').migrateCache({ repo, cacheDir: aiStore.dir });
+    if (mig.migrated || mig.expired || mig.failed.length) {
+      console.log('[数据库] 旧图片缓存迁移：搬入 ' + mig.migrated + ' 张，原图已丢失 ' + mig.expired +
+        ' 张，失败 ' + mig.failed.length + ' 张' + (mig.renamed ? '（.cache/ai 已改名 .cache/ai.old）' : ''));
+    }
+  } catch (e) {
+    console.warn('[数据库] 旧图片缓存迁移失败（不阻塞启动）：' + (e && e.message));
+  }
+  try { aiStore.cleanup(); } catch (e) { console.warn('[缓存] cleanup 失败（忽略）：' + (e && e.message)); }
 } catch (e) {
   dbError = (e && e.message) || String(e);
   console.error('[db] 数据库不可用，进入无数据库模式：' + dbError);
