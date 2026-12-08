@@ -1751,6 +1751,14 @@ window.__bootScriptError = (function () {
 <script src="js/ai.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/materials-library.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/pattern-overlay.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<!-- 数据库客户端与快照文档（04 册 §2.5 顺序）：
+     sha256 最前（纯 JS 摘要，snapshot-doc 依赖它）；
+     snapshot-doc 必须在 ui.js 之后、main.js 之前（main 启动时要 checkModules 到它；
+     它是 server/ai/db/doc.js 的同一份源文件）；
+     db-client 在 snapshot-doc 之后、main.js 之前（main 启动时要用它探测后端）。 -->
+<script src="js/sha256.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/snapshot-doc.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/db-client.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/main.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 </body>
 </html>

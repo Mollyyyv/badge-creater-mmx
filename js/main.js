@@ -4839,6 +4839,11 @@
       ['perf', () => !!(NS.perf && typeof NS.perf.snapshot === 'function')], 'js/perf-hud.js',
       ['palettes', () => !!NS.palettes], 'js/palettes.js',
       ['colorize', () => !!(NS.colorize && typeof NS.colorize.colorize === 'function')], 'js/colorize.js',
+      /* 数据库/快照数据层（04 册 §2.1/§2.5）：启动前检查，缺任何一个都直接"启动中止"，
+       * 免得在保存快照的时候才发现 NS.dbClient 不存在、把用户的操作丢掉。 */
+      ['sha256', () => !!(NS.sha256 && typeof NS.sha256.hex === 'function')], 'js/sha256.js',
+      ['snapshotDoc', () => !!(NS.snapshotDoc && typeof NS.snapshotDoc.upgradeDoc === 'function')], 'js/snapshot-doc.js',
+      ['dbClient', () => !!(NS.dbClient && typeof NS.dbClient.init === 'function')], 'js/db-client.js',
     ];
   }
 

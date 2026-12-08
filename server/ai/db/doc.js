@@ -1,73 +1,55 @@
 /*!
- * doc.js — 快照文档的 Node 侧最小版（P0-2，规格 02 册 §2.4）
+ * server/ai/db/doc.js — 快照文档 SnapshotDocV2 的 Node 侧入口
  *
- * 本卡只提供仓储层需要的两个纯函数：
- *   summarize(doc)        → SnapshotSummary（列表展示用摘要，写入 snapshots.summary_json）
- *   docHash(json)         → sha256 hex（写入 snapshots.doc_hash）
+ * ★ 本文件只是薄壳：实现全部在 js/snapshot-doc.js（双端共享文件，不得移动）★
  *
- * upgradeDoc / createEmptyDoc / collectAssets / normalizeFillColor 由 P0-4 在
- * js/snapshot-doc.js（UMD 双端）落地后，把本文件改成 require 那份同源文件；本卡不实现。
+ * 为什么共享同一份源文件而不是复制一份：
+ *   浏览器存快照、服务端复算 doc_hash / summary / 升级旧快照，两个运行时只要有一条规则
+ *   不一致（默认值、白名单、fill.color 归一、sha256 口径），就会出现「前端存得快照、后端
+ *   判成另一份文档」。同源 = 规则只有一个地方可以改，测试（test-doc-umd.cjs）也在同一进程
+ *   里跑两端比对输出。
+ *
+ * 装载顺序有讲究：
+ *   ① 先执行 js/sha256.js，把 NS.sha256.hex 挂到 globalThis.Badge —— 共享文件的摘要默认器
+ *      优先用它（与浏览器同一实现），保证「由 svgText 现算 svgSha256」这条路径两端逐字节一致；
+ *   ② 再 require 共享文件：它把 API 挂到 globalThis.Badge.snapshotDoc（浏览器同款 UMD 形态，
+ *      不直接读 CommonJS 的 module）；
+ *   ③ 最后把那份 API 原样转出给仓储层（repo.js 依赖 summarize / docHash）。
  */
 'use strict';
 
-const crypto = require('crypto');
+const path = require('path');
+const fs = require('fs');
+const vm = require('vm');
 
-/** 摘要里数值字段的类型兜底：非有限数一律 0 */
-function num(v) {
-  return typeof v === 'number' && isFinite(v) ? v : 0;
+const REPO_ROOT = path.join(__dirname, '..', '..', '..');
+const SHARED = path.join(REPO_ROOT, 'js', 'snapshot-doc.js');
+const SHA_FILE = path.join(REPO_ROOT, 'js', 'sha256.js');
+
+/* ① 注入 NS.sha256。js/sha256.js 是 `(function(){ const NS = window.Badge = ... })()`，
+ * 需要一个 window；用 vm 造一个沙箱执行它，再把结果挂到 Node 的 globalThis.Badge。
+ * 注意不能整个拷进 globalThis：那会让 window 泄漏成一个自指的全局，别的 Node 模块会误判环境。 */
+(function injectSha() {
+  const badge = globalThis.Badge = globalThis.Badge || {};
+  if (badge.sha256 && typeof badge.sha256.hex === 'function') return;
+  const src = fs.readFileSync(SHA_FILE, 'utf8');
+  const sock = { Badge: {} };
+  sock.window = sock;
+  sock.self = sock;
+  sock.globalThis = sock;
+  vm.runInNewContext(src, sock, { filename: 'js/sha256.js' });
+  badge.sha256 = sock.Badge.sha256;
+})();
+
+/* ② 装载共享文件。它按 UMD 形态挂到 globalThis.Badge.snapshotDoc；若已在别处装载过
+ * （同一进程重复 require），直接用缓存的那份，避免两套常量。 */
+const badge = globalThis.Badge = globalThis.Badge || {};
+if (!badge.snapshotDoc) {
+  require(SHARED);
+}
+if (!badge.snapshotDoc) {
+  throw new Error('js/snapshot-doc.js 未导出 snapshotDoc（双端共享文件被改动？）');
 }
 
-/** 安全取对象子字段 */
-function obj(v) {
-  return v && typeof v === 'object' ? v : null;
-}
-
-/**
- * 快照摘要（一次 O(n) 扫描，n = 图案数 ≤ 20）。
- * @param {object|null|undefined} doc SnapshotDocV2（宽容：缺字段按空值处理）
- * @returns {{materialKey:string, baseShape:string, clipMode:string,
- *            patternCount:number, textCount:number, boxCount:number, sizeBytes:number}}
- */
-function summarize(doc) {
-  const d = obj(doc) || {};
-  const mat = obj(d.mat) || {};
-  const base = obj(d.base) || {};
-  const patterns = Array.isArray(d.patterns) ? d.patterns : [];
-  const textLayers = Array.isArray(d.textLayers) ? d.textLayers : [];
-  let boxCount = 0;
-  for (const layer of textLayers) {
-    const l = obj(layer);
-    const boxes = l && Array.isArray(l.boxes) ? l.boxes : [];
-    boxCount += boxes.length;
-  }
-  let sizeBytes = 0;
-  try {
-    sizeBytes = Buffer.byteLength(JSON.stringify(d), 'utf8');
-  } catch (e) {
-    sizeBytes = 0;
-  }
-  return {
-    materialKey: typeof mat.key === 'string' ? mat.key : '',
-    baseShape: base.enabled ? (typeof base.shape === 'string' ? base.shape : '') : 'off',
-    clipMode: typeof d.clipMode === 'string' ? d.clipMode : 'none',
-    patternCount: num(patterns.length),
-    textCount: num(textLayers.length),
-    boxCount: num(boxCount),
-    sizeBytes,
-  };
-}
-
-/**
- * sha256(doc_json)。入参应为写入 snapshots.doc_json 的同一串（JSON.stringify 的结果），
- * 调两次得到同一 hash 是本仓储层「同 doc_hash 幂等」的基础。
- * @param {string} docJson
- * @returns {string} 64 位小写 hex
- */
-function docHash(docJson) {
-  if (typeof docJson !== 'string') {
-    throw Object.assign(new Error('doc_json 必须是字符串'), { code: 10002, msg: 'doc_json 必须是字符串', http: 400 });
-  }
-  return crypto.createHash('sha256').update(docJson, 'utf8').digest('hex');
-}
-
-module.exports = { summarize, docHash };
+/* ③ 原样转出 */
+module.exports = badge.snapshotDoc;

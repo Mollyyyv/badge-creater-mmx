@@ -125,7 +125,10 @@ eq(sm.patternCount, 0, 'summarize.patternCount');
 eq(sm.textCount, 0, 'summarize.textCount');
 eq(sm.boxCount, 0, 'summarize.boxCount');
 eq(sm.sizeBytes, Buffer.byteLength(JSON.stringify(emptyDoc)), 'summarize.sizeBytes');
-eq(typeof docMod.upgradeDoc, 'undefined', 'doc.js 不实现 upgradeDoc（归 P0-4）');
+/* P0-4 起 doc.js 就是 js/snapshot-doc.js 的薄壳（双端同源唯一实现）：
+ * P0-2 当时断言"不实现 upgradeDoc"是占位，这里升级为契约断言——文档升级函数必须真的在。 */
+eq(typeof docMod.upgradeDoc, 'function', 'doc.js 提供 upgradeDoc（P0-4 同源薄壳）');
+eq(docMod.VOID, 2, 'doc.js 的 VOID === 2（SnapshotDocV2）');
 const sm2 = docMod.summarize(docWith({
   base: Object.assign({}, emptyDoc.base, { enabled: true, shape: 'shield' }),
   patterns: [{}, {}],

@@ -149,7 +149,7 @@ if (rep) {
 }
 
 /* ---------- 2. 缺失模块必须被点名 ---------- */
-['renderer', 'ui', 'shader', 'textLayers'].forEach(k => {
+['renderer', 'ui', 'shader', 'textLayers', 'sha256', 'snapshotDoc', 'dbClient'].forEach(k => {
   const backup = Badge[k];
   delete Badge[k];
   let r2 = null;
@@ -162,7 +162,9 @@ if (rep) {
 /* ---------- 3. 导出名齐备 ---------- */
 const expect = ['ui', 'ai', 'renderer', 'shader', 'materials', 'lighting', 'textLayers', 'textBake',
   'exporter', 'help', 'palettes', 'history', 'layerStack', 'selectionOverlay', 'fonts', 'sdf',
-  'contours', 'sampleSvg', 'matrix', 'textExtent', 'textShadow', 'animExport'];
+  'contours', 'sampleSvg', 'matrix', 'textExtent', 'textShadow', 'animExport',
+  /* P0-4 数据库/快照数据层：moduleSpec 从此 18 → 21 项（04 册 §2.5 契约升级） */
+  'sha256', 'snapshotDoc', 'dbClient'];
 const absent = expect.filter(k => !Badge[k]);
 ok(absent.length === 0, '关键命名空间齐备（缺：' + absent.join(',') + '）');
 
