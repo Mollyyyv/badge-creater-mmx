@@ -6,7 +6,8 @@
  *  2. new DatabaseSync(file)
  *  3. PRAGMA journal_mode=WAL; synchronous=NORMAL; foreign_keys=ON; busy_timeout=3000; temp_store=MEMORY
  *  4. sqlite_master 判断 schema_version 是否存在（恒执行一次迁移检查，单个迁移文件各自 BEGIN/COMMIT）
- *  5. selfCheck() → PRAGMA integrity_check 首行 === 'ok'
+ *  5. 自检 PRAGMA integrity_check —— **默认跳过**，仅 WB_DB_SELFCHECK=1 时执行（01 册 §7.2：冷启动 ≤80ms）
+ *  6. 注册每日 03:00 备份定时链（启动时最新备份 > 24h 立即补一次；定时器 unref，不拖住进程）
  *
  * 其它模块禁止直接使用 handle（仅 repo.js 例外）。
  */
@@ -28,12 +29,27 @@ try {
 const migrate = require('./migrate.js');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
-const DEFAULT_DATA_DIR = path.join(REPO_ROOT, 'server', 'data');
+/* WB_DATA_DIR 覆盖数据目录（总册 Q4：图片多时整体挪到别的磁盘）；WB_DB_FILE 单独覆盖库文件，优先级最高 */
+const DEFAULT_DATA_DIR = process.env.WB_DATA_DIR
+  ? path.resolve(process.env.WB_DATA_DIR)
+  : path.join(REPO_ROOT, 'server', 'data');
 /* WB_DB_FILE 覆盖库文件时，默认备份目录随之落在该库所在目录下的 backups/，避免备份写进生产目录 */
 const DEFAULT_DB_FILE = process.env.WB_DB_FILE || path.join(DEFAULT_DATA_DIR, 'badge.db');
 const DEFAULT_MIGRATIONS_DIR = path.join(__dirname, 'migrations');
 const DEFAULT_BACKUP_DIR = path.join(path.dirname(DEFAULT_DB_FILE), 'backups');
 const SUB_DIRS = ['images', 'thumbs', 'backups'];
+
+/* 备份文件名：badge-<tag>-<yyyyMMdd-HHmmss>[-N].db（tag 可为空时形如 badge--…，match 后 s=时间戳） */
+const BACKUP_NAME_RE = /^badge-.*?-(\d{8}-\d{6})(?:-\d+)?\.db$/;
+
+/* 备份保留策略（总册 §4.6 步骤 3）：最近 14 份 + 每月 1 份，共上限 24 份 */
+const RETAIN_RECENT = 14;
+const MAX_BACKUPS = 24;
+/* 每日备份的钟点（本地时间）与「启动补备份」的陈旧阈值 */
+const DAILY_BACKUP_HOUR = 3;
+const BACKUP_STALE_MS = 24 * 3600 * 1000;
+/* 同一轮清理里，产出时间相隔不到这个值的备份视为「同一次产出」（测试/脚本连跑），不互相淘汰 */
+const PRUNE_BURST_MS = 15 * 60 * 1000;
 
 const PRAGMAS = [
   'journal_mode=WAL',
@@ -53,6 +69,126 @@ function stamp(ms) {
   );
 }
 
+/* ---------- 每日 03:00 备份：时间计算与保留策略（纯函数，便于测试） ---------- */
+
+/**
+ * 距下一个「本地 time 点」的毫秒数；恰好落在整点时取明天（0 延迟会让定时链空转）。
+ * @param {number} nowMs
+ * @param {number} [hour] 默认 03:00
+ * @returns {number}
+ */
+function msUntilNextDailyBackup(nowMs, hour) {
+  const h = Number.isInteger(hour) ? hour : DAILY_BACKUP_HOUR;
+  const now = typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now();
+  const d = new Date(now);
+  const next = new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, 0, 0, 0);
+  if (next.getTime() > now) return next.getTime() - now;
+  const tomorrow = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, h, 0, 0, 0);
+  return tomorrow.getTime() - now;
+}
+
+/** 从备份文件名取产出时间（名字里的 yyyyMMdd-HHmmss 是本地时间）；取不到 → null */
+function backupTimeOf(name) {
+  const m = BACKUP_NAME_RE.exec(String(name || ''));
+  if (!m) return null;
+  const s = m[1];
+  const d = new Date(
+    Number(s.slice(0, 4)), Number(s.slice(4, 6)) - 1, Number(s.slice(6, 8)),
+    Number(s.slice(9, 11)), Number(s.slice(11, 13)), Number(s.slice(13, 15))
+  );
+  const t = d.getTime();
+  return isFinite(t) ? t : null;
+}
+
+/**
+ * 保留策略（总册 §4.6 步骤 3）：
+ *  - 最近 RETAIN_RECENT(14) 份全留；
+ *  - 每个月额外留最新 1 份；
+ *  - 总量上限 MAX_BACKUPS(24)：跨月代表按「越新越优先」取，超出的（最老的月份）删掉。
+ * 同一轮里产出时间间隔 < PRUNE_BURST_MS 的那一批视为同一次产出，多出的份不占上限预算
+ * （否则「备份 → 紧接着恢复」会把上一秒刚做的回退点清掉）。
+ * @param {{dir:string, now?:()=>number, quiet?:boolean}} opts
+ * @returns {{kept:string[], removed:string[], total:number}}
+ */
+function pruneBackups(opts) {
+  const o = opts || {};
+  const dir = o.dir;
+  const now = typeof o.now === 'function' ? o.now() : Date.now();
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch (e) { names = []; }
+  const entries = [];
+  for (const name of names) {
+    const t = backupTimeOf(name);
+    if (t == null) continue;                       // 不是本目录的备份命名 → 不碰
+    let st;
+    try { st = fs.statSync(path.join(dir, name)); } catch (e) { continue; }
+    if (!st.isFile()) continue;
+    entries.push({ name, t });
+  }
+  /* 备份的「新旧」以**文件名里的时间戳**（= 产出时间）为准，不看 mtime：
+     用户手工拷贝/搬动备份会让 mtime 变新，若拿它排序，老月份会被错当成最新，月份代表就乱了。 */
+  entries.sort((a, b) => (b.t - a.t) || (a.name < b.name ? 1 : -1));   // 新 → 旧
+  const total = entries.length;
+
+  /* ① 最近 RETAIN_RECENT 份；
+     ② 其中「同一批」（产出时间间隔 < PRUNE_BURST_MS，即备份完紧接着又做了一次恢复/迁移）多出的份也留着：
+        否则下一秒的恢复动作会把上一秒刚做的回退点清掉；这批份额不计入上限预算。 */
+  const keep = new Set();
+  const recent = entries.slice(0, RETAIN_RECENT);
+  let batchProtected = 0;
+  let prevT = null;
+  for (const e of recent) {
+    keep.add(e.name);
+    if (prevT != null && prevT - e.t < PRUNE_BURST_MS) batchProtected++;
+    prevT = e.t;
+  }
+  const budgetBase = MAX_BACKUPS - batchProtected;   // 同批份额不占预算
+
+  /* ③ 每月 1 份：只给「最近 14 份里没有的月份」补最新那份，且最多补到上限（24 − 14 = 10 个名额）。
+     最近 14 份里同月可能有好几份 —— 那也算该月已有代表，不再额外分配。
+     为什么要有跨月代表：14 份全在最近两周时，两个月前的数据就没有任何备份了。 */
+  const monthKey = name => {
+    const s = BACKUP_NAME_RE.exec(name)[1];
+    return s.slice(0, 6);
+  };
+  const seenMonth = new Set(recent.map(e => monthKey(e.name)));
+  let budget = Math.max(0, budgetBase - recent.length);
+  for (const e of entries.slice(RETAIN_RECENT)) {
+    if (budget <= 0) break;
+    const k = monthKey(e.name);
+    if (seenMonth.has(k)) continue;
+    seenMonth.add(k);
+    keep.add(e.name);
+    budget--;
+  }
+
+  const kept = entries.filter(e => keep.has(e.name)).map(e => e.name);
+  const removed = [];
+  for (const e of entries) {
+    if (keep.has(e.name)) continue;
+    try {
+      fs.unlinkSync(path.join(dir, e.name));
+      removed.push(e.name);
+    } catch (err) {
+      if (!o.quiet) console.warn('[db] 删除旧备份失败（忽略）：' + e.name + ' — ' + err.message);
+    }
+  }
+  return { kept, removed, total };
+}
+
+/** 最新一份备份的时间；目录不存在/没有备份 → null */
+function latestBackupTime(dir) {
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch (e) { return null; }
+  let latest = null;
+  for (const name of names) {
+    const t = backupTimeOf(name);
+    if (t == null) continue;
+    if (latest == null || t > latest) latest = t;
+  }
+  return latest;
+}
+
 /**
  * 打开数据库。
  * @param {{file?:string, migrationsDir?:string, backupDir?:string, now?:()=>number}} [opts]
@@ -67,6 +203,11 @@ function open(opts) {
   const backupDir = path.resolve(o.backupDir || (o.file ? path.join(dataDir, 'backups') : DEFAULT_BACKUP_DIR));
   const now = typeof o.now === 'function' ? o.now : () => Date.now();
   const iso = () => new Date(now()).toISOString();
+  /* 是否在 open() 里跑 PRAGMA integrity_check（默认不跑；01 册 §7.2 冷启动预算） */
+  const selfCheckOnOpen = o.selfCheck != null ? !!o.selfCheck : process.env.WB_DB_SELFCHECK === '1';
+  /* 每日备份链：o.dailyBackup === false 可关掉（维护脚本 / 测试用；默认开） */
+  const dailyBackupOn = o.dailyBackup !== false;
+  const unschedule = [];
 
   /* 步骤 1：建目录 */
   try {
@@ -107,10 +248,12 @@ function open(opts) {
   let closed = false;
   let depth = 0;
 
-  /* 备份：VACUUM INTO；失败回退 copyFileSync。
-     文件名 badge-<tag>-<yyyyMMdd-HHmmss>.db；同一秒内重复备份时追加 -2、-3… 避免互相覆盖 */
-  function backup(tag) {
+  /* 备份：VACUUM INTO；失败回退 copyFileSync（含 wal_checkpoint）。
+     文件名 badge-<tag>-<yyyyMMdd-HHmmss>.db；同一秒内重复备份时追加 -2、-3… 避免互相覆盖；
+     产出后跑一次保留策略（最近 14 份 + 每月 1 份，上限 24）。 */
+  function backup(tag, opts) {
     if (closed) throw new Error('数据库已关闭，无法备份');
+    const bo = opts || {};
     fs.mkdirSync(backupDir, { recursive: true });
     const base = 'badge-' + (tag == null ? '' : String(tag)) + '-' + stamp(now());
     let name = base + '.db';
@@ -119,9 +262,23 @@ function open(opts) {
     }
     const abs = path.join(backupDir, name);
     if (fs.existsSync(abs)) throw new Error('备份文件已存在：' + abs);
+    const prune = () => {
+      try {
+        const r = pruneBackups({ dir: backupDir, now: () => now(), quiet: !!bo.quiet });
+        if (r.removed.length && !bo.quiet) {
+          console.log('[db] 清理旧备份 ' + r.removed.length + ' 份（保留 ' + r.kept.length + ' 份）');
+        }
+        return r;
+      } catch (e) {
+        if (!bo.quiet) console.warn('[db] 清理旧备份失败（忽略）：' + e.message);
+        return null;
+      }
+    };
     try {
       handle.prepare('VACUUM INTO ?').run(abs);
-      return { file: abs, bytes: fs.statSync(abs).size };
+      const r = { file: abs, bytes: fs.statSync(abs).size };
+      r.prune = prune();
+      return r;
     } catch (e) {
       console.warn('[db] VACUUM INTO 备份失败（回退 copyFileSync）：' + e.message);
       try { if (fs.existsSync(abs)) fs.unlinkSync(abs); } catch (e2) { /* 忽略 */ }
@@ -134,7 +291,9 @@ function open(opts) {
             ck.checkpointed + '/' + ck.log + '），回退备份可能不完整');
         }
         fs.copyFileSync(file, abs);
-        return { file: abs, bytes: fs.statSync(abs).size };
+        const r = { file: abs, bytes: fs.statSync(abs).size };
+        r.prune = prune();
+        return r;
       } catch (e2) {
         try { if (fs.existsSync(abs)) fs.unlinkSync(abs); } catch (e4) { /* 忽略 */ }
         throw new Error('备份失败：' + e2.message);
@@ -159,10 +318,22 @@ function open(opts) {
     }
   }
 
+  /* 闭包引用：定时链里用实现内部的真实 backup，外部替换 api.backup 不会绕过这里的失败兜底 */
+  function dailyBackup(opts) {
+    try {
+      return backup('daily', Object.assign({ quiet: true }, opts || {}));
+    } catch (e) {
+      console.warn('[db] 每日备份失败（忽略，下次再试）：' + (e && e.message));
+      return null;
+    }
+  }
+
   const api = {
     get handle() { return handle; },
     path: file,
 
+    /** 绑定在本实例上的真实备份（备份日常任务内部**不走 api.backup**，避免被外部替换掉的桩影响） */
+    backup,
     /** schema_version 最大值；无法读取时返回 0 */
     version() {
       if (closed) return 0;
@@ -213,9 +384,21 @@ function open(opts) {
 
     backup,
 
+    /** 备份目录（脚本/统计用） */
+    backupDir,
+
+    /**
+     * 启动 / 到点备份：backup('daily', {quiet}) + 一次保留策略；任何异常只 warn（后台任务失败不影响服务）
+     * @returns {{file:string, bytes:number}|null}
+     */
+    backupDaily(opts) {
+      return dailyBackup(opts);
+    },
+
     close() {
       if (closed) return;
       closed = true;
+      for (const stop of unschedule.splice(0)) { try { stop(); } catch (e) { /* 忽略 */ } }
       handle.close();
     },
   };
@@ -238,10 +421,47 @@ function open(opts) {
     throw e;
   }
 
-  /* 步骤 5：自检 */
-  const sc = api.selfCheck();
-  if (!sc.ok) {
-    console.error('[db] 自检失败，应进入只读模式：' + sc.detail);
+  /* 步骤 5：自检（默认跳过，仅 WB_DB_SELFCHECK=1）。失败只记录，由上层决定是否只读 */
+  api.checkedOnOpen = false;
+  api.selfCheckResult = null;
+  if (selfCheckOnOpen) {
+    const sc = api.selfCheck();
+    api.checkedOnOpen = true;
+    api.selfCheckResult = sc;
+    if (!sc.ok) {
+      console.error('[db] 自检失败，应进入只读模式：' + sc.detail);
+    }
+  }
+
+  /* 步骤 6：每日 03:00 备份（总册 §4.6 步骤 1）。
+     · 启动时最新备份 > 24h（或根本没有备份）→ 立即补一次；
+     · 之后 setTimeout 链：到点备份 → 再挂下一天 03:00。
+     ⚠ 这里的定时器**必须 unref()**：它是纯后台任务，不该拖住进程退出（node 脚本/测试跑完就退出）。
+       与 js/db-client.js 的请求超时计时器**相反**——那个计时器必须在等响应期间让进程活着，
+       若照这里的写法也 unref()，挂起的请求会让进程静默退出。两处语义相反，不要「统一」。 */
+  function scheduleDailyBackup() {
+    const delay = msUntilNextDailyBackup(now());
+    const timer = setTimeout(() => {
+      const i = unschedule.indexOf(stop);
+      if (i >= 0) unschedule.splice(i, 1);
+      if (closed) return;
+      dailyBackup();
+      scheduleDailyBackup();          // 链到明天
+    }, delay);
+    api.dailyTimerDelay = delay;       // 便于测试断言「挂的确实是下一个 03:00」
+    if (timer && typeof timer.unref === 'function') timer.unref();
+    function stop() { try { clearTimeout(timer); } catch (e) { /* 忽略 */ } }
+    unschedule.push(stop);
+    return timer;
+  }
+  /* 迁移前的 pre-migrate 备份已经是一次完整快照：最新备份仍在 24h 内就不必再补一次 */
+  const latest = latestBackupTime(backupDir);
+  api.startupBackup = latest == null || now() - latest > BACKUP_STALE_MS;
+  if (!dailyBackupOn) {
+    api.startupBackup = false;
+  } else {
+    if (api.startupBackup) dailyBackup();
+    scheduleDailyBackup();
   }
 
   return api;
@@ -249,11 +469,20 @@ function open(opts) {
 
 module.exports = {
   open,
+  pruneBackups,
+  latestBackupTime,
+  msUntilNextDailyBackup,
+  backupTimeOf,
   DEFAULT_DB_FILE,
   DEFAULT_BACKUP_DIR,
   DEFAULT_MIGRATIONS_DIR,
   DEFAULT_DATA_DIR,
+  DAILY_BACKUP_HOUR,
+  BACKUP_STALE_MS,
+  RETAIN_RECENT,
+  MAX_BACKUPS,
+  PRUNE_BURST_MS,
   STAMP_RE: /^\d{8}-\d{6}$/,
-  BACKUP_NAME_RE: /^badge-.+-\d{8}-\d{6}(-\d+)?\.db$/,
+  BACKUP_NAME_RE,
   stamp,
 };

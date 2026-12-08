@@ -319,5 +319,128 @@ eq(dbmod.DEFAULT_DB_FILE, path.resolve(ROOT, 'server', 'data', 'badge.db'), 'DEF
 ok(/^\d{8}-\d{6}$/.test(dbmod.stamp(Date.now())), 'stamp() 输出 yyyyMMdd-HHmmss');
 ok(/^badge-x-\d{8}-\d{6}\.db$/.test('badge-x-' + dbmod.stamp(Date.now()) + '.db'), '备份名可拼成 badge-<tag>-<yyyyMMdd-HHmmss>.db');
 
+/* ---------- 17. 自检默认关闭（01 册 §7.2 冷启动预算）：只有 WB_DB_SELFCHECK=1 才在 open() 里跑 ---------- */
+{
+  /* 计数桩：把 handle.prepare 包一层，统计 integrity_check 被调用了几次 */
+  function spyOpen(opts) {
+    const d = dbmod.open(opts);
+    const real = d.handle.prepare.bind(d.handle);
+    const stat = { checks: 0 };
+    d.handle.prepare = sql => {
+      if (/^\s*PRAGMA\s+integrity_check/i.test(sql)) stat.checks++;
+      return real(sql);
+    };
+    return { d, stat };
+  }
+
+  /* 17a：不设环境变量 → 默认不检查 */
+  const savedEnv = process.env.WB_DB_SELFCHECK;
+  delete process.env.WB_DB_SELFCHECK;
+  try {
+    const dir = path.join(BASE, 'db-' + stamp + '-selfcheck-default');
+    const sp = spyOpen({ file: path.join(dir, 'badge.db') });
+    eq(sp.stat.checks, 0, '默认 open() 不跑 PRAGMA integrity_check（冷启动 ≤80ms）');
+    eq(sp.d.checkedOnOpen, false, '默认 open() 标记 checkedOnOpen=false');
+    eq(sp.d.selfCheckResult, null, '默认 open() 的 selfCheckResult 为 null（= 未检查，不是通过）');
+    /* 手动调用仍可用 */
+    eq(sp.d.selfCheck().ok, true, '默认关闭后 selfCheck() 仍可手动调用并通过');
+    eq(sp.stat.checks, 1, 'selfCheck() 手动调用确实执行了 PRAGMA integrity_check');
+    sp.d.close();
+  } finally {
+    if (savedEnv == null) delete process.env.WB_DB_SELFCHECK;
+    else process.env.WB_DB_SELFCHECK = savedEnv;
+  }
+
+  /* 17b：WB_DB_SELFCHECK=1 → open() 里跑一次：
+     不能靠"跑完再包 prepare"计数（open 期间就查完了），这里注入一个会抛的 handle.prepare，
+     让 open() 的自检**必须**失败 —— 失败即证明它跑了；默认关闭时同一个桩毫无影响。 */
+  process.env.WB_DB_SELFCHECK = '1';
+  try {
+    const dir = path.join(BASE, 'db-' + stamp + '-selfcheck-on');
+    /* 先建库（用默认关闭的 open），再把「重开」时所有 PRAGMA integrity_check 拦截成抛错 */
+    const seedOpen = dbmod.open({ file: path.join(dir, 'badge.db'), selfCheck: false });
+    seedOpen.close();
+    const { DatabaseSync } = require('node:sqlite');
+    const realPrepare = DatabaseSync.prototype.prepare;
+    let hits = 0;
+    DatabaseSync.prototype.prepare = function (sql, ...rest) {
+      if (/^\s*PRAGMA\s+integrity_check/i.test(sql)) {
+        hits++;
+        throw new Error('injected integrity_check failure');
+      }
+      return realPrepare.call(this, sql, ...rest);
+    };
+    let sp;
+    try {
+      sp = dbmod.open({ file: path.join(dir, 'badge.db'), dailyBackup: false });
+    } finally {
+      DatabaseSync.prototype.prepare = realPrepare;
+    }
+    eq(hits >= 1, true, 'WB_DB_SELFCHECK=1 时 open() 跑 integrity_check（实际 ' + hits + ' 次）');
+    eq(sp.checkedOnOpen, true, 'WB_DB_SELFCHECK=1 时 checkedOnOpen=true');
+    eq(sp.selfCheckResult && sp.selfCheckResult.ok, false,
+      'WB_DB_SELFCHECK=1 时自检失败记录在 selfCheckResult（注入失败 → ok=false）');
+    sp.close();
+  } finally {
+    if (savedEnv == null) delete process.env.WB_DB_SELFCHECK;
+    else process.env.WB_DB_SELFCHECK = savedEnv;
+  }
+
+  /* 17b2：默认（不设）时同一个会抛的桩完全不影响 open() —— 反证「默认不跑」 */
+  delete process.env.WB_DB_SELFCHECK;
+  try {
+    const dir = path.join(BASE, 'db-' + stamp + '-selfcheck-off-stub');
+    const seedOpen = dbmod.open({ file: path.join(dir, 'badge.db'), selfCheck: false });
+    seedOpen.close();
+    const { DatabaseSync } = require('node:sqlite');
+    const realPrepare = DatabaseSync.prototype.prepare;
+    let hits = 0;
+    DatabaseSync.prototype.prepare = function (sql, ...rest) {
+      if (/^\s*PRAGMA\s+integrity_check/i.test(sql)) { hits++; throw new Error('injected'); }
+      return realPrepare.call(this, sql, ...rest);
+    };
+    let d = null;
+    let threw = null;
+    try { d = dbmod.open({ file: path.join(dir, 'badge.db'), dailyBackup: false }); } catch (e) { threw = e; }
+    DatabaseSync.prototype.prepare = realPrepare;
+    eq(hits, 0, '默认 open() 完全不碰 integrity_check（会抛的桩从未被调用）');
+    eq(threw, null, '默认 open() 不因自检失败而抛错');
+    eq(d && d.checkedOnOpen, false, '默认 open() 的 checkedOnOpen=false');
+    if (d) d.close();
+  } finally {
+    if (savedEnv == null) delete process.env.WB_DB_SELFCHECK;
+    else process.env.WB_DB_SELFCHECK = savedEnv;
+  }
+
+  /* 17c：WB_DB_SELFCHECK=0 / 其它值 → 不跑（只有精确的 1 才开） */
+  process.env.WB_DB_SELFCHECK = '0';
+  try {
+    const dir = path.join(BASE, 'db-' + stamp + '-selfcheck-zero');
+    const sp = spyOpen({ file: path.join(dir, 'badge.db') });
+    eq(sp.stat.checks, 0, 'WB_DB_SELFCHECK=0 → 不跑 integrity_check');
+    sp.d.close();
+  } finally {
+    if (savedEnv == null) delete process.env.WB_DB_SELFCHECK;
+    else process.env.WB_DB_SELFCHECK = savedEnv;
+  }
+
+  /* 17d：on-open 自检失败时 checkedOnOpen=true 且 selfCheckResult.ok=false（由调用方决定只读） */
+  {
+    const dir = path.join(BASE, 'db-' + stamp + '-selfcheck-fail');
+    const sf = dbmod.open({ file: path.join(dir, 'badge.db'), selfCheck: false });
+    /* 注入一个必失败的 integrity_check：只拦这一条语句 */
+    const h = sf.handle;
+    const realPrepare = h.prepare.bind(h);
+    h.prepare = (sql, ...rest) => (/^\s*PRAGMA\s+integrity_check/i.test(sql)
+      ? { all: () => [{ integrity_check: '*** in database main *** Page 1: test' }], get: () => ({ integrity_check: '*** in database main ***' }) }
+      : realPrepare(sql, ...rest));
+    const bad = sf.selfCheck();
+    eq(bad.ok, false, 'selfCheck() 在注入失败时返回 ok=false');
+    ok(/database main|注入/.test(String(bad.detail)) || bad.detail.length > 0, 'selfCheck() 失败时带 detail');
+    h.prepare = realPrepare;
+    sf.close();
+  }
+}
+
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

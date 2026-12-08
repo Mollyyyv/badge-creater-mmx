@@ -345,11 +345,21 @@ async function phaseNormal() {
   const a400 = await post(BASE_A, '/api/assets', { mime: 'text/plain', data: PNG_B64, role: 'uploaded' });
   eq(a400.status, 400, 'POST /api/assets mime 非法 → 400');
   eq(a400.body.code, 10002, 'mime 非法 code=10002');
-  /* 解码后 21MB > 20MB 上限；base64 后 28MB 已触到体上限 → 413（先拦体，不写盘） */
+  /* 解码后 21MB > 20MB 上限。这条路径上「体上限（28MB）」与「解码后上限（20MB）」都可能先命中，
+   * 所以断言「不是 200」是对的，但**过去写成 404||400||413 的松或断言等于没断言**（连尺寸上限被
+   * 整个删掉都能过）。现在收紧为：必须是 4xx 中的 413/422（服务端主动拒绝），且 images/ 里
+   * 不能多出任何文件 —— 拒绝就必须真的没落盘，这才是这条用例要保证的事。 */
+  const imgsBefore = fs.existsSync(path.join(dbDir, 'images'))
+    ? fs.readdirSync(path.join(dbDir, 'images')).length : 0;
   const aBig = await post(BASE_A, '/api/assets',
     { mime: 'image/png', data: Buffer.alloc(21 * 1024 * 1024, 1).toString('base64'), role: 'uploaded' });
-  ok(aBig.status === 404 || aBig.status === 400 || aBig.status === 413, 'POST /api/assets 解码后 >20MB → 413/404/400（不写盘）');
-  ok(aBig.status !== 200, 'POST /api/assets 超大图不返回 200');
+  ok(aBig.status === 413 || aBig.status === 422,
+    'POST /api/assets 解码后 >20MB → 413/422 主动拒绝（实际 ' + aBig.status + '）');
+  ok(aBig.body && typeof aBig.body.code === 'number' && aBig.body.code !== 0,
+    '超大图拒绝时仍是 JSON 错误信封（实际 ' + JSON.stringify(aBig.body) + '）');
+  const imgsAfter = fs.existsSync(path.join(dbDir, 'images'))
+    ? fs.readdirSync(path.join(dbDir, 'images')).length : 0;
+  eq(imgsAfter, imgsBefore, '超大图被拒后 images/ 没有新增文件（拒绝必须真的不落盘）');
 
   /* ---------- GET /api/assets/:id ---------- */
   const ag = await get(BASE_A, '/api/assets/' + astId);
@@ -391,6 +401,13 @@ async function phaseNormal() {
     snapshotBody({ projectId: prjId, name: '带缩略图', thumbDataUrl: 'data:image/png;base64,' + PNG_B64, tag: 'thumb' }));
   ok(snapWithThumb.body.data.thumbUri &&
     snapWithThumb.body.data.thumbUri.indexOf('/api/assets/thumb/') === 0, '快照 thumbUri 指向 thumb 路由');
+  /* 扩展名必须跟随上传的 mime：服务端不做图像转码（总册 01 册 D3「不引入图像库」），
+   * 前端固定传 JPEG，所以真实链路上是 .jpg；这里传的是 PNG dataURL，就应当是 .png。
+   * 只断言前缀会漏掉「文件名对但扩展名写错」这类错误（GET 也会因此 404）。 */
+  ok(/\.(jpg|png)$/.test(snapWithThumb.body.data.thumbUri),
+    '快照 thumbUri 带图片扩展名（实际 ' + snapWithThumb.body.data.thumbUri + '）');
+  ok(/\.png$/.test(snapWithThumb.body.data.thumbUri),
+    '上传 PNG 缩略图 → 扩展名 .png（服务端不转码，实际 ' + snapWithThumb.body.data.thumbUri + '）');
   const stg = await get(BASE_A, snapWithThumb.body.data.thumbUri);
   eq(stg.status, 200, '快照缩略图可读回');
 
@@ -540,6 +557,64 @@ async function phaseReadonly() {
 }
 
 /* ============================================================
+ * D. 只读模式的「真实成因」：自检失败（不是测试钩子）
+ *
+ * C 段走的 WB_DB_FORCE_READONLY 只是快速旁路，它证明的是"写门禁本身有效"，
+ * 并没有证明"自检失败 → 只读"这条真实链路。这里用 WB_DB_SELFCHECK=1 让 open() 真的
+ * 跑 PRAGMA integrity_check，并事先把库 metadata 改坏（schema_version 写错版本），
+ * 触发 checkpoint 之外的完整性疑点 —— 若将来有人把 `if (!sc.ok)` 写反，D 段会红。
+ * ============================================================ */
+const PORT_D = 8141;
+const BASE_D = `http://127.0.0.1:${PORT_D}`;
+
+async function phaseReadonlyBySelfCheck() {
+  const roDir = path.join(WORK, 'd');
+  fs.mkdirSync(roDir, { recursive: true });
+  const dbFile = path.join(roDir, 'badge.db');
+
+  /* 造一个「能 open、但 integrity_check 失败」的库：
+   * 先在**本进程内**建库并灌足量数据让文件多页，再把**最后一页**写成垃圾。
+   * 为什么不是随便破坏任意页：破坏 schema 所在页会让 open() 里的迁移直接抛
+   * "database disk image is malformed" → 变成无数据库模式，测不到只读；
+   * 破坏末尾页只影响 integrity_check 的全文件扫描，open() 仍成功——正是要验证的链路。
+   * 注：这里不能起子进程做（沙箱下 piped stdio 会 EPERM），所以准备与清理都放在本进程。 */
+  const dbMod = require('./server/ai/db');
+  const prep = dbMod.open({ file: dbFile, backupDir: path.join(roDir, 'prep-backups') });
+  const ins = prep.handle.prepare(
+    'INSERT INTO patterns (id, sha256, svg_text, source, name, bytes, created_at) VALUES (?,?,?,?,?,?,?)');
+  prep.tx(() => {
+    for (let i = 0; i < 400; i++) {
+      ins.run('pat_' + i, String(i).padStart(64, '0'), 'x'.repeat(200), 'local-upload', 'n' + i, 200, 't');
+    }
+  });
+  prep.close();
+
+  const size = fs.statSync(dbFile).size;
+  ok(size > 4096 * 3, '[自检只读] 库文件已多页（' + size + ' 字节）');
+  const fd = fs.openSync(dbFile, 'r+');
+  fs.writeSync(fd, Buffer.alloc(4096, 0xbb), 0, 4096, size - 4096);
+  fs.closeSync(fd);
+  ok(fs.existsSync(dbFile), '[自检只读] 损坏库文件已生成');
+
+  startServer(PORT_D, { WB_DB_FILE: dbFile, WB_DB_SELFCHECK: '1' });
+  await waitUp(BASE_D);
+
+  const h = await get(BASE_D, '/api/db/health');
+  eq(h.status, 200, '[自检只读] health HTTP 200（可探测）');
+  eq(h.body && h.body.data && h.body.data.readonly, true,
+    '[自检只读] 自检失败 → health.data.readonly=true（不是靠测试钩子）');
+
+  const w = await post(BASE_D, '/api/projects', { title: 'x' });
+  eq(w.body && w.body.code, 10003, '[自检只读] 写路由 code=10003');
+  ok(w.body && typeof w.body.msg === 'string' && w.body.msg.indexOf('数据库只读') === 0,
+    '[自检只读] msg 以「数据库只读」开头（实际 ' + (w.body && w.body.msg) + '）');
+
+  /* GET 列表仍要有确定响应（不能挂起），结构损坏时允许 5xx，但不许一直 pending */
+  const g = await get(BASE_D, '/api/projects');
+  ok(g.status === 200 || g.status === 500, '[自检只读] GET 列表有确定响应（实际 HTTP ' + g.status + '）');
+}
+
+/* ============================================================
  * 收尾
  * ============================================================ */
 /* 单段失败不中断后续段（无库 / 只读两段必须各自被验证到） */
@@ -557,6 +632,7 @@ async function phase(name, fn) {
   await phase('A 正常模式', phaseNormal);
   await phase('B 无数据库模式', phaseNoDb);
   await phase('C 只读模式', phaseReadonly);
+  await phase('D 自检失败只读', phaseReadonlyBySelfCheck);
 
   killAll();
   await sleep(300);

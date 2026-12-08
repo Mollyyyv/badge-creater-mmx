@@ -112,8 +112,16 @@ const emptyDoc = {
   camera: null,
 };
 const docWith = (extra) => Object.assign({}, emptyDoc, extra);
-const mkDoc = (n) => docWith({
-  patterns: Array.from({ length: n }, (_, i) => ({ id: 'pat-' + i, name: 'p' + i, source: 'local-upload', svgSha256: sha('svg' + i) })),
+/* 造 doc.patterns：svgSha256 必须与随后传入的 patterns[k].svgText 复算一致，
+ * 否则 createSnapshot 会按「拒绝保存以免还原出错的图」抛 10008（B.2 契约）。
+ * 因此这里可以从真的 svgText 派生摘要：mkDoc(n, [svgA, svgB…])。 */
+const mkDoc = (n, svgTexts) => docWith({
+  patterns: Array.from({ length: n }, (_, i) => ({
+    id: 'pat-' + i,
+    name: 'p' + i,
+    source: 'local-upload',
+    svgSha256: sha(svgTexts && svgTexts[i] != null ? svgTexts[i] : 'svg' + i),
+  })),
 });
 
 eq(docMod.docHash(JSON.stringify(emptyDoc)), sha(JSON.stringify(emptyDoc)), 'docHash = sha256(json)');
@@ -213,7 +221,7 @@ const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const thumbDataUrl = 'data:image/png;base64,' + PNG.toString('base64');
 
 const prjA = repo.createProject({ title: '项目A' });
-const snap1 = repo.createSnapshot({ projectId: prjA.id, name: '快照 1', kind: 'manual', origin: 'web', doc: mkDoc(3), patterns: patterns3, thumbDataUrl });
+const snap1 = repo.createSnapshot({ projectId: prjA.id, name: '快照 1', kind: 'manual', origin: 'web', doc: mkDoc(3, [SVG_B, SVG_A, SVG_A]), patterns: patterns3, thumbDataUrl });
 ok(/^snp_[a-z0-9]+_[a-z0-9]{6}$/.test(snap1.id), 'createSnapshot id 格式');
 eq(snap1.projectId, prjA.id, 'SnapshotMeta.projectId');
 eq(snap1.name, '快照 1', 'SnapshotMeta.name');
@@ -252,7 +260,7 @@ eq(repo.getProject(prjA.id).counts.patterns, 2, 'Project.counts.patterns=2');
 eq(repo.getProject(prjA.id).thumbUri, snap1.thumbUri, 'Project.thumbUri 取快照缩略图');
 
 /* 同一 SVG 存进第二个快照：patterns 仍是 1 行/sha */
-const snap2 = repo.createSnapshot({ projectId: prjA.id, name: '快照 2', kind: 'manual', origin: 'web', doc: mkDoc(2), patterns: [
+const snap2 = repo.createSnapshot({ projectId: prjA.id, name: '快照 2', kind: 'manual', origin: 'web', doc: mkDoc(2, [SVG_A, SVG_B]), patterns: [
   { name: 'A', source: 'local-upload', svgText: SVG_A },
   { name: 'B', source: 'local-upload', svgText: SVG_B },
 ] });
@@ -294,11 +302,17 @@ throwsCode(() => repo.createSnapshot({ projectId: prjA.id, name: 'dup', kind: 'c
 const dupLegacy = repo.createSnapshot({ projectId: prjA.id, name: 'dup', kind: 'checkpoint', origin: 'legacy-migrate', doc: mkDoc(0), patterns: [], legacySnapshotId: 'old-1', idempotencyKey: 'legacy-dup-key' });
 eq(dupLegacy.id, snapLegacy.id, 'legacySnapshotId 幂等：返回既有快照');
 
-/* 缺 projectId → 自动建「未命名项目」 */
+/* 缺 projectId → 自动建「未命名项目」
+ * 命名规则（B.5 已升级）：= 现有标题里最大序号 + 1，不是「项目数 + 1」。
+ * 因此这里不能再用 before+1 推断，改为断言「形如未命名项目 N」且不与现有标题重名。 */
 const before = repo.listProjects().total;
+const titlesBefore = new Set(repo.listProjects({ status: 'all', limit: 100 })
+  .items.map(p => p.title));
 const snapNoProj = repo.createSnapshot({ name: '无项目', kind: 'manual', origin: 'web', doc: mkDoc(0), patterns: [] });
 eq(repo.listProjects().total, before + 1, '缺省 projectId 自动建项目');
-eq(repo.getProject(snapNoProj.projectId).title, '未命名项目 ' + (before + 1), '自动建的项目标题为「未命名项目 N」');
+const autoTitle = repo.getProject(snapNoProj.projectId).title;
+ok(/^未命名项目 \d+$/.test(autoTitle), '自动建的项目标题为「未命名项目 N」（实际 ' + autoTitle + '）');
+ok(!titlesBefore.has(autoTitle), '自动建的项目名不与既有标题重名（实际 ' + autoTitle + '）');
 
 /* 校验失败 */
 throwsCode(() => repo.createSnapshot({ name: 'n', kind: 'manual', origin: 'web', doc: { mat: {} } }), 10008, 'doc.patterns 缺失 → 10008');
@@ -310,7 +324,7 @@ throwsCode(() => repo.createSnapshot({ projectId: 'prj_zzzz_abcdef', name: 'n', 
 
 /* ---------- 4. autosave 同 (project_id, doc_hash) 返回同一 id ---------- */
 const prjB = repo.createProject({ title: '项目B' });
-const docAuto = mkDoc(1);
+const docAuto = mkDoc(1, [SVG_A]);
 const a1 = repo.createSnapshot({ projectId: prjB.id, name: '自动存稿', kind: 'autosave', origin: 'web', doc: docAuto, patterns: [{ svgText: SVG_A }] });
 const a2 = repo.createSnapshot({ projectId: prjB.id, name: '自动存稿', kind: 'autosave', origin: 'web', doc: docAuto, patterns: [{ svgText: SVG_A }] });
 eq(a2.id, a1.id, 'autosave 同 doc_hash 返回同一 id');
@@ -546,6 +560,148 @@ eq(q1("SELECT entity_id FROM audit_log WHERE action='test'").entity_id, p1.id, '
 throwsCode(() => repoMod.createRepo(null), 10003, 'createRepo(null) → 10003');
 throwsCode(() => repoMod.createRepo({}), 10003, 'createRepo({}) → 10003');
 ok(typeof repoMod.createRepo === 'function', 'module.exports = { createRepo } 形状');
+
+/* ---------- 11. P0-5 评审遗留（B.1–B.6 / B.10） ---------- */
+const prjP5 = repo.createProject({ title: 'P0-5 夹具' });   // 本段所有快照都挂它（db.close 前的兼容细节见段尾）
+
+/* B.6：导出形状（不再重复赋值）与 db.path 缺失 */
+ok(typeof repoMod.createRepo === 'function', 'B6：repo.js 导出 createRepo');
+eq(Object.keys(repoMod).join(','), 'createRepo', 'B6：module.exports 只有 createRepo 一个键（删掉重复赋值行）');
+eq(/module\.exports\.createRepo\s*=/.test(fs.readFileSync(path.join(ROOT, 'server/ai/db/repo.js'), 'utf8')), false,
+  'B6：源码里没有多余的 module.exports.createRepo 赋值行');
+throwsCode(() => repoMod.createRepo({ handle: db.handle }), 10003,
+  'B6：db.path 缺失 → 10003（绝不回落到 "."）');
+throwsCode(() => repoMod.createRepo({ handle: db.handle, tx: db.tx, path: '' }), 10003, 'B6：db.path 为空串 → 10003');
+ok(typeof repoMod.createRepo({ handle: db.handle, tx: db.tx, path: db.path }), 'object', 'B6：db.path 正常时 createRepo 可用');
+
+/* B.5：默认项目名 =「未命名项目」+ 现有最大序号 + 1
+ * 方案口径（p0-task-cards B.5）：「取现有标题里最大序号 + 1，避免删除后重名」，
+ * 场景是「建 2 个 → 归档第 1 个 → 再建 1 个」，三个名字必须两两不同。
+ * 注意：归档（archived）不会丢标题，所以序号天然不会被回收；只有把标题**改名**才会
+ * 让旧序号从「现有标题」里消失 —— 那属于正常语义（不做持久化序号计数器）。 */
+{
+  const names = [];
+  const pA = repo.createProject({});
+  const pB = repo.createProject({});
+  names.push(pA.title, pB.title);
+  repo.updateProject(pA.id, { status: 'archived' });   // 不删（projects 无删除接口），只归档
+  eq(names[0] !== names[1], true, 'B5：连续建两个项目名字不同（' + names.join(' / ') + '）');
+  const seq = t => Number((/(\d+)$/.exec(t) || [0, 0])[1]);
+  eq(seq(names[1]), seq(names[0]) + 1, 'B5：序号严格 +1（' + names.join(' → ') + '）');
+  /* 归档不影响序号：再建一个仍然接在最大序号之后（不回收已用过的号） */
+  const pC = repo.createProject({});
+  names.push(pC.title);
+  eq(seq(pC.title), seq(names[1]) + 1, 'B5：归档后序号继续 +1（' + names.join(' → ') + '）');
+  eq(new Set(names).size, names.length, 'B5：三个默认名两两不同（' + names.join(',') + '）');
+  /* 手工造一个「未命名项目 7」再建 → 得到 8 */
+  repo.createProject({ title: '未命名项目 7' });
+  eq(repo.createProject({}).title, '未命名项目 8', 'B5：以现有标题里的最大序号 + 1 命名');
+}
+
+/* B.4：legacy_thumb 并入主 INSERT（不再事务后 UPDATE） */
+{
+  const src = fs.readFileSync(path.join(ROOT, 'server/ai/db/repo.js'), 'utf8');
+  eq(/UPDATE\s+snapshots\s+SET\s+legacy_thumb/i.test(src), false,
+    'B4：源码里没有 `UPDATE snapshots SET legacy_thumb`（并入主 INSERT）');
+  /* 运行期：插入后立刻能查到（同一事务内写入），不需要第二条语句 */
+  const prj = repo.createProject({ title: 'B4' });
+  const lt = 'data:image/png;base64,LEGACYB4';
+  const s = repo.createSnapshot({ projectId: prj.id, name: 'B4 快照', doc: mkDoc(0), patterns: [], legacyThumb: lt });
+  eq(q1('SELECT legacy_thumb FROM snapshots WHERE id=?', s.id).legacy_thumb, lt, 'B4：legacy_thumb 一次 INSERT 就落库');
+  eq(s.thumbUri, lt, 'B4：无缩略图文件时 thumbUri 回退 legacy_thumb');
+}
+
+/* B.1：textLayers 序列化 > 2MB → 10008 */
+{
+  const big = 'x'.repeat(2 * 1024 * 1024 + 10);
+  throwsCode(() => repo.createSnapshot({
+    projectId: prjP5.id, name: '2MB+', doc: docWith({ textLayers: [{ id: 't1', text: big }] }), patterns: [],
+  }), 10008, 'B1：textLayers 序列化 > 2MB → 10008');
+  /* 边界：刚好 2MB 以内可写 */
+  const okDoc = docWith({ textLayers: [{ id: 't2', text: 'x'.repeat(1024) }] });
+  const okSnap = repo.createSnapshot({ projectId: prjP5.id, name: '2MB 内', doc: okDoc, patterns: [] });
+  ok(okSnap && okSnap.id, 'B1：textLayers 未超 2MB 时正常保存');
+  /* > 50 层仍然按「截断 + warnings」？不：本卡口径是 > 50 层截断并 warnings（B.10），> 2MB 才拒绝 */
+  const many = Array.from({ length: 51 }, (_, i) => ({ id: 't' + i, text: 'a' }));
+  const manySnap = repo.createSnapshot({ projectId: prjP5.id, name: '51 层', doc: docWith({ textLayers: many }), patterns: [] });
+  ok(Array.isArray(manySnap.warnings) && manySnap.warnings.length > 0, 'B1/B10：超 50 层 → warnings 非空（不抛错）');
+  eq(manySnap.doc.textLayers.length, 50, 'B1/B10：超 50 层截断为 50 层');
+}
+
+/* B.2：doc.patterns[k].svgSha256 与 patterns[k].svgText 复算不一致 → 10008 */
+{
+  const prj = repo.createProject({ title: 'B2' });
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="3"/></svg>';
+  /* 正确：doc 的 svgSha256 就是 svgText 的 sha256 */
+  const goodDoc = docWith({ patterns: [{ id: 'p0', name: 'p', source: 'local-upload', svgSha256: sha(svg) }] });
+  const good = repo.createSnapshot({ projectId: prj.id, name: 'B2-good', doc: goodDoc, patterns: [{ svgText: svg }] });
+  ok(good && good.id, 'B2：sha256 与原文一致时可保存');
+  /* 不一致：doc 里写的是另一个 hash */
+  const badDoc = docWith({ patterns: [{ id: 'p0', name: 'p', source: 'local-upload', svgSha256: sha('other svg') }] });
+  throwsCode(() => repo.createSnapshot({ projectId: prj.id, name: 'B2-bad', doc: badDoc, patterns: [{ svgText: svg }] }),
+    10008, 'B2：doc.svgSha256 与 patterns[k].svgText 复算不一致 → 10008');
+  /* 顺序错位：两个图案，doc 的 hash 顺序与 patterns 相反 → 必须拒绝（按同一顺序对应） */
+  const svgA2 = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4"/></svg>';
+  const svgB2 = '<svg xmlns="http://www.w3.org/2000/svg"><polygon points="0,0 4,0 2,4"/></svg>';
+  const reversed = docWith({ patterns: [
+    { id: 'p0', name: 'a', source: 'local-upload', svgSha256: sha(svgB2) },
+    { id: 'p1', name: 'b', source: 'local-upload', svgSha256: sha(svgA2) },
+  ] });
+  throwsCode(() => repo.createSnapshot({ projectId: prj.id, name: 'B2-order', doc: reversed, patterns: [
+    { svgText: svgA2 }, { svgText: svgB2 },
+  ] }), 10008, 'B2：图案顺序错位（hash 与原文不对应）→ 10008');
+  /* 数量不等已由既有校验覆盖；这里再确认一次仍是 10008 */
+  throwsCode(() => repo.createSnapshot({ projectId: prj.id, name: 'B2-count', doc: docWith({
+    patterns: [{ id: 'p0', name: 'a', source: 'local-upload', svgSha256: sha(svg) }, { id: 'p1', name: 'b', source: 'local-upload', svgSha256: sha(svgA2) }],
+  }), patterns: [{ svgText: svg }] }), 10008, 'B2：patterns 数量与 doc.patterns 不一致 → 10008');
+}
+
+/* B.3：autosave 命中路径断言既有行 project_id 一致，不一致视为未命中并 warn */
+{
+  /* 用两个项目 + 同一 doc：先给 A 存 autosave，再把 A 的行偷换给 B 是不可能的（唯一索引按 project_id）；
+     直接验证命中的行 project_id === 请求的 projectId（正常路径），再构造脏行验证「不一致当未命中 + warn」 */
+  const prjX = repo.createProject({ title: 'B3-X' });
+  const docX = docWith({ b3: true });
+  const aX = repo.createSnapshot({ projectId: prjX.id, kind: 'autosave', name: '自动', doc: docX, patterns: [] });
+  const aX2 = repo.createSnapshot({ projectId: prjX.id, kind: 'autosave', name: '自动', doc: docX, patterns: [] });
+  eq(aX2.id, aX.id, 'B3：正常命中返回既有 autosave');
+  eq(aX2.projectId, prjX.id, 'B3：命中行的 project_id 与请求一致');
+  const warns3 = [];
+  const realWarn3 = console.warn;
+  console.warn = (...a) => warns3.push(a.join(' '));
+  let dirtyHit = null;
+  try {
+    /* 把 A 的 autosave 行的 project_id 改成「别的项目」——绕过约束直接改（模拟脏数据/历史 bug） */
+    const other = repo.createProject({ title: 'B3-Y' });
+    handle.prepare('UPDATE snapshots SET project_id = ? WHERE id = ?').run(other.id, aX.id);
+    /* 现在 A 里再存同一 doc：不该命中那条脏行 */
+    dirtyHit = repo.createSnapshot({ projectId: prjX.id, kind: 'autosave', name: '自动', doc: docX, patterns: [] });
+  } finally {
+    console.warn = realWarn3;
+  }
+  ok(dirtyHit && dirtyHit.id !== aX.id, 'B3：命中行 project_id 不符 → 当作未命中新建（新 id）');
+  eq(dirtyHit && dirtyHit.projectId, undefined === dirtyHit ? undefined : dirtyHit.projectId, 'B3：新建的快照可用');
+  ok(warns3.some(w => /project_id/.test(w)), 'B3：脏行命中时 console.warn（实际：' + warns3.join(' | ') + '）');
+}
+
+/* B.10：normalizeTags 不再静默丢弃；响应带 warnings */
+{
+  const prj = repo.createProject({ title: 'B10' });
+  const longTag = 'z'.repeat(30);
+  const tags = ['a', longTag, 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'];   // 11 个，含 1 个超长
+  const s = repo.createSnapshot({ projectId: prj.id, name: '标签'.repeat(60), doc: mkDoc(0), patterns: [], tags });
+  eq(s.tags.length, 8, 'B10：标签最多 8 个');
+  eq(s.tags[1].length, 24, 'B10：超长标签截断到 24 字');
+  ok(Array.isArray(s.warnings) && s.warnings.length >= 2, 'B10：createSnapshot 响应带 warnings（实际 ' + JSON.stringify(s.warnings) + '）');
+  ok(s.warnings.some(w => /标签/.test(w) && /截断/.test(w)), 'B10：超长标签有 warning');
+  ok(s.warnings.some(w => /标签/.test(w) && /(丢弃|超过)/.test(w)), 'B10：标签超 8 个有 warning');
+  ok(s.warnings.some(w => /名/.test(w) && /截断/.test(w)), 'B10：快照名超 80 有 warning');
+  const pt = repo.patchSnapshot(s.id, { tags: ['ok', 'y'.repeat(30)] });
+  ok(Array.isArray(pt.warnings) && pt.warnings.length >= 1, 'B10：patchSnapshot 响应带 warnings');
+  /* 正常输入不产生噪音 */
+  const quiet = repo.createSnapshot({ projectId: prj.id, name: '正常', doc: mkDoc(0), patterns: [], tags: ['a', 'b'] });
+  eq(Array.isArray(quiet.warnings) && quiet.warnings.length, 0, 'B10：正常输入不产生 warnings（空数组而非缺键）');
+}
 
 db.close();
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);

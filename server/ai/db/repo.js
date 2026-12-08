@@ -36,6 +36,7 @@ const MAX_DOC_BYTES = 16 * 1024 * 1024;          // 总册 §3.3：doc_json ≤ 
 const MAX_SVG_BYTES = 8 * 1024 * 1024;           // 总册 §3.3：pattern.svg_text ≤ 8 MB
 const MAX_DOC_PATTERNS = 20;                     // 总册 §3.3 / main.js MAX_PATTERNS
 const MAX_TEXT_LAYERS = 50;                      // 总册 §3.3
+const MAX_TEXT_LAYERS_BYTES = 2 * 1024 * 1024;   // 总册 §3.3：textLayers 序列化字符串 ≤ 2 MB
 const MAX_TITLE = 80;                            // projects.title CHECK 1..80
 const MAX_NAME = 80;                             // snapshots.name CHECK 1..80
 const MAX_NOTE = 500;
@@ -44,6 +45,8 @@ const MAX_TAG_LEN = 24;
 const IDEM_TTL_MS = 24 * 3600 * 1000;            // 幂等行 24h 过期
 const LIST_MAX = 500;                            // limit clamp 上限
 const DEFAULT_PROJECT_TITLE = '未命名项目';
+/* 默认项目名末尾序号：匹配「未命名项目 12」这类标题（允许中间有空格/全角数字之外的情况） */
+const DEFAULT_TITLE_RE = /^未命名项目\s+(\d+)$/;
 
 const KINDS = ['manual', 'autosave', 'checkpoint'];
 const ORIGINS = ['web', 'import', 'legacy-migrate'];
@@ -139,6 +142,8 @@ function hasPathSep(s) {
  */
 function createRepo(db, opts) {
   if (!db || !db.handle) throw fail(10003, '数据库不可用（createRepo 需要 open() 的返回值）', 500);
+  /* 数据目录完全依赖库文件路径：拿不到 db.path 就拒建（以前会回落到 '.', 把图片写到 cwd 下） */
+  if (!isStr(db.path) || !db.path) throw fail(10003, '数据库不可用（db.path 缺失，无法定位数据目录）', 500);
   const o = opts || {};
   const now = typeof o.now === 'function' ? o.now : () => Date.now();
 
@@ -151,7 +156,7 @@ function createRepo(db, opts) {
 
   /* 数据目录随库文件（open() 已建 images/thumbs/backups） */
   function dataDir() {
-    return db.path ? path.dirname(db.path) : path.dirname(h().location ? h().location() : '.');
+    return path.dirname(db.path);
   }
   const imagesDir = () => path.join(dataDir(), 'images');
   const thumbsDir = () => path.join(dataDir(), 'thumbs');
@@ -338,15 +343,23 @@ function createRepo(db, opts) {
    * 项目
    * ============================================================ */
 
-  function activeProjectCount() {
-    const r = get1('SELECT count(*) AS n FROM projects');
-    return Number((r && r.n) || 0);
+  /**
+   * 下一个默认项目名：「未命名项目 <n>」，n = 现有标题里的最大序号 + 1。
+   * 不用「项目数 + 1」：删（或改名）过之后会撞上已有的名字，列表里出现两个「未命名项目 2」。
+   */
+  function nextDefaultTitle() {
+    let max = 0;
+    for (const row of getAll('SELECT title FROM projects')) {
+      const m = DEFAULT_TITLE_RE.exec(String(row.title || ''));
+      if (m) max = Math.max(max, Number(m[1]) || 0);
+    }
+    return DEFAULT_PROJECT_TITLE + ' ' + (max + 1);
   }
 
   function createProject(input) {
     const i = input || {};
     let title = isStr(i.title) ? i.title.trim() : '';
-    if (!title) title = DEFAULT_PROJECT_TITLE + ' ' + (activeProjectCount() + 1);
+    if (!title) title = nextDefaultTitle();
     if (title.length > MAX_TITLE) title = title.slice(0, MAX_TITLE);
     const ts = isStr(i.now) && i.now ? i.now : iso(now());
     const id = newId('prj');
@@ -473,8 +486,12 @@ function createRepo(db, opts) {
    * 快照
    * ============================================================ */
 
-  /** 校验 doc（总册 §3.3）：patterns ≤ 20、每项 svgSha256 64 hex、textLayers ≤ 50、doc_json ≤ 16MB */
-  function validateDoc(doc, docJson) {
+  /** 校验 doc（总册 §3.3）：patterns ≤ 20、每项 svgSha256 64 hex、textLayers ≤ 2MB
+   *  **会就地截断** doc.textLayers（> 50 层 → 保留前 50 + warnings，见 §3.3）。
+   *  因此调用方必须在它之后才 `JSON.stringify(doc)`，否则 doc_json 与 doc 不一致。
+   *  @returns {{warnings:string[]}} */
+  function validateDoc(doc) {
+    const warnings = [];
     if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw err422('doc 必须是对象');
     if (!Array.isArray(doc.patterns)) throw err422('doc.patterns 必须是数组');
     if (doc.patterns.length > MAX_DOC_PATTERNS) throw err422('图案数量超限（> ' + MAX_DOC_PATTERNS + '）');
@@ -485,12 +502,20 @@ function createRepo(db, opts) {
         throw err422('图案原文缺失，拒绝保存以免丢图（doc.patterns[' + k + '].svgSha256）');
       }
     }
+    /* 总册 §3.3：> 50 层 = 截断并记 warnings（保留前 50 层，顺序不变） */
     if (Array.isArray(doc.textLayers) && doc.textLayers.length > MAX_TEXT_LAYERS) {
-      throw err422('文本层超限（> ' + MAX_TEXT_LAYERS + ' 层）');
+      const dropped = doc.textLayers.length - MAX_TEXT_LAYERS;
+      doc.textLayers = doc.textLayers.slice(0, MAX_TEXT_LAYERS);
+      warnings.push('文本层超过 ' + MAX_TEXT_LAYERS + ' 层，已保留前 ' + MAX_TEXT_LAYERS + ' 层（丢弃 ' + dropped + ' 层）');
     }
-    const bytes = Buffer.byteLength(docJson, 'utf8');
-    if (bytes > MAX_DOC_BYTES) throw err422('快照过大，请减少图案数量（doc_json > 16MB）');
-    return bytes;
+    /* textLayers 的体积单独设上限（不改写 doc：超 2MB 直接拒绝，前端据此提示精简文字） */
+    if (Array.isArray(doc.textLayers)) {
+      const layerBytes = Buffer.byteLength(JSON.stringify(doc.textLayers), 'utf8');
+      if (layerBytes > MAX_TEXT_LAYERS_BYTES) {
+        throw err422('文本层内容过大（序列化 ' + layerBytes + ' 字节 > 2MB），请精简文字或减少文本层');
+      }
+    }
+    return { warnings };
   }
 
   function normalizeName(name) {
@@ -498,16 +523,35 @@ function createRepo(db, opts) {
     return name.trim().slice(0, MAX_NAME);
   }
 
-  function normalizeTags(tags) {
-    if (!Array.isArray(tags)) return [];
+  /**
+   * 标签归一（总册 §3.3：≤ 8 个、每个 ≤ 24 字）。
+   * 不再静默丢弃：被截断 / 被丢掉的都写进 warnings，随响应体返回给前端提示。
+   * @param {unknown} tags
+   * @param {string[]} warnings
+   * @returns {string[]}
+   */
+  function normalizeTags(tags, warnings) {
     const out = [];
+    if (!Array.isArray(tags)) return out;
+    const warn = Array.isArray(warnings) ? warnings : [];
+    let over = 0;
+    let truncated = 0;
+    let droppedNonStr = 0;
     for (const t of tags) {
-      if (out.length >= MAX_TAGS) break;
-      if (!isStr(t)) continue;
+      if (!isStr(t)) { droppedNonStr++; continue; }
       const v = t.trim();
       if (!v) continue;
-      out.push(v.slice(0, MAX_TAG_LEN));
+      if (out.length >= MAX_TAGS) { over++; continue; }
+      if (v.length > MAX_TAG_LEN) {
+        truncated++;
+        out.push(v.slice(0, MAX_TAG_LEN));
+      } else {
+        out.push(v);
+      }
     }
+    if (truncated) warn.push('标签有 ' + truncated + ' 个超过 ' + MAX_TAG_LEN + ' 字，已截断');
+    if (over) warn.push('标签超过 ' + MAX_TAGS + ' 个，已丢弃 ' + over + ' 个');
+    if (droppedNonStr) warn.push('标签有 ' + droppedNonStr + ' 个不是字符串，已忽略');
     return out;
   }
 
@@ -528,9 +572,12 @@ function createRepo(db, opts) {
     if (ORIGINS.indexOf(origin) < 0) throw err400('origin 非法：' + JSON.stringify(origin));
     if (!i.doc || typeof i.doc !== 'object') throw err422('doc 缺失');
 
+    /* 先校验（可能就地截断 textLayers），再序列化：否则 doc_json 会与 doc 不一致 */
+    const validated = validateDoc(i.doc);
     let docJson;
     try { docJson = JSON.stringify(i.doc); } catch (e) { throw err422('doc 无法序列化'); }
-    const docBytes = validateDoc(i.doc, docJson);
+    const docBytes = Buffer.byteLength(docJson, 'utf8');
+    if (docBytes > MAX_DOC_BYTES) throw err422('快照过大，请减少图案数量（doc_json > 16MB）');
     const dHash = docHash(docJson);
 
     /* 图案入参：{id?, name, source, svgText}[]；缺省从 doc.patterns 取同名/同序号项 */
@@ -546,9 +593,15 @@ function createRepo(db, opts) {
       const row = p || {};
       const docPat = i.doc.patterns[k] || {};
       if (!isStr(row.svgText) || !row.svgText) throw err422('图案原文缺失，拒绝保存以免丢图（patterns[' + k + ']）');
-      /* 内容寻址以原文为准（doc 里的 svgSha256 已在 validateDoc 校验为 64 hex；
-         不复算比对：P0-4 的 upgradeDoc 才是唯一归一源，这里只负责不丢原文） */
+      /* 内容寻址以原文为准；同时**复算比对** doc.patterns[k].svgSha256：
+         doc 与 patterns 必须按同一顺序一一对应，对不上说明其中一边是旧数据/顺序错位，
+         存下去会让「按 hash 还原图案」还原出别的图（总册 §3.3：拒绝保存 10008）。 */
       const sha = sha256Hex(Buffer.from(row.svgText, 'utf8'));
+      const docSha = isStr(docPat.svgSha256) ? docPat.svgSha256.toLowerCase() : '';
+      if (docSha !== sha) {
+        throw err422('图案原文与 doc.patterns[' + k + '].svgSha256 不一致（doc=' + (docSha.slice(0, 12) || '空') +
+          '…，原文=' + sha.slice(0, 12) + '…），拒绝保存以免还原出错的图');
+      }
       const source = isStr(row.source) && row.source ? row.source
         : (isStr(docPat.source) && PATTERN_SOURCES.indexOf(docPat.source) >= 0 ? docPat.source : 'local-upload');
       if (PATTERN_SOURCES.indexOf(source) < 0) throw err400('图案 source 非法：' + JSON.stringify(source));
@@ -567,11 +620,22 @@ function createRepo(db, opts) {
       throw err404('项目不存在');
     }
 
-    /* 自动存稿：同 (project_id, doc_hash) 直接返回既有（uq_snapshots_autosave） */
-    const existingAutosave = kind === 'autosave'
-      ? get1("SELECT * FROM snapshots WHERE project_id = ? AND doc_hash = ? AND kind = 'autosave'", projectId, dHash)
-      : null;
-    if (existingAutosave) return toSnapshot(existingAutosave, true);
+    /* 自动存稿：同 (project_id, doc_hash) 直接返回既有（uq_snapshots_autosave）。
+       唯一索引按 (project_id, doc_hash) 建，但历史脏数据/并发改写可能让某行挂着别的
+       project_id。命中判断因此分两步：先按 (doc_hash, kind) 取候选，再确认候选确实属于
+       本次请求的项目；不属于则记一条 warn 并当作未命中新建（否则会把别人的快照返回给本
+       项目，历史列表里出现"别人的快照"）。 */
+    const autosaveCandidates = kind === 'autosave'
+      ? getAll("SELECT * FROM snapshots WHERE doc_hash = ? AND kind = 'autosave'", dHash)
+      : [];
+    const existingAutosave = autosaveCandidates.find(r => r.project_id === projectId) || null;
+    if (existingAutosave) {
+      return toSnapshot(existingAutosave, true);
+    }
+    if (autosaveCandidates.length) {
+      console.warn('[repo] autosave 命中行的 project_id（' + autosaveCandidates.map(r => r.project_id).join(',') +
+        '）与请求（' + projectId + '）不一致，按未命中处理，新建一条');
+    }
 
     /* 旧快照迁移：legacy_snapshot_id 幂等（uq_snapshots_legacy） */
     const legacyId = i.legacySnapshotId == null || i.legacySnapshotId === '' ? null : String(i.legacySnapshotId);
@@ -584,26 +648,44 @@ function createRepo(db, opts) {
     }
 
     /* 名称：缺省「快照 N」（N = 项目快照数 + 1） */
+    const warnings = validated.warnings.slice();   // 校验阶段的截断提示（textLayers > 50 层）也要返回
+    const rawName = isStr(i.name) ? i.name.trim() : '';
     let name = normalizeName(i.name);
     if (!name) {
       const n = get1('SELECT count(*) AS n FROM snapshots WHERE project_id = ?', projectId);
       name = ('快照 ' + (Number((n && n.n) || 0) + 1)).slice(0, MAX_NAME);
+    } else if (rawName.length > MAX_NAME) {
+      warnings.push('快照名超过 ' + MAX_NAME + ' 字，已截断');
     }
     const note = (isStr(i.note) ? i.note : '').slice(0, MAX_NOTE);
-    const tags = normalizeTags(i.tags);
+    if (isStr(i.note) && i.note.length > MAX_NOTE) warnings.push('备注超过 ' + MAX_NOTE + ' 字，已截断');
+    const tags = normalizeTags(i.tags, warnings);
     const id = newId('snp');
     const ts = isStr(i.createdAt) && i.createdAt ? i.createdAt : iso(now());
 
+    /* legacy_thumb 先定稿：旧 localStorage 的 dataURL 原样存列；非法/超大的 thumbDataUrl 也回落到这里 */
+    let legacyThumb = isStr(i.legacyThumb) && i.legacyThumb ? i.legacyThumb : null;
     let thumbWrite = null;
+    if (i.thumbDataUrl != null && i.thumbDataUrl !== '') {
+      thumbWrite = decodeDataUrl(i.thumbDataUrl);
+      if (thumbWrite.invalid) {
+        /* 非法/超大 dataURL：丢弃缩略图，原串留给 legacy_thumb 原样存列（快照照存） */
+        console.warn('[repo] thumbDataUrl 非法或超 512KB，已丢弃缩略图（快照照存）');
+        warnings.push('缩略图数据非法或超过 512KB，已丢弃（快照照存）');
+        if (!legacyThumb) legacyThumb = String(i.thumbDataUrl);
+        thumbWrite = null;
+      }
+    }
+
     let snapshotRow = null;
     try {
       tx(() => {
-        /* ② 快照行（thumb_file 先空，⑥ 落盘后回填） */
+        /* ② 快照行（thumb_file 先空，⑥ 落盘后回填；legacy_thumb 直接进主 INSERT，不再事务后 UPDATE） */
         runSql('INSERT INTO snapshots(id, project_id, name, kind, origin, doc_version, doc_json, doc_hash,' +
           ' doc_bytes, thumb_file, legacy_thumb, legacy_snapshot_id, note, tags_json, pinned, summary_json, created_at)' +
           ' VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
           id, projectId, name, kind, origin, Number(i.doc.docVersion) || 2, docJson, dHash,
-          docBytes, null, null, legacyId, note, JSON.stringify(tags), 0, JSON.stringify(summarize(i.doc)), ts);
+          docBytes, null, legacyThumb, legacyId, note, JSON.stringify(tags), 0, JSON.stringify(summarize(i.doc)), ts);
 
         /* ③ 图案 upsert + ④ snapshot_patterns（z = 数组下标） */
         for (let z = 0; z < prepared.length; z++) {
@@ -619,17 +701,7 @@ function createRepo(db, opts) {
       throw asStoreError(e, '创建快照失败');
     }
 
-    /* ⑥ 缩略图：先解码，事务提交后写盘（写失败 → thumb_file=null + warn，不阻断） */
-    let legacyThumb = isStr(i.legacyThumb) && i.legacyThumb ? i.legacyThumb : null;
-    if (i.thumbDataUrl != null && i.thumbDataUrl !== '') {
-      thumbWrite = decodeDataUrl(i.thumbDataUrl);
-      if (thumbWrite.invalid) {
-        /* 非法/超大 dataURL：丢弃缩略图，原串留给 legacy_thumb 原样存列（快照照存） */
-        console.warn('[repo] thumbDataUrl 非法或超 512KB，已丢弃缩略图（快照照存）');
-        if (!legacyThumb) legacyThumb = String(i.thumbDataUrl);
-        thumbWrite = null;
-      }
-    }
+    /* ⑥ 缩略图文件：事务提交后写盘（写失败 → thumb_file=null + warn，不阻断） */
     if (thumbWrite) {
       const thumbName = 'snap_' + id + '.' + MIME_EXT[thumbWrite.mime];
       try {
@@ -638,18 +710,16 @@ function createRepo(db, opts) {
         runSql('UPDATE projects SET thumb_file = ? WHERE id = ?', thumbName, projectId);
       } catch (e) {
         console.warn('[repo] 快照缩略图写入失败（快照已保存，thumb_file=null）：' + (e && e.message));
+        warnings.push('缩略图写入失败，已丢弃（快照照存）');
         removeQuietly(path.join(thumbsDir(), thumbName));
         thumbWrite = null;
       }
     }
 
-    /* legacy_thumb：旧 localStorage 的 dataURL 原样存列（无文件时 thumbUri 回退它） */
-    if (legacyThumb != null) {
-      runSql('UPDATE snapshots SET legacy_thumb = ? WHERE id = ?', legacyThumb, id);
-    }
-
     snapshotRow = get1('SELECT * FROM snapshots WHERE id = ?', id);
-    return toSnapshot(snapshotRow, true);
+    const out = toSnapshot(snapshotRow, true);
+    out.warnings = warnings;
+    return out;
   }
 
   function snapshotRow(id) {
@@ -697,17 +767,20 @@ function createRepo(db, opts) {
     const pt = patch || {};
     const sets = [];
     const args = [];
+    const warnings = [];
     if (pt.name !== undefined) {
       const name = normalizeName(pt.name);
       if (!name) throw err400('name 不能为空');
+      if (isStr(pt.name) && pt.name.trim().length > MAX_NAME) warnings.push('快照名超过 ' + MAX_NAME + ' 字，已截断');
       sets.push('name = ?'); args.push(name);
     }
     if (pt.note !== undefined) {
+      if (isStr(pt.note) && pt.note.length > MAX_NOTE) warnings.push('备注超过 ' + MAX_NOTE + ' 字，已截断');
       sets.push('note = ?'); args.push((isStr(pt.note) ? pt.note : '').slice(0, MAX_NOTE));
     }
     if (pt.tags !== undefined) {
       if (!Array.isArray(pt.tags)) throw err400('tags 必须是数组');
-      sets.push('tags_json = ?'); args.push(JSON.stringify(normalizeTags(pt.tags)));
+      sets.push('tags_json = ?'); args.push(JSON.stringify(normalizeTags(pt.tags, warnings)));
     }
     if (pt.pinned !== undefined) {
       sets.push('pinned = ?'); args.push(pt.pinned ? 1 : 0);
@@ -719,7 +792,9 @@ function createRepo(db, opts) {
         throw asStoreError(e, '更新快照失败');
       }
     }
-    return toSnapshot(get1('SELECT * FROM snapshots WHERE id = ?', row.id), false);
+    const out = toSnapshot(get1('SELECT * FROM snapshots WHERE id = ?', row.id), false);
+    out.warnings = warnings;
+    return out;
   }
 
   function deleteSnapshot(id) {
@@ -1006,5 +1081,3 @@ function createRepo(db, opts) {
 }
 
 module.exports = { createRepo };
-/* 便于 `require('./repo.js')` 后直接用（同一进程只应有一个实例，P0-3 接线时用 createRepo(db)） */
-module.exports.createRepo = createRepo;

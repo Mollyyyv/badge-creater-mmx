@@ -399,6 +399,68 @@ node test-perf-hud.cjs               # 计数器接线
 - SDF 以 16bit 双通道打包，线性滤波下无损；边缘 alpha = `smoothstep(-aaPx, aaPx, dist)`，aaPx 按屏幕像素折算（钳制 0.2–4 SDF px），缩放时轮廓始终锐利。
 - PixiJS 强制 WebGL1（`PIXI.settings.PREFER_ENV = PIXI.ENV.WEBGL`），片元按 GLSL ES 1.00 书写（`gl_FragColor`/`texture2D`/`attribute`/`varying`）。
 
+## 后端与数据目录（2026-12-08）
+
+默认用 Node 直接跑：`node server/server.js`（`npm start` 等价，带 `--no-warnings` 屏蔽 `node:sqlite` 的实验性警告）。
+需要 **Node ≥ 22.5**（内置 `node:sqlite`，无原生编译、无额外依赖）。
+
+数据落在 `server/data/`（**已被 `.gitignore` 忽略，不进版本库**）：
+
+| 路径 | 内容 | 生命周期 |
+| --- | --- | --- |
+| `server/data/badge.db` | SQLite 主库（WAL 模式，schema_version=3，13 表 + 2 视图） | 长期 |
+| `server/data/images/` | 文生图/上传的原图（内容寻址，按 sha256 去重） | 长期，不自动淘汰 |
+| `server/data/thumbs/` | 快照与素材缩略图（JPEG，最长边 256） | 随所属记录 |
+| `server/data/backups/` | 迁移前 / 每日 03:00 的 `VACUUM INTO` 副本 | 保留 14 份 |
+| `server/data/migrations.log` | 迁移执行记录（最近 200 行） | 滚动 |
+
+**环境变量**（写进 `server/.env` 或进程环境）：
+
+| 变量 | 默认 | 作用 |
+| --- | --- | --- |
+| `PORT` / `HOST` | `8080` / `127.0.0.1` | 监听地址 |
+| `WB_DB_FILE` | `server/data/badge.db` | 主库路径；换位置时备份目录跟随库文件所在目录 |
+| `WB_DATA_DIR` | `server/data` | 数据根目录（图片/缩略图/备份的相对基准） |
+| `WB_DB_SELFCHECK` | 不设（= 不跑） | 设为 `1` 时在 `open()` 里跑 `PRAGMA integrity_check`（冷启动会变慢，排障时才开） |
+| `WB_DB_FORCE_READONLY` | 不设 | 设为 `1` 强制只读模式（**仅供测试/演练**，正常不设） |
+| `AI_PROVIDER` / `OPENAI_*` / `DOUBAO_*` / `AI_DAILY_LIMIT` | 见 `server/.env.example` | 文生图 provider 与每日额度 |
+
+**数据库接口**（全部同源，成功信封 `{code:0,msg:'success',data:T}`，失败 `{code,msg,detail?}`）：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/db/health` | 永远 200；`{ok,version,readonly,latencyMs}`，数据库不可用时 `code=10003` |
+| GET | `/api/projects` | 项目列表（`status` / `limit≤100` / `offset`） |
+| POST | `/api/projects` | 新建项目（默认名「未命名项目 N」） |
+| GET | `/api/projects/:id` | 项目详情（`?include=current` 带当前快照与 doc），会推进 `last_opened_at` |
+| PATCH | `/api/projects/:id` | 改名 / 归档 / 切当前快照；带 `expectedRev` 做乐观锁 |
+| POST | `/api/snapshots` | 新建快照（`doc` + `patterns[].svgText`，服务端复算 sha256 校验） |
+| POST | `/api/snapshots/autosave` | 自动存稿（同 `doc_hash` 去重，保留最近 30 条） |
+| POST | `/api/snapshots/bulk-import` | 批量导入旧快照（按 `legacySnapshotId` 幂等） |
+| GET | `/api/snapshots` | 快照列表（`projectId` / `kind` / `q` / 分页） |
+| GET | `/api/snapshots/:id` | 快照详情（`?include=doc` 带 doc 与图案原文） |
+| PATCH | `/api/snapshots/:id` | 改名 / 备注 / 标签 / 置顶 |
+| DELETE | `/api/snapshots/:id` | 删除快照（级联删关联行，图案原文按引用保留） |
+| GET | `/api/assets/:id` | 读原图（`?download=1` 触发下载；文件缺失返回 410） |
+| GET | `/api/assets/thumb/:name` | 读缩略图 |
+| POST | `/api/assets` | 上传素材（base64 JSON，≤ 28MB；按 sha256 去重） |
+| PATCH | `/api/assets/:id` | 隐藏 / 补传缩略图 |
+
+已有接口保持不变：`/api/ai/text2image`、`/api/ai/prefer`、`/api/ai/prefs*`、`/api/ai/vectorize*`、
+`/api/ai/results`、`/api/ai/image/:id`、`/api/ai/status`（`status.version` 现为 4，新增 `db` 段）。
+
+**备份与维护**：
+
+```bash
+node scripts/db-backup.mjs                 # 立即备份一份（VACUUM INTO，可放心在运行中执行）
+node scripts/db-restore.mjs <备份文件>       # 校验 integrity_check 后恢复（会先备份当前库）
+node scripts/db-stats.mjs                  # 打印各表行数、图片/缩略图/库体积与剩余磁盘
+```
+
+> `VACUUM INTO` 生成的是干净完整副本；**不要**直接 `copy` 正在运行的 `.db` 文件——
+> WAL 模式下裸复制得到的副本可能读不到任何表（实测只剩 4096 字节的库头）。
+
+
 ## 模块帮助（「!」）
 
 每个参数模块右上角的「!」给出四段说明：**作用 / 参数 / 交互 / 误用**。

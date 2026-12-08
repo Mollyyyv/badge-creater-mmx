@@ -432,7 +432,7 @@ let repo = null;
 let dbError = null;          // 无数据库模式的原因
 let dbReadonly = null;       // 只读模式的原因（selfCheck 不通过）
 let dbSelfCheckAt = 0;       // 最近一次自检时间戳
-let dbCheckedOk = null;      // 最近一次自检结果
+let dbCheckedOk = null;      // 最近一次自检结果：null = 还没检查过（**不等于通过**），true/false = 检查结论
 let dbWarned = false;        // 无数据库模式的日志只打一次
 const DB_MAX_BODY = 28 * 1024 * 1024;          // 素材上传体上限（路由层 413）
 const DB_MAX_JSON_BODY = 17 * 1024 * 1024;     // 快照 doc_json ≤ 16MB，留 JSON 包装余量
@@ -441,12 +441,19 @@ try {
   db = require('./ai/db').open({});
   repo = require('./ai/db/repo').createRepo(db);
   console.log('[db] 数据库已打开：' + db.path + '（schema_version=' + db.version() + '）');
-  const sc = db.selfCheck();
-  dbSelfCheckAt = Date.now();
-  dbCheckedOk = !!sc.ok;
-  if (!sc.ok) {
-    dbReadonly = sc.detail || 'integrity_check 未通过';
-    console.error('[db] 自检未通过，进入只读模式：' + dbReadonly);
+  /* 自检默认关（01 册 §7.2：冷启动 ≤80ms）。只有 WB_DB_SELFCHECK=1 时 open() 才跑了，
+     这时才把结论搬进来：dbCheckedOk 保持 null = 「未检查」，绝不能当成「已通过」去进入只读判断。 */
+  if (db.checkedOnOpen) {
+    const sc = db.selfCheckResult || { ok: false, detail: '自检未给出结果' };
+    dbSelfCheckAt = Date.now();
+    dbCheckedOk = !!sc.ok;
+    if (!sc.ok) {
+      dbReadonly = sc.detail || 'integrity_check 未通过';
+      console.error('[db] 自检未通过，进入只读模式：' + dbReadonly);
+    }
+  } else {
+    dbSelfCheckAt = Date.now();
+    console.log('[db] 启动自检未开启（WB_DB_SELFCHECK=1 可启用）；写入前仅有 1s 一次的机会式自检');
   }
 } catch (e) {
   dbError = (e && e.message) || String(e);
@@ -463,7 +470,9 @@ if (db && dbReadonly == null && process.env.WB_DB_FORCE_READONLY === '1') {
   console.warn('[db] 测试钩子生效：只读模式');
 }
 
-/** 现取只读状态（每秒最多复检一次；只读是粘性的，自检恢复也不会自动解除） */
+/** 现取只读状态。
+ *  只在「显式检查过且失败」时进入只读：dbCheckedOk === false 才会触发，null（没检查）不算。
+ *  写入路径会按 1s 节流做机会式自检；未开 WB_DB_SELFCHECK 时这就是唯一的真实自检入口。 */
 function refreshSelfCheck() {
   if (!db || dbReadonly) return;
   const t = Date.now();
@@ -478,6 +487,8 @@ function refreshSelfCheck() {
     }
   } catch (e) {
     dbCheckedOk = false;
+    dbReadonly = 'selfCheck 抛错：' + ((e && e.message) || e);
+    console.error('[db] 自检抛错，进入只读模式：' + dbReadonly);
   }
 }
 
@@ -622,11 +633,14 @@ async function dbProjects(req, res, u, seg) {
   if (m === 'GET') {
     const proj = repo.getProject(id);
     if (!proj) throw httpErr(10004, '项目不存在', 404);
+    /* 打开项目 = 使用一次：推进 last_opened_at（「最近打开」列表据此排序） */
+    repo.touchProject(id);
+    const opened = repo.getProject(id) || proj;
     let current = null;
-    if (u.searchParams.get('include') === 'current' && proj.currentSnapshotId) {
-      current = repo.getSnapshot(proj.currentSnapshotId, { includeDoc: true });
+    if (u.searchParams.get('include') === 'current' && opened.currentSnapshotId) {
+      current = repo.getSnapshot(opened.currentSnapshotId, { includeDoc: true });
     }
-    return dbOk(res, Object.assign({}, proj, { current }));
+    return dbOk(res, Object.assign({}, opened, { current }));
   }
   if (m === 'PATCH') {
     const body = await dbReadJson(req);
@@ -675,10 +689,14 @@ async function dbSnapshots(req, res, u, seg) {
     if (m === 'POST') {
       const body = await dbReadJson(req, DB_MAX_JSON_BODY);
       const key = req.headers['idempotency-key'];
-      const r = repo.withIdempotency(key, 'POST', u.pathname, () => ({
-        status: 200,
-        body: { code: 0, msg: 'success', data: repo.createSnapshot(snapshotInput(body)) },
-      }));
+      const r = repo.withIdempotency(key, 'POST', u.pathname, () => {
+        const data = repo.createSnapshot(snapshotInput(body));
+        return {
+          status: 200,
+          /* warnings 透传（总册 §3.3：超限标签 / 超长标签 / title 截断 …），前端据此提示用户 */
+          body: { code: 0, msg: 'success', data, warnings: data.warnings || [] },
+        };
+      });
       return json(res, r.status, r.body);
     }
     throw httpErr(10002, '不支持的方法：' + m, 405);
@@ -760,9 +778,10 @@ async function dbSnapshots(req, res, u, seg) {
   }
   if (m === 'PATCH') {
     const body = await dbReadJson(req);
-    return dbOk(res, repo.patchSnapshot(id, {
+    const data = repo.patchSnapshot(id, {
       name: body.name, note: body.note, tags: body.tags, pinned: body.pinned,
-    }));
+    });
+    return json(res, 200, { code: 0, msg: 'success', data, warnings: data.warnings || [] });
   }
   if (m === 'DELETE') {
     const done = repo.deleteSnapshot(id);
