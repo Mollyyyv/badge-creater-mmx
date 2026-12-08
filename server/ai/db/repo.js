@@ -1162,6 +1162,17 @@ function createRepo(db, opts) {
     return rows.some(r => Number(r.bytes) === n);
   }
 
+  /**
+   * 复活的收尾（I3）：文件已按这一行的 file_name 写回 → 把状态翻回 ok。
+   * 顺手把漂移过的 bytes / mime 对齐（内容以本次落盘的 buffer 为准），否则下次去重
+   * 按 bytes 比对会找不到它，又多出一行/一个文件。sha 未变才刷新（防并发改行）。
+   */
+  function refreshAssetRow(id, sha, mime, buffer) {
+    runSql("UPDATE assets SET file_state = 'ok' WHERE id = ?", id);
+    runSql('UPDATE assets SET bytes = ?, mime = ? WHERE id = ? AND sha256 = ?',
+      buffer.length, mime, id, sha);
+  }
+
   function putAsset(input) {
     const i = input || {};
     /* 步骤 1：sha256 */
@@ -1178,20 +1189,28 @@ function createRepo(db, opts) {
     /* 步骤 2：内容寻址去重（比对 bytes；text-image 不参与唯一索引，每次都新行） */
     if (source !== 'text-image') {
       const same = getAll("SELECT * FROM assets WHERE sha256 = ? AND source <> 'text-image'", sha);
-      const hit = same.find(r => Number(r.bytes) === buffer.length && r.file_state !== 'missing');
+      /* file_state='missing' 的行也要参与：跳过它就会去 INSERT、撞 uq_assets_sha，
+       * 再把刚写的文件删掉并返回那个死行 —— 调用方拿到的 id 永远 410，等于丢图（I3）。 */
+      const hit = same.find(r => Number(r.bytes) === buffer.length);
       if (hit) {
         const name = safeRelName(hit.file_name);
         const abs = name ? path.join(imagesDir(), name) : null;
         let exists = false;
         if (abs) { try { exists = fs.statSync(abs).isFile(); } catch (e) { exists = false; } }
-        if (exists) return toAsset(hit);
+        if (exists && hit.file_state !== 'missing') return toAsset(hit);
+        if (exists) {
+          /* 盘上文件其实在（只是行被标过 missing）：只把状态翻回来，不重写文件 */
+          runSql("UPDATE assets SET file_state = 'ok' WHERE id = ?", hit.id);
+          return Object.assign(toAsset(get1('SELECT * FROM assets WHERE id = ?', hit.id)), { revived: true });
+        }
         /* 行在、文件没（被手工删除 / 迁移中断）：用**同一行同一 id** 把文件重写回去。
          * 绝不能返回「去重命中」的死素材 —— 前端拿到 id 打开就是 410，等于丢图（I3）。 */
         if (name) {
           try {
             writeAtomic(imagesDir(), name, buffer);
-            runSql("UPDATE assets SET file_state = 'ok' WHERE id = ?", hit.id);
-            return toAsset(get1('SELECT * FROM assets WHERE id = ?', hit.id));
+            refreshAssetRow(hit.id, sha, i.mime, buffer);
+            console.warn('[repo] 素材文件缺失，已按原 id 复活（不丢图）：' + hit.id);
+            return Object.assign(toAsset(get1('SELECT * FROM assets WHERE id = ?', hit.id)), { revived: true });
           } catch (e) {
             console.warn('[repo] 去重命中但原文件缺失且重写失败，改走新素材：' + (e && e.message));
           }
@@ -1215,10 +1234,30 @@ function createRepo(db, opts) {
         ' file_state, hidden, generation_id, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
         id, sha, i.mime, buffer.length, width, height, source, fileName, null, 'ok', 0, generationId, iso(now()));
     } catch (e) {
+      /* 撞 uq_assets_sha：并发写入同图（或那一行刚好是 missing 没走到复活分支）。
+       * 删的只能是**我们自己**刚写的这份；规范文件（那一行的 file_name）不在时，
+       * 按同一行同一 id 写回并翻 ok —— 绝不删掉新字节再返回一个文件不存在的死行（I3）。 */
       removeQuietly(abs);
       const again = getAll("SELECT * FROM assets WHERE sha256 = ? AND source <> 'text-image'", sha)
         .find(r => Number(r.bytes) === buffer.length);
-      if (again) return toAsset(again); // 撞 uq_assets_sha：并发写入同图
+      if (again) {
+        const canonName = safeRelName(again.file_name);
+        const canonAbs = canonName ? path.join(imagesDir(), canonName) : null;
+        let canonOk = false;
+        if (canonAbs) { try { canonOk = fs.statSync(canonAbs).isFile(); } catch (e2) { canonOk = false; } }
+        if (canonOk && again.file_state !== 'missing') return toAsset(again);
+        if (canonName) {
+          try {
+            writeAtomic(imagesDir(), canonName, buffer);
+            refreshAssetRow(again.id, sha, i.mime, buffer);
+            console.warn('[repo] 唯一索引冲突但素材文件缺失，已按原 id 复活（不丢图）：' + again.id);
+            return Object.assign(toAsset(get1('SELECT * FROM assets WHERE id = ?', again.id)), { revived: true });
+          } catch (e3) {
+            console.warn('[repo] 唯一索引冲突且复活失败（' + again.id + '）：' + (e3 && (e3.msg || e3.message)));
+          }
+        }
+        return toAsset(again);
+      }
       throw asStoreError(e, '写入素材记录失败');
     }
 

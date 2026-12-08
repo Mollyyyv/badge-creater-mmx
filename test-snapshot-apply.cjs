@@ -381,6 +381,41 @@ function restore(doc, defs, opts) {
   ok(capE.patterns[0].fill.color === '#123456', '5-3 fill.color 往返保留');
 
   /* ================================================================
+   * 5b. 保存前预校验（I3-M2）：regions 坏掉只是降级，不许冒充「缺原文」拒存；
+   *     真缺原文（doc 里 svgSha256 不是合法摘要）仍然必须拒存。
+   * 守护：把 snapshot-doc 里 regions 的 dropped 前缀改回 /^patterns\[/ 能命中的形态，
+   *       或把 main.js 的判定放宽成任何 patterns[…] 都拒，下面的 5b-2/5b-4 立刻红。
+   * ================================================================ */
+  {
+    const regDoc = mkDoc([A]);
+    regDoc.patterns[0].regions = 'nope';
+    regDoc.patterns[0].extraUnknownField = 1;   // 未知字段也会进 dropped（patterns[0].extraUnknownField）
+    const issuesReg = NS.validateSnapshotDoc(regDoc);
+    deep(issuesReg, [], '5b-1 regions 不是数组 + 未知字段：保存预校验不报「缺原文」（实际 ' + JSON.stringify(issuesReg) + '）');
+    const regDoc2 = mkDoc([A]);
+    regDoc2.patterns[0].regions = [null, 42, { id: 'r-ok' }];
+    const issuesReg2 = NS.validateSnapshotDoc(regDoc2);
+    deep(issuesReg2, [], '5b-2 regions 里有非对象项：仍然可保存（实际 ' + JSON.stringify(issuesReg2) + '）');
+    const upReg = SD.upgradeDoc(regDoc2);
+    ok(upReg.warnings.some(w => /regions\[0\] 不是对象/.test(w)), '5b-3 regions 降级仍然留痕 warning（不静默）');
+
+    const noSha = mkDoc([A]);
+    noSha.patterns[0].svgSha256 = null;
+    const issuesNoSha = NS.validateSnapshotDoc(noSha);
+    includes(issuesNoSha, '缺原文', '5b-4 真缺原文（svgSha256 为 null）仍然拒绝保存');
+    includes(issuesNoSha, '拒绝保存', '5b-4b 拒绝文案点名「拒绝保存」');
+
+    const badSha = mkDoc([A]);
+    badSha.patterns[0].svgSha256 = 'not-a-hash';
+    const issuesBadSha = NS.validateSnapshotDoc(badSha);
+    includes(issuesBadSha, '缺原文', '5b-5 非法 svgSha256 仍拒绝保存');
+
+    const upNoSrc = SD.upgradeDoc(noSha);
+    ok(upNoSrc.dropped.indexOf('patterns[0]') >= 0, '5b-6 缺原文在 dropped 里留下 patterns[0]（拒存依据仍在）');
+    ok(NS.validateSnapshotDoc(mkDoc([A])).length === 0, '5b-7 正常文档预校验无问题（回归）');
+  }
+
+  /* ================================================================
    * 6. addPattern / removePattern 可撤销（S7）
    * ================================================================ */
   restore(mkDoc([A]), [A]);

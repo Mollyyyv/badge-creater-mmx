@@ -678,7 +678,9 @@
         }
       });
       if (Array.isArray(doc.textLayers) && doc.textLayers.length > 50) issues.push('文本层超过 50 层');
-      if (up.dropped.some(d => /^patterns\[/.test(String(d)))) issues.push('有图案缺原文，拒绝保存以免丢图');
+      /* 只认「整条图案被丢」这一种：dropped 里的缺原文标记精确是 patterns[i]（不带子路径）。
+       * patterns[i].regions… / patterns[i].未知字段 只是降级丢弃，不能冒充缺原文拒存（I3-M2）。 */
+      if (up.dropped.some(d => /^patterns\[\d+\]$/.test(String(d)))) issues.push('有图案缺原文，拒绝保存以免丢图');
     } catch (e) {
       issues.push(e.message || String(e));
     }
@@ -5757,6 +5759,8 @@
   /* 快照文档的采集 / 还原（纯函数面：P3 项目切换可直接复用，不读网络、不弹窗） */
   NS.captureProjectDoc = captureProjectDoc;
   NS.restoreProjectDoc = restoreProjectDoc;
+  /* 保存前预校验（纯函数，不读写网络）：测试要能直接断言「哪种文档被拒存」 */
+  NS.validateSnapshotDoc = validateSnapshotDoc;
   NS.lightDirFromPointer = (px, py) => NS.lighting.lightDirFromPointer(px, py);
   NS.exportExtent = exportExtent;
   /* 导出配方与相机模型的只读出口（回归脚本 / 控制台用） */

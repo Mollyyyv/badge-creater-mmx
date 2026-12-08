@@ -223,6 +223,33 @@ ok(!!verErr && /升级客户端/.test(verErr.message), 'B39 错误文案提示�
   ok(!up8.warnings.some(w => /renderMode 非法/.test(w)), 'B45 合法值不产生 warning');
 }
 
+/* ---------- B46：regions 的丢弃不许冒充「图案缺原文」 ----------
+ * main.js 保存前预校验用 /^patterns\[/ 判定「有图案缺原文 → 拒绝保存」。
+ * regions 被丢弃（非数组 / 项不是对象）只是静默降级，文档本来就能存；
+ * 若它也被写成 patterns[i]… 前缀，导入旧文档时会被误判成缺原文而拒存（I3-M2）。
+ * 守护：把 regions 的丢弃改成 'patterns[i]…' 形式（或把主判断改回宽松前缀），下面立刻红。 */
+{
+  const up9 = SD.upgradeDoc({
+    patterns: [{ id: 'pat-reg', svgText: svgA, regions: [null, 42, { id: 'r-ok' }] }],
+  });
+  ok(up9.warnings.some(w => /regions\[0\] 不是对象/.test(w)), 'B46 regions 非法项仍留痕 warning');
+  eq(up9.doc.patterns[0].regions.length, 1, 'B46 regions 只保留合法项');
+  const droppedRegions = up9.dropped.filter(d => /regions/.test(String(d)));
+  ok(droppedRegions.length >= 1, 'B46 regions 丢弃位置仍进 dropped（警告可读）');
+  ok(droppedRegions.every(d => /^patterns\[\d+\]\.regions(\[\d+\])?$/.test(String(d))),
+    'B46 regions 的 dropped 位置写成 patterns[i].regions… 形态');
+  ok(droppedRegions.every(d => !/^patterns\[\d+\]$/.test(String(d)) && !/缺原文/.test(String(d))),
+    'B46 regions 的 dropped 不带「缺原文」标记（不会被当成缺原文）');
+  /* 真缺原文的丢弃位置必须保留可识别形态（靠它拒存） */
+  const up10 = SD.upgradeDoc({ patterns: [{ id: 'pat-nosrc', name: 'x.svg' }] });
+  ok(up10.dropped.indexOf('patterns[0]') >= 0, 'B46 真缺原文仍在 dropped 里留下 patterns[0]（拒存依据）');
+  ok(!up10.dropped.some(d => /regions/.test(String(d))), 'B46 真缺原文不产生 regions 丢弃项');
+  /* 带 hash 但 regions 全坏 → 文档照样升级成功、图案还在 */
+  const up11 = SD.upgradeDoc({ patterns: [{ id: 'pat-reg2', svgText: svgA, regions: 'nope' }] });
+  eq(up11.doc.patterns.length, 1, 'B46 regions 坏掉不影响图案入档');
+  eq(up11.doc.patterns[0].svgSha256, sha(svgA), 'B46 regions 坏掉时原文摘要照常写入');
+}
+
 /* ================================================================
  * C. normalizeFillColor：spec-02 §2.3 的 6 类输入
  * ================================================================ */

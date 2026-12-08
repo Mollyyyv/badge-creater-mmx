@@ -468,6 +468,9 @@
     /* 没有原文 = 不可还原。留下它只会在还原时静默少画一个图案（spec-02 结论 2）。 */
     if (!svgSha) {
       warnings.push('图案 ' + id + ' 缺原文，已跳过');
+      /* 「缺原文」的唯一标记：整条 patterns[i]（不带子路径）。
+       * main.js 保存前预校验只认这一种；下面的 regions / 未知字段都是图案内部的降级丢弃，
+       * 绝不能写成同形前缀，否则导入旧文档会被误判成缺原文而拒存（I3-M2）。 */
       dropped.push('patterns[' + index + ']');
       return null;
     }

@@ -529,6 +529,74 @@ ok(ds.thumbBytes > 0, 'diskStats.thumbBytes 汇总 thumbs/');
 ok(ds.count >= 1, 'diskStats.count = images 目录文件数');
 ok(ds.free === null || (typeof ds.free === 'number' && ds.free > 0), 'diskStats.free 为正数或 null（未知），绝不返回 0 冒充「已满」');
 
+/* ---------- 7b. I3 修复：file_state='missing' 的行必须能复活（同一个 id、同一行） ----------
+ * 变异守护：把 putAsset 去重条件改回 `r.file_state !== 'missing'`（或删掉 revived 分支），
+ * 下面三组断言立刻红：missing 行被跳过 → 新 INSERT 撞 uq_assets_sha → 刚写的文件被删、
+ * 返回死行，images/ 为空、真图丢失。 */
+{
+  const IMG2 = Buffer.from('ffd8ffd8ffd8revive-i3-0001', 'utf8');   // 与 IMG 不同 → 新 sha
+  const sha2 = sha(IMG2.toString('latin1'));
+  const a1 = repo.putAsset({ buffer: IMG2, mime: 'image/jpeg', source: 'generated' });
+  const aName = q1('SELECT file_name FROM assets WHERE id=?', a1.id).file_name;
+  const aAbs = path.join(workDir, 'images', aName);
+  ok(fs.existsSync(aAbs), 'I3-revive 夹具：首次落盘');
+  eq(a1.revived === undefined || a1.revived === false, true, 'I3-revive 首次上传不算复活（revived 假值）');
+
+  /* 真「文件被删 + 读过一次」→ getAsset 把 file_state 惰性写成 missing */
+  fs.unlinkSync(aAbs);
+  eq(repo.getAsset(a1.id).fileState, 'missing', 'I3-revive 夹具：读一次后 file_state=missing');
+  eq(q1('SELECT file_state FROM assets WHERE id=?', a1.id).file_state, 'missing', 'I3-revive 夹具：库里确实是 missing');
+
+  const a2 = repo.putAsset({ buffer: IMG2, mime: 'image/jpeg', source: 'generated' });
+  eq(a2.id, a1.id, 'I3-revive 复活返回同一个 id（不新建行）');
+  eq(a2.fileState, 'ok', 'I3-revive 复活后 fileState=ok（不再 410）');
+  eq(a2.revived, true, 'I3-revive 复活时 meta.revived=true（调用方知道这是复活的死素材）');
+  eq(q1('SELECT file_state FROM assets WHERE id=?', a1.id).file_state, 'ok', 'I3-revive 库里 file_state 翻回 ok');
+  ok(fs.existsSync(aAbs), 'I3-revive 原文件按同一 file_name 写回');
+  ok(fs.existsSync(aAbs) && fs.readFileSync(aAbs).equals(IMG2), 'I3-revive 写回内容逐字节一致');
+  eq(q1('SELECT count(*) AS n FROM assets WHERE sha256=? AND source<>\'text-image\'', sha2).n, 1,
+    'I3-revive 该 sha 在 assets 里仍只有 1 行');
+  eq(repo.getAsset(a1.id).fileState, 'ok', 'I3-revive 复活后用 GET 路径读到 ok');
+  /* 返回的必须是能真读到字节的素材（不是 410 死 id） */
+  {
+    const got = repo.getAsset(a2.id);
+    ok(!!got && got.absPath && fs.existsSync(got.absPath) && fs.readFileSync(got.absPath).equals(IMG2),
+      'I3-revive 返回的 id 真能取出图片字节');
+  }
+
+  /* 行 file_name 被手工改坏（指向不存在的名字）且已被标 missing → 仍然要服务出字节 */
+  const IMG3 = Buffer.from('png-missing-edited-name-0003', 'utf8');
+  const b1 = repo.putAsset({ buffer: IMG3, mime: 'image/png', source: 'generated' });
+  fs.unlinkSync(path.join(workDir, 'images', q1('SELECT file_name FROM assets WHERE id=?', b1.id).file_name));
+  repo.getAsset(b1.id);
+  handle.prepare('UPDATE assets SET file_name = ? WHERE id = ?').run(b1.id + '-hand-edited.bin', b1.id);
+  const b2 = repo.putAsset({ buffer: IMG3, mime: 'image/png', source: 'generated' });
+  eq(b2.id, b1.id, 'I3-revive file_name 被改过仍复用同一 id');
+  eq(b2.revived, true, 'I3-revive file_name 被改过的行也走复活分支');
+  const b3 = repo.getAsset(b2.id);
+  eq(b3 && b3.fileState, 'ok', 'I3-revive file_name 被改过后 fileState=ok');
+  ok(!!b3 && fs.existsSync(b3.absPath) && fs.readFileSync(b3.absPath).equals(IMG3),
+    'I3-revive file_name 被改过后仍真的服务出字节');
+  eq(q1('SELECT count(*) AS n FROM assets WHERE sha256=? AND source<>\'text-image\'', sha(IMG3.toString('latin1'))).n, 1,
+    'I3-revive file_name 被改过的场景也没有多出第二行');
+
+  /* 无回归：文件还在时，第二次 putAsset 原样去重，不重写文件（mtime / ino 不变，revived 假） */
+  const IMG4 = Buffer.from('png-dedupe-no-rewrite-0004', 'utf8');
+  const c1 = repo.putAsset({ buffer: IMG4, mime: 'image/png', source: 'generated' });
+  const cAbs = path.join(workDir, 'images', q1('SELECT file_name FROM assets WHERE id=?', c1.id).file_name);
+  const stBefore = fs.statSync(cAbs);
+  const past = new Date(Date.now() - 3600 * 1000);
+  fs.utimesSync(cAbs, past, past);
+  const stMark = fs.statSync(cAbs);
+  const c2 = repo.putAsset({ buffer: IMG4, mime: 'image/png', source: 'uploaded' });
+  const stAfter = fs.statSync(cAbs);
+  eq(c2.id, c1.id, 'I3-revive 无回归：文件在时同 sha 仍返回同一 id');
+  eq(!!c2.revived, false, 'I3-revive 无回归：正常去重不标 revived');
+  eq(stAfter.mtimeMs, stMark.mtimeMs, 'I3-revive 无回归：正常去重不重写文件（mtime 不变）');
+  ok(stAfter.ino === stMark.ino && stAfter.size === stMark.size, 'I3-revive 无回归：文件未被替换');
+  eq(repo.getAsset(c1.id).fileState, 'ok', 'I3-revive 无回归：去重后仍 ok');
+}
+
 /* ---------- 8. withIdempotency ---------- */
 let calls = 0;
 const body = { name: '中文 🎉 "quoted"', n: 1, arr: [1, 2, 3] };
