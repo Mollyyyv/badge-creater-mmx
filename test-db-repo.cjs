@@ -485,7 +485,7 @@ ok(ds.dbBytes > 0, 'diskStats.dbBytes > 0');
 ok(ds.imageBytes >= big.length, 'diskStats.imageBytes 汇总 images/');
 ok(ds.thumbBytes > 0, 'diskStats.thumbBytes 汇总 thumbs/');
 ok(ds.count >= 1, 'diskStats.count = images 目录文件数');
-ok(typeof ds.free === 'number' && ds.free > 0, 'diskStats.free');
+ok(ds.free === null || (typeof ds.free === 'number' && ds.free > 0), 'diskStats.free 为正数或 null（未知），绝不返回 0 冒充「已满」');
 
 /* ---------- 8. withIdempotency ---------- */
 let calls = 0;

@@ -909,12 +909,15 @@ function createRepo(db, opts) {
     const dbBytes = dirBytes(dir, n => dbFiles.indexOf(n) >= 0).bytes;
     const img = dirBytes(imagesDir(), n => /\.tmp$/.test(n) === false);
     const thm = dirBytes(thumbsDir(), n => /\.tmp$/.test(n) === false);
-    let free = 0;
+    /* free = 0 会被调用方误判成「磁盘已满」；statfs 失败时用 null 表示「未知」，
+     * 调用方（P0-3 空间保护）必须判类型再比较，不得把未知当 0。 */
+    let free = null;
     try {
       const st = fs.statfsSync(dir);
       free = Number(st.bavail) * Number(st.bsize);
+      if (!Number.isFinite(free) || free < 0) free = null;
     } catch (e) {
-      free = 0;
+      free = null;
     }
     return {
       dbBytes,
