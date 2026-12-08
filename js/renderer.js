@@ -58,6 +58,7 @@
   let fillCursorMode = null;  /* 工具光标：null | 'fill' | 'eyedropper'（与 fillMode 门控解耦） */
   let onContextMenu = null;   /* 画布右键回调（main 注入；只做填色态下的取色） */
   let lastWrapW = 0;          /* 上次已知的容器尺寸（resize 时按比例保持用户视角） */
+  let wrapObserver = null;    /* ResizeObserver：监听画布容器自身尺寸变化（侧栏折叠等） */
   let lastWrapH = 0;
   let fitRetry = 0;           /* 容器未布局时的 fit 重试句柄 */
   let showPattern = true;
@@ -390,6 +391,18 @@
     view.style.cursor = idleCursor();
     view.addEventListener('dblclick', () => fit());
     window.addEventListener('resize', onResize);
+    /* 容器尺寸监听（2026-12-08 修复「打开快照侧栏后操作画布，画面被挤压变形」）：
+     * 侧栏折叠/展开改的是**画布容器**尺寸，窗口尺寸没变，所以 window.resize 不会触发；
+     * 此时 canvas 像素尺寸仍是旧的，浏览器把旧画面拉伸到新容器上 —— 看起来就是挤压变形。
+     * ResizeObserver 直接盯容器，任何布局引起的尺寸变化都能兜住。 */
+    try {
+      if (typeof ResizeObserver === 'function') {
+        wrapObserver = new ResizeObserver(onWrapResize);
+        wrapObserver.observe(wrapEl);
+      }
+    } catch (e) {
+      console.warn('[renderer] 容器尺寸监听不可用（回退为仅监听 window.resize）：' + ((e && e.message) || e));
+    }
 
     t0 = performance.now();
     app.ticker.add(tick);
@@ -424,6 +437,17 @@
     lastWrapW = wrapEl.clientWidth;
     lastWrapH = wrapEl.clientHeight;
     updateAa();
+  }
+
+  /* 容器自身尺寸变化（侧栏折叠/展开、面板拖动等布局变化，window 尺寸不变）。
+   * 只在「尺寸真的变了」时才走 onResize：ResizeObserver 在首帧、滚动条出现等场景
+   * 也会回调，无条件重设会导致反复 fit / 画面抖动。 */
+  function onWrapResize(entries) {
+    if (!app || !wrapEl) return;
+    const w = Math.max(1, wrapEl.clientWidth);
+    const h = Math.max(1, wrapEl.clientHeight);
+    if (w === lastWrapW && h === lastWrapH) return;   // 尺寸未变：什么都不做
+    onResize();
   }
 
   function sizeSprites() {
