@@ -996,11 +996,26 @@ void main() {
             </select>
           </div>
           <div class="ai-field">
-            <textarea id="ai-prompt" rows="3" maxlength="120" placeholder="描述徽章图案，例如：五角星、盾牌、麦穗、公安纹样"></textarea>
+            <div class="ai-prompt-title">只需写主体与状态 · 系统自动补全画面约束</div>
+            <textarea id="ai-prompt" rows="3" maxlength="200" placeholder="只写画什么：主体 + 状态，如「一册打开的书，右页翻起」"></textarea>
             <div class="ai-field-foot">
-              <span class="hint">主体先说，系统自动补黑白线稿约束（不画外框/文字）。</span>
-              <span class="ai-count" id="ai-prompt-count">0/120</span>
+              <span class="hint">主体先说，系统自动补线稿/构图/线宽/黑白约束</span>
+              <span class="ai-count" id="ai-prompt-count">0/200</span>
             </div>
+            <div class="ai-repeat-hint" id="ai-repeat-hint" hidden></div>
+            <details class="ai-no-repeat" id="ai-no-repeat">
+              <summary>不用再写（系统已内置）</summary>
+              <ol>
+                <li><b>风格</b>：黑白硬边线稿、无灰阶、可矢量化</li>
+                <li><b>构图</b>：1:1 画布、主体居中、占画 60%–70%</li>
+                <li><b>留白</b>：四边均匀、每边 ≥4%</li>
+                <li><b>线宽</b>：外轮廓粗、内部细、状态线加粗</li>
+                <li><b>黑白色块</b>：大面积留白、纯黑块 ≤15%</li>
+                <li><b>禁止项</b>：彩色、文字字母数字、外框圆框、背景场景、灰阶阴影、材质质感</li>
+                <li><b>画布</b>：1:1 方形、1024 或 2048（在「图像尺寸」选）</li>
+              </ol>
+              <p class="ai-no-repeat-foot">建议写法：主体 + 状态 + 相对位置，如「盾牌，中央五角星，两侧麦穗环绕」。</p>
+            </details>
           </div>
           <div class="ctrl-row">
             <span class="lbl">图像尺寸</span>
@@ -1009,10 +1024,11 @@ void main() {
               <option value="2048x2048">2048 × 2048（较慢）</option>
             </select>
           </div>
-          <details class="sec sub" id="ai-advanced">
+          <details class="sec sub" id="ai-advanced" open>
             <summary>高级参数</summary>
             <div class="sec-body">
               <div id="ai-batch-slider"></div>
+              <div class="ai-batch-note" id="ai-batch-note" hidden></div>
               <div class="ctrl-row">
                 <span class="lbl">细节程度</span>
                 <div class="seg sub-seg ai-detail" id="ai-detail-seg">
@@ -1042,6 +1058,16 @@ void main() {
           <div class="ai-banner" id="ai-banner" hidden>内置示例，非真实生成</div>
           <div class="ai-status" id="ai-status">模型：— · 今日 0 次 · 剩余 — · 上次 —</div>
           <div class="ai-results" id="ai-results"></div>
+          <details class="sec sub ai-prefs" id="ai-prefs">
+            <summary>审美画像<span class="unit-hint" id="ai-prefs-badge">暂无记录</span></summary>
+            <div class="sec-body">
+              <p class="hint">只影响出图方向（提示词），不影响材质、光照与渲染参数。</p>
+              <div class="ai-prefs-list" id="ai-prefs-list"></div>
+              <div class="btn-row">
+                <button class="btn" type="button" id="ai-prefs-reset" hidden>清空画像</button>
+              </div>
+            </div>
+          </details>
         </div>
       </details>
 
@@ -1721,6 +1747,7 @@ window.__bootScriptError = (function () {
 <script src="js/palettes.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/colorize.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/ui.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/ai-repeat.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/ai.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/materials-library.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/pattern-overlay.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>

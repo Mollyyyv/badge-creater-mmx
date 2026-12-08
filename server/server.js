@@ -25,11 +25,13 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { assemblePrompt, PROMPT_LIMITS } = require('./ai/prompt');
+const { assemblePrompt, assemblePromptV2, PROMPT_LIMITS, PROMPT_VERSION, DUPLICATE_TERMS } = require('./ai/prompt');
 const { callProvider, pickProvider, isConfigured, DEFAULTS } = require('./ai/providers');
 const { createStore } = require('./ai/store');
 const { validate } = require('./ai/validate');
 const { run: runVectorize } = require('./ai/vectorize');
+const variants = require('./ai/variants');
+const { createPrefs, AXIS_ORDER } = require('./ai/prefs');
 
 const ROOT = path.resolve(__dirname, '..');
 const PORT = Number(process.env.PORT || 8080);
@@ -153,6 +155,16 @@ function consumeQuota(n) {
 const aiStore = createStore();
 aiStore.cleanup();
 
+/* ---------- 审美画像（选择 → 轴得分 → 【偏好】段；只影响提示词） ---------- */
+const aiPrefs = createPrefs();
+
+/* 生成一个分组 id（前端未传或格式非法时使用） */
+function makeGroupId() {
+  return 'grp_' + Date.now().toString(36) + '_' + require('crypto').randomBytes(3).toString('hex');
+}
+
+const GROUP_ID_RE = /^grp_[a-z0-9]+_[a-z0-9]{6}$/;
+
 /* ---------- 矢量化（Otsu / 反相 / 预设，见 ai/vectorize.js） ---------- */
 
 /* ---------- 文生图主流程 ---------- */
@@ -162,7 +174,17 @@ async function text2image(req, res) {
   const model = String(payload.model || '');
   const size = String(payload.size || '');
   const detail = payload.detail == null ? 'standard' : String(payload.detail);
-  const batchRequested = Number(payload.batch) || 1;
+
+  /* 批量语义：batch 1–4，variantIndex 0..batch-1；越界 clamp 并标记 batch_clamped */
+  let batch = Math.trunc(Number(payload.batch) || 1);
+  let clamped = false;
+  if (!Number.isFinite(batch) || batch < 1) { batch = 1; if (Number(payload.batch) !== 1) clamped = true; }
+  if (batch > variants.MAX_VARIANTS) { batch = variants.MAX_VARIANTS; clamped = true; }
+  let variantIndex = Math.trunc(Number(payload.variantIndex) || 0);
+  if (!Number.isFinite(variantIndex) || variantIndex < 0) { variantIndex = 0; clamped = true; }
+  if (variantIndex > batch - 1) { variantIndex = batch - 1; clamped = true; }
+  const groupRaw = String(payload.groupId || '');
+  const groupId = GROUP_ID_RE.test(groupRaw) ? groupRaw : makeGroupId();
 
   if (size !== '1024x1024' && size !== '2048x2048') {
     return json(res, 400, { code: 10005, msg: '仅支持 1024x1024 / 2048x2048' });
@@ -170,7 +192,20 @@ async function text2image(req, res) {
 
   try {
     const { active, model: modelName } = pickProvider(model, config);
-    const promptUsed = assemblePrompt(active, { prompt: payload.prompt, detail });
+
+    /* 变体计划：纯函数，同一 (batch, prefs, detail) 必得同一计划，保证 variantIndex 可复现 */
+    const prefsSummary = aiPrefs.summary();
+    const planList = variants.plan({ count: batch, prefs: prefsSummary, detail });
+    const variant = planList[Math.min(variantIndex, Math.max(0, planList.length - 1))] || null;
+    const prefPhrases = variants.preferencePhrases(prefsSummary);
+
+    const promptUsed = assemblePromptV2({
+      prompt: payload.prompt,
+      detail,
+      variant,
+      prefsApplied: prefsSummary.applied,
+      prefPhrases,
+    });
 
     const q = quotaInfo();
     if (q.remain <= 0) {
@@ -191,6 +226,10 @@ async function text2image(req, res) {
         prompt_used: promptUsed,
         size,
         detail,
+        group_id: groupId,
+        variant_id: variant ? variant.id : '',
+        variant_label: variant ? variant.label : '',
+        axes: variant ? variant.axes : [],
         is_valid: valid.is_valid,
         color_ratio: valid.color_ratio,
         note: valid.note,
@@ -207,7 +246,11 @@ async function text2image(req, res) {
       fallback: false,
       elapsed_ms: Date.now() - t0,
       prompt_used: promptUsed,
-      batch_ignored: batchRequested > 1,
+      variant,
+      group_id: groupId,
+      batch_clamped: clamped,
+      batch_ignored: false, // 兼容字段：批量已真实生效，恒为 false（P3 删除）
+      prefs_applied: prefsSummary.applied,
       data: [saved],
       quota: quotaInfo(),
     });
@@ -215,7 +258,72 @@ async function text2image(req, res) {
     const code = (err && err.code) || 10003;
     const msg = (err && err.msg) || (err && err.message) || '上游调用失败';
     const http = (err && err.http) || (code === 10001 ? 429 : code === 10002 ? 400 : code === 10005 ? 400 : code === 10004 ? 422 : 502);
-    json(res, http, { code, msg, quota: quotaInfo() });
+    const body = { code, msg, quota: quotaInfo() };
+    /* 已归类的上游错误：附带上游原文与归类码，前端可「查看上游原文」 */
+    if (err && err.raw) { body.raw = String(err.raw); body.upstream_code = String(err.upstreamCode || ''); }
+    json(res, http, body);
+  }
+}
+
+/* ---------- 首选（选择最满意一张） → 画像 ---------- */
+async function preferImage(req, res) {
+  try {
+    const payload = await readJsonBody(req);
+    const imageId = String(payload.imageId || '');
+    if (!imageId) return json(res, 400, { code: 10002, msg: '缺少 imageId' });
+    const img = aiStore.get(imageId);
+    if (!img) return json(res, 404, { code: 10004, msg: '图片不存在或已过期' });
+    const rec = img.record;
+    const groupId = String(payload.groupId || rec.group_id || '');
+
+    /* 同组旧首选取消 */
+    if (groupId) {
+      for (const meta of aiStore.list(50)) {
+        if (meta.group_id !== groupId || !meta.preferred || meta.id === imageId) continue;
+        try { aiStore.patch(meta.id, { preferred: false }); } catch (e) { console.warn('[prefs] 取消旧首选失败：', e.message); }
+      }
+    }
+    /* 新首选落盘（失败不阻断画像） */
+    let updated = null;
+    try { updated = aiStore.patch(imageId, { preferred: true }); } catch (e) { console.warn('[prefs] 写入首选失败：', e.message); }
+
+    /* 同组其他图作为弱负样本 */
+    const chosenAxes = Array.isArray(rec.axes) ? rec.axes : [];
+    const siblings = groupId
+      ? aiStore.list(50).filter(m => m.group_id === groupId && m.id !== imageId)
+      : [];
+    const result = aiPrefs.record({
+      group_id: groupId,
+      chosen: { id: imageId, group_id: groupId, variant_id: rec.variant_id || '', axes: chosenAxes },
+      siblings,
+    });
+
+    json(res, 200, {
+      code: 0,
+      data: { image: updated || aiStore.list(1).find(m => m.id === imageId) || null, prefs: result.summary },
+      applied: result.summary.applied,
+    });
+  } catch (err) {
+    const code = (err && err.code) || 10003;
+    json(res, code === 10003 ? 500 : 400, { code, msg: (err && err.message) || '偏好保存失败' });
+  }
+}
+
+async function getPrefs(_req, res) {
+  const loaded = aiPrefs.load();
+  json(res, 200, { code: 0, data: aiPrefs.summary(), recovered: !!loaded.recovered });
+}
+
+async function resetPrefs(req, res) {
+  try {
+    const payload = await readJsonBody(req);
+    if (payload.confirm !== true) return json(res, 400, { code: 10002, msg: '需要 confirm:true' });
+    const axis = payload.axis == null ? '' : String(payload.axis);
+    if (axis && !AXIS_ORDER.includes(axis)) return json(res, 400, { code: 10002, msg: '未知审美维度：' + axis });
+    const data = aiPrefs.reset(axis ? { axis } : {});
+    json(res, 200, { code: 0, data });
+  } catch (err) {
+    json(res, 500, { code: (err && err.code) || 10003, msg: (err && err.message) || '画像保存失败' });
   }
 }
 
@@ -344,14 +452,31 @@ const server = http.createServer(async (req, res) => {
       },
       limits: {
         max_prompt: PROMPT_LIMITS.max,
-        max_batch: 2,
+        max_total: PROMPT_LIMITS.maxTotal,
+        max_batch: variants.MAX_VARIANTS,
         sizes: ['1024x1024', '2048x2048'],
       },
-      version: 2,
+      prompts: {
+        version: PROMPT_VERSION,
+        duplicate_terms: DUPLICATE_TERMS.map(t => t.term),
+        duplicate_groups: DUPLICATE_TERMS,
+        axes: Object.keys(variants.VARIANT_AXES),
+      },
+      prefs: { total_choices: aiPrefs.summary().total_choices },
+      version: 3,
     });
   }
   if (p === '/api/ai/text2image' && req.method === 'POST') {
     try { return await text2image(req, res); } catch (e) { return json(res, 400, { code: 10003, msg: e.message }); }
+  }
+  if (p === '/api/ai/prefer' && req.method === 'POST') {
+    return preferImage(req, res);
+  }
+  if (p === '/api/ai/prefs' && req.method === 'GET') {
+    return getPrefs(req, res);
+  }
+  if (p === '/api/ai/prefs/reset' && req.method === 'POST') {
+    return resetPrefs(req, res);
   }
   if (p === '/api/ai/vectorize' && req.method === 'POST') {
     try { return await vectorizeImage(req, res); } catch (e) { return json(res, 400, { code: 10004, msg: e.message }); }

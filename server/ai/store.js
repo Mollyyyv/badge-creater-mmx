@@ -49,6 +49,13 @@ function createStore(opts) {
       color_ratio: rec.color_ratio,
       note: rec.note,
       prompt: rec.prompt,
+      prompt_used: rec.prompt_used || '',
+      /* 变体与分组（2026-12-07 多图方案）；旧 sidecar 缺字段时回空，前端据此降级 */
+      group_id: rec.group_id || '',
+      variant_id: rec.variant_id || '',
+      variant_label: rec.variant_label || '',
+      axes: Array.isArray(rec.axes) ? rec.axes : [],
+      preferred: !!rec.preferred,
       provider: rec.provider,
       model: rec.model,
       size: rec.size,
@@ -142,6 +149,11 @@ function createStore(opts) {
       prompt_used: m.prompt_used || '',
       size: m.size || '',
       detail: m.detail || 'standard',
+      group_id: m.group_id || '',
+      variant_id: m.variant_id || '',
+      variant_label: m.variant_label || '',
+      axes: Array.isArray(m.axes) ? m.axes : [],
+      preferred: !!m.preferred,
       is_valid: m.is_valid == null ? null : !!m.is_valid,
       color_ratio: Number(m.color_ratio) || 0,
       note: m.note || '',
@@ -179,7 +191,34 @@ function createStore(opts) {
       .map(publicMeta);
   }
 
-  return { save, get, list, cleanup, dir, ttlHours, maxFiles, maxBytes };
+  /* 只允许白名单字段更新（优先标记 / 备注），其余字段忽略；返回更新后的 publicMeta 或 null */
+  const PATCHABLE = new Set(['preferred', 'note']);
+
+  function patch(id, fields) {
+    const rec = readRecord(id);
+    if (!rec) return null;
+    const f = fields || {};
+    let changed = false;
+    for (const k of Object.keys(f)) {
+      if (!PATCHABLE.has(k)) continue;
+      if (k === 'preferred') {
+        const v = !!f[k];
+        if (rec.preferred !== v) { rec.preferred = v; changed = true; }
+      } else if (k === 'note') {
+        const v = String(f[k] == null ? '' : f[k]);
+        if (rec.note !== v) { rec.note = v; changed = true; }
+      }
+    }
+    if (changed) {
+      const target = recordPath(id);
+      const tmp = target + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(rec));
+      fs.renameSync(tmp, target);
+    }
+    return publicMeta(rec);
+  }
+
+  return { save, get, list, patch, cleanup, dir, ttlHours, maxFiles, maxBytes };
 }
 
 module.exports = { createStore, ID_RE, DEFAULT_DIR, MAX_IMAGE_BYTES };

@@ -146,6 +146,52 @@ function mockImage(size) {
   return { buffer: renderLineArtPng(0, w, h), mime: 'image/png' };
 }
 
+/* ---------- 上游错误分类（2026-12-08） ----------
+ * 上游（火山方舟等）返回的是英文原文，用户看不懂；欠费/限流/密钥等问题也无法自己判断。
+ * 这里按关键字归类成可操作的中文提示，原文另存 raw，便于排查时展开查看。
+ * 未命中的错误仍然原样透传，避免把未知错误误报成已知问题。 */
+const UPSTREAM_RULES = Object.freeze([
+  {
+    re: /overdue balance|insufficient balance|arrears|balance.*(not enough|insufficient)|欠费|余额不足/i,
+    text: '上游账户欠费：请到火山方舟控制台充值后再试（当前请求未产生图像）',
+    upstreamCode: 'AccountOverdueError',
+  },
+  {
+    re: /authentication|unauthorized|invalid api[\s_-]?key|api key.*(invalid|expired)/i,
+    text: '上游密钥无效或已过期：请检查 server/.env 中的密钥',
+    upstreamCode: 'AuthenticationError',
+  },
+  {
+    re: /rate limit|too many requests|quota exceeded.*per minute|rpm/i,
+    text: '上游限流：请稍后重试，或降低「生成数量」',
+    upstreamCode: 'RateLimitExceeded',
+  },
+  {
+    re: /model.*(not found|not exist|no access|does not exist)|invalid model/i,
+    text: '上游模型不可用：请检查 server/.env 中的模型名，或确认账号已开通该模型',
+    upstreamCode: 'ModelNotFound',
+  },
+  {
+    re: /sensitive|content policy|risk control|违规/i,
+    text: '上游内容审核未通过：请调整图案描述后重试',
+    upstreamCode: 'SensitiveContent',
+  },
+]);
+
+/**
+ * 把上游错误归类成中文可操作提示。
+ * @param {string} raw 上游原文（error.message）
+ * @returns {{text: string, upstreamCode: string, raw: string} | null} 未命中返回 null
+ */
+function classifyUpstreamError(raw) {
+  const msg = String(raw || '');
+  if (!msg) return null;
+  for (const rule of UPSTREAM_RULES) {
+    if (rule.re.test(msg)) return { text: rule.text, upstreamCode: rule.upstreamCode, raw: msg };
+  }
+  return null;
+}
+
 /* ---------- 通用调用 ---------- */
 async function fetchBuffer(url, timeoutMs, fetchImpl) {
   const resp = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
@@ -204,8 +250,16 @@ async function callProvider(opts) {
 
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    const msg = (data && data.error && data.error.message) || resp.statusText || ('HTTP ' + resp.status);
-    throw providerError(10003, '上游错误：' + msg, 502);
+    const raw = (data && data.error && data.error.message) || resp.statusText || ('HTTP ' + resp.status);
+    const known = classifyUpstreamError(raw);
+    if (known) {
+      const e = providerError(10003, known.text, 502);
+      e.raw = known.raw;
+      e.upstreamCode = known.upstreamCode;
+      e.httpStatus = resp.status;
+      throw e;
+    }
+    throw providerError(10003, '上游错误：' + raw, 502);
   }
 
   const items = Array.isArray(data && data.data) ? data.data : [];
@@ -238,4 +292,6 @@ module.exports = {
   mockImage,
   MODEL_TO_PROVIDER,
   DEFAULTS,
+  UPSTREAM_RULES,
+  classifyUpstreamError,
 };

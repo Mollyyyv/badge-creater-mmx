@@ -1,10 +1,14 @@
 /*!
  * ai.js — AI 文生图模块（砺安工作台左侧面板）
- * 链路：提示词输入 → 后端代理逐张生成（mock/doubao/openai）→ 预览校验
+ * 链路：提示词输入 → 后端代理逐张生成（mock/doubao/openai）→ 变体网格 → 选择最满意（画像）
  *       → 后端 vtracer 矢量化（可调阈值）→ 自动载入源文件并触发 SDF 渲染
  *
- * P0 变更：主体前置提示词（后端组装）、逐张批量、取消/计时、模型与额度诚实。
- * 依赖：NS.ui（toast）、handlers.onFile（复用 loadSvg 装载 SVG）
+ * 2026-12-08（提示词体系与多图审美学习）：
+ *  - 提示词只写主体与状态；风格/构图/线宽/用色/禁止/画布由后端 v2 提示词补全（server/ai/prompt.js）；
+ *  - 输入框下方「不用再写」清单 + 实时重复检测（js/ai-repeat.js），只提示不拦截；
+ *  - 生成数量 1–4（默认 2），同一描述每张在构图/线条/比例/装饰/视角/留白上各有侧重（server/ai/variants.js）；
+ *  - 结果按 group_id 分组网格；「设为最满意」→ POST /api/ai/prefer → 审美画像 → 后续提示词【偏好】段。
+ * 依赖：NS.ui（toast）、NS.aiRepeat（detect）、handlers.onFile（复用 loadSvg 装载 SVG）
  */
 (function () {
   'use strict';
@@ -19,11 +23,13 @@
   const PROMPT_KEY = 'badge.aiPrompt';
   const DETAIL_KEY = 'badge.aiDetail';
   const RESULTS_KEY = 'badge.aiResults';
+  const VARIANT_N_KEY = 'badge.aiVariantN';
   const API = '/api/ai';
-  const DEFAULT_LIMITS = { max_prompt: 120, max_batch: 2, sizes: ['1024x1024', '2048x2048'] };
+  const DEFAULT_LIMITS = { max_prompt: 200, max_total: 1000, max_batch: 4, sizes: ['1024x1024', '2048x2048'] };
+  const DEFAULT_VARIANTS = 2;
 
   const ai = {
-    batch: 1,
+    batch: DEFAULT_VARIANTS,
     detail: 'standard',
     results: [],
     generating: false,
@@ -31,11 +37,15 @@
     provider: '',
     configured: null,
     limits: { ...DEFAULT_LIMITS },
+    promptMeta: null,       // status.prompts：{version, duplicate_terms, duplicate_groups, axes}
+    prefs: null,            // PrefsSummary
     controller: null,
     cancelled: false,
     startedAt: 0,
     timer: 0,
     lastElapsed: 0,
+    lastUpstreamError: null,   // {msg, raw}：上一次生成被上游拒绝时保留，直到下次生成开始
+    groupId: '',
   };
 
   function fmtVal(v, step) {
@@ -72,7 +82,11 @@
     num.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); commit(); } });
     row.append(lbl, slider, num);
     parent.appendChild(row);
-    return { row, slider, num, set(v) { const c = snap(v); slider.value = c; num.value = fmtVal(c, cfg.step); last = c; } };
+    return {
+      row, slider, num,
+      set(v) { const c = snap(v); slider.value = c; num.value = fmtVal(c, cfg.step); last = c; },
+      setDisabled(on) { slider.disabled = on; num.disabled = on; },
+    };
   }
 
   /* ---------- 状态与按钮 ---------- */
@@ -90,6 +104,16 @@
     return !ai.configured || ai.configured[sel.value] !== false;
   }
 
+  function maxBatch() { return (ai.limits && ai.limits.max_batch) || DEFAULT_LIMITS.max_batch; }
+  function maxPrompt() { return (ai.limits && ai.limits.max_prompt) || DEFAULT_LIMITS.max_prompt; }
+
+  /* 本次实际要生成几张：受上限与剩余额度约束 */
+  function plannedCount() {
+    let n = Math.max(1, Math.min(maxBatch(), Math.round(ai.batch) || 1));
+    if (ai.quota && typeof ai.quota.remain === 'number') n = Math.min(n, Math.max(0, ai.quota.remain));
+    return n;
+  }
+
   function canGenerate() {
     if (ai.generating) return false;
     if (!selectedConfigured()) return false;
@@ -105,11 +129,17 @@
     }
     const c = $('ai-cancel');
     if (c) c.hidden = !ai.generating;
+    if (batchSlider) batchSlider.setDisabled(ai.generating);
+    syncBatchNote();
   }
 
   function updateStatus() {
     const s = $('ai-status');
     if (!s) return;
+    /* 清除上一轮的上游错误「详情」入口，避免旧报错残留 */
+    for (const child of Array.from(s.childNodes || [])) {
+      if (child && child.className && String(child.className).includes('ai-status-detail')) s.removeChild(child);
+    }
     if (ai.generating) {
       const sec = ((Date.now() - ai.startedAt) / 1000).toFixed(1);
       const remain = ai.quota ? ai.quota.remain : '—';
@@ -122,8 +152,96 @@
     const limit = q ? q.today_limit : '—';
     const remain = q ? q.remain : '—';
     const last = ai.lastElapsed ? ai.lastElapsed.toFixed(1) + 's' : '—';
+    /* 上一次是被上游拒绝的：保留错误提示与「详情」，直到下一次生成开始 */
+    if (ai.lastUpstreamError) {
+      s.classList.add('warn');
+      s.textContent = '上游报错：' + ai.lastUpstreamError.msg;
+      const det = el('button', 'ai-status-detail');
+      det.type = 'button';
+      det.textContent = '详情';
+      det.addEventListener('click', () => openUpstreamDetail(ai.lastUpstreamError.msg, ai.lastUpstreamError.raw));
+      s.appendChild(det);
+      return;
+    }
     s.textContent = `模型：${modelLabel()} · 今日 ${used}/${limit} · 剩余 ${remain} · 上次 ${last}`;
     s.classList.toggle('warn', !!q && q.remain <= 2);
+  }
+
+  /* 上游错误（已归类）：状态行显示中文提示，并给一个「详情」入口查看上游原文。
+   * 归类逻辑在 server/ai/providers.js:classifyUpstreamError，前端只负责呈现。 */
+  function showUpstreamError(msg, raw) {
+    const s = $('ai-status');
+    if (!s || !msg) return;
+    ai.lastUpstreamError = { msg: String(msg), raw: String(raw || '') };
+    s.classList.add('warn');
+    s.textContent = '上游报错：' + msg;
+    const det = el('button', 'ai-status-detail');
+    det.type = 'button';
+    det.textContent = '详情';
+    det.addEventListener('click', () => openUpstreamDetail(ai.lastUpstreamError.msg, ai.lastUpstreamError.raw));
+    s.appendChild(det);
+  }
+
+  function openUpstreamDetail(msg, raw) {
+    const overlay = el('div', 'ai-vmask');
+    overlay.classList.add('show');
+    const modal = el('div', 'ai-vmodal');
+    const title = el('div', 'modal-title');
+    title.textContent = '上游错误详情';
+    const note = el('div', 'ai-vnote');
+    note.textContent = msg || '';
+    const pre = el('pre', 'ai-prompt-pre');
+    pre.textContent = raw || '（上游未返回原文）';
+    const ops = el('div', 'modal-ops');
+    const copy = el('button', 'btn primary');
+    copy.type = 'button';
+    copy.textContent = '复制原文';
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(String(raw || ''));
+        NS.ui.toast('已复制上游原文', 'ok');
+      } catch (e) {
+        NS.ui.toast('复制失败：请手动选择文本复制', 'warn');
+      }
+    });
+    const closeBtn = el('button', 'btn');
+    closeBtn.type = 'button';
+    closeBtn.textContent = '关闭';
+    ops.append(copy, closeBtn);
+    modal.append(title, note, pre, ops);
+    overlay.appendChild(modal);
+    document.body.appendChild(overlay);
+
+    const onKey = e => { if (e.key === 'Escape') close(); };
+    function close() {
+      document.removeEventListener('keydown', onKey);
+      if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+    }
+    overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
+    closeBtn.addEventListener('click', close);
+    document.addEventListener('keydown', onKey);
+  }
+
+  /* 生成数量说明（04-frontend-ux.md §4 文案） */
+  function syncBatchNote() {    const note = $('ai-batch-note');
+    if (!note) return;
+    if (ai.generating) {
+      note.hidden = false;
+      note.classList.remove('warn');
+      note.textContent = '生成中，张数暂不可改。';
+      return;
+    }
+    const n = Math.max(1, Math.min(maxBatch(), Math.round(ai.batch) || 1));
+    const remain = ai.quota && typeof ai.quota.remain === 'number' ? ai.quota.remain : null;
+    if (remain !== null && remain < n) {
+      note.hidden = false;
+      note.classList.add('warn');
+      note.textContent = `今日剩余 ${remain} 次，本次将只生成 ${Math.max(0, remain)} 张。`;
+      return;
+    }
+    note.hidden = false;
+    note.classList.remove('warn');
+    note.textContent = `一次出 ${n} 张，每张在构图 / 线条 / 比例 / 装饰 / 视角 / 留白上各有侧重；约消耗 ${n} 次今日额度。`;
   }
 
   function startTimer() { stopTimer(); ai.timer = setInterval(updateStatus, 200); }
@@ -156,10 +274,13 @@
         ai.quota = d.quota || null;
         ai.configured = d.configured || null;
         ai.limits = d.limits || ai.limits;
+        ai.promptMeta = d.prompts || null;
+        if (d.prefs && typeof d.prefs.total_choices === 'number') updatePrefsBadge(d.prefs.total_choices);
         applyConfigured();
         updateStatus();
         syncButtons();
         syncPromptCount();
+        syncRepeatHint();
       }
     } catch (e) {
       const s = $('ai-status');
@@ -170,14 +291,28 @@
     }
   }
 
-  /* ---------- 提示词 ---------- */
+  /* ---------- 提示词 + 重复检测 ---------- */
   function syncPromptCount() {
     const t = $('ai-prompt');
     const c = $('ai-prompt-count');
     if (!t || !c) return;
-    const max = (ai.limits && ai.limits.max_prompt) || 120;
+    const max = maxPrompt();
+    t.maxLength = max;
     c.textContent = t.value.length + '/' + max;
     c.classList.toggle('over', t.value.length > max);
+  }
+
+  function syncRepeatHint() {
+    const box = $('ai-repeat-hint');
+    const t = $('ai-prompt');
+    if (!box || !t) return;
+    const api = NS.aiRepeat;
+    if (!api || typeof api.detect !== 'function') return;
+    const groups = ai.promptMeta && Array.isArray(ai.promptMeta.duplicate_groups) ? ai.promptMeta.duplicate_groups : null;
+    const result = api.detect(t.value, groups);
+    if (!result.count) { box.hidden = true; box.textContent = ''; return; }
+    box.hidden = false;
+    box.textContent = api.hintText(result);
   }
 
   function setDetail(v, persist) {
@@ -189,34 +324,64 @@
     if (persist) { try { localStorage.setItem(DETAIL_KEY, v); } catch (e) { /* 忽略 */ } }
   }
 
+  function setBatch(v, persist) {
+    ai.batch = Math.max(1, Math.min(maxBatch(), Math.round(Number(v) || DEFAULT_VARIANTS)));
+    if (batchSlider) batchSlider.set(ai.batch);
+    if (persist) { try { localStorage.setItem(VARIANT_N_KEY, String(ai.batch)); } catch (e) { /* 忽略 */ } }
+    syncBatchNote();
+  }
+
   /* ---------- 生成 ---------- */
+  function newGroupId() {
+    const rnd = () => Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, '0').slice(0, 6);
+    return 'grp_' + Date.now().toString(36) + '_' + rnd();
+  }
+
   async function generateBatch(n) {
     if (ai.generating) return;
     const promptEl = $('ai-prompt');
     const prompt = (promptEl.value || '').trim();
     if (!prompt) { NS.ui.toast('请先输入徽章图案描述', 'warn'); promptEl.focus(); return; }
-    const maxPrompt = (ai.limits && ai.limits.max_prompt) || 120;
-    if (prompt.length > maxPrompt) { NS.ui.toast(`提示词最多 ${maxPrompt} 字`, 'warn'); return; }
+    const max = maxPrompt();
+    if (prompt.length > max) { NS.ui.toast(`提示词最多 ${max} 字`, 'warn'); return; }
     if (!selectedConfigured()) { NS.ui.toast('当前模型未配置，请先在 server/.env 填写或切换内置示例', 'err'); return; }
+    if (ai.quota && ai.quota.remain <= 0) { NS.ui.toast('今日额度已用完', 'warn'); return; }
 
     const model = $('ai-model').value;
     const size = $('ai-size').value;
     const detail = ai.detail;
-    const maxBatch = (ai.limits && ai.limits.max_batch) || 2;
-    const count = Math.max(1, Math.min(maxBatch, Number(n) || 1));
+    /* 张数 = min(用户选择, 上限, 今日剩余)；额度不足时降级而不是等第一张失败 */
+    let count = Math.max(1, Math.min(maxBatch(), Math.round(Number(n)) || 1));
+    if (ai.quota && typeof ai.quota.remain === 'number') count = Math.max(0, Math.min(count, ai.quota.remain));
+    if (count <= 0) { NS.ui.toast('今日额度已用完', 'warn'); return; }
+    const groupId = newGroupId();
 
     ai.generating = true;
     ai.cancelled = false;
     ai.startedAt = Date.now();
+    ai.groupId = groupId;
+    ai.lastUpstreamError = null;
     const banner = $('ai-banner');
     if (banner) banner.hidden = true;
     startTimer();
     syncButtons();
 
+    /* 先占位：N 张全部以骨架卡呈现，每张到达即替换 */
+    const groupNode = createGroupNode(groupId, prompt, count);
+    const wrap = $('ai-results');
+    if (wrap) wrap.prepend(groupNode.node);
+    const placeholders = [];
+    for (let i = 0; i < count; i++) {
+      const ph = createPlaceholder(i + 1, count);
+      groupNode.grid.appendChild(ph.node);
+      placeholders.push(ph);
+    }
+
+    let done = 0;
     try {
       for (let i = 0; i < count; i++) {
-        if (ai.cancelled) break;
-        if (ai.quota && ai.quota.remain <= 0) { NS.ui.toast('今日额度已用完', 'warn'); break; }
+        if (ai.cancelled) { markRestCancelled(placeholders, i, count); break; }
+        if (ai.quota && ai.quota.remain <= 0) { NS.ui.toast('今日额度已用完', 'warn'); markRestCancelled(placeholders, i, count); break; }
 
         const ctrl = new AbortController();
         ai.controller = ctrl;
@@ -225,14 +390,22 @@
           const resp = await fetch(API + '/text2image', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ model, prompt, size, detail }),
+            body: JSON.stringify({ model, prompt, size, detail, variantIndex: i, batch: count, groupId }),
             signal: ctrl.signal,
           });
           const d = await resp.json().catch(() => ({}));
           if (d.code !== 0) {
-            NS.ui.toast(d.msg || '生成失败', 'err');
+            const errMsg = d.msg || '生成失败';
+            NS.ui.toast(errMsg, 'err');
+            if (d.raw) showUpstreamError(errMsg, d.raw);
             if (d.quota) { ai.quota = d.quota; updateStatus(); }
-            if (d.code === 10001) break;
+            placeholders[i].fail(errMsg, i);
+            if (d.code === 10001) { markRestCancelled(placeholders, i + 1, count); break; }
+            /* 账户欠费、密钥失效、模型不可用：后续张次同样会失败，直接停掉本批 */
+            if (d.upstream_code === 'AccountOverdueError' || d.upstream_code === 'AuthenticationError' || d.upstream_code === 'ModelNotFound') {
+              markRestCancelled(placeholders, i + 1, count);
+              break;
+            }
             continue;
           }
           ai.quota = d.quota || ai.quota;
@@ -241,7 +414,7 @@
 
           const item = (d.data && d.data[0]) || null;
           if (item) {
-            addResult({
+            const result = {
               id: item.id || String(item.img_url || '').split('/').pop(),
               img_url: item.img_url,
               is_valid: item.is_valid,
@@ -250,16 +423,31 @@
               provider: d.provider,
               model: d.model,
               prompt,
+              prompt_used: d.prompt_used || item.prompt_used || '',
               size,
               detail,
+              group_id: d.group_id || groupId,
+              variant_id: (d.variant && d.variant.id) || item.variant_id || '',
+              variant_label: (d.variant && d.variant.label) || item.variant_label || '',
+              axes: (d.variant && d.variant.axes) || item.axes || [],
+              preferred: false,
               created_at: new Date().toISOString(),
-            });
+            };
+            addResult(result, groupNode, placeholders[i]);
+            done++;
+          } else {
+            placeholders[i].fail('未返回图片', i);
           }
           if (banner) banner.hidden = d.provider !== 'mock';
         } catch (err) {
-          if (ai.cancelled) break;
-          if (ctrl.signal.reason === 'timeout') NS.ui.toast('请求超时（130s），请重试', 'err');
-          else NS.ui.toast('请求失败：请确认后端已启动（node server/server.js）', 'err');
+          if (ai.cancelled) { markRestCancelled(placeholders, i, count); break; }
+          if (ctrl.signal.reason === 'timeout') {
+            NS.ui.toast('请求超时（130s），请重试', 'err');
+            placeholders[i].fail('请求超时', i);
+          } else {
+            NS.ui.toast('请求失败：请确认后端已启动（node server/server.js）', 'err');
+            placeholders[i].fail('网络失败', i);
+          }
           break;
         } finally {
           clearTimeout(timeout);
@@ -272,7 +460,14 @@
       syncButtons();
       updateStatus();
       refreshStatus();
+      if (done === 0 && groupNode.node.parentNode) groupNode.node.parentNode.removeChild(groupNode.node);
+      /* 组头数量按实际张数更新 */
+      groupNode.countEl.textContent = done ? done + ' 张' : '';
     }
+  }
+
+  function markRestCancelled(placeholders, from, total) {
+    for (let i = from; i < total; i++) placeholders[i].fail('已取消', i);
   }
 
   function cancelGenerate() {
@@ -289,8 +484,63 @@
     return { cls: 'warn', text: '校验异常', title: note || '检测到彩色像素' };
   }
 
-  function createCard(r) {
-    const card = el('div', 'ai-card');
+  function groupIndexOf(groupId) {
+    return ai.results.findIndex(r => r.group_id === groupId);
+  }
+
+  function createGroupNode(groupId, prompt, count) {
+    const node = el('div', 'ai-group');
+    node.dataset.group = groupId;
+    const head = el('div', 'ai-group-head');
+    const p = el('span', 'ai-group-prompt');
+    p.textContent = prompt || '—';
+    p.title = prompt || '';
+    const c = el('span', 'ai-group-count');
+    c.textContent = count ? count + ' 张' : '';
+    head.append(p, c);
+    const grid = el('div', 'ai-group-grid');
+    node.append(head, grid);
+    return { node, grid, countEl: c };
+  }
+
+  function createPlaceholder(idx, total) {
+    const node = el('div', 'ai-placeholder');
+    const spinner = el('span', 'ai-spinner');
+    const label = el('span');
+    label.textContent = `第 ${idx}/${total} 张生成中…`;
+    node.append(spinner, label);
+    return {
+      node,
+      fail(msg, i) {
+        node.classList.add('failed');
+        node.innerHTML = '';
+        const t = el('span');
+        t.textContent = `第 ${i + 1} 张：${msg}`;
+        const btn = el('button', 'btn');
+        btn.type = 'button';
+        btn.textContent = '重试';
+        btn.addEventListener('click', () => regenerateAt(i));
+        node.append(t, btn);
+      },
+    };
+  }
+
+  function regenerateAt() {
+    if (ai.generating) return;
+    generateBatch(Math.max(1, ai.batch));
+  }
+
+  function createCard(r, groupNode, placeholder) {
+    const card = el('div', 'ai-card pickable');
+    card.dataset.id = r.id;
+
+    const tag = el('span', 'ai-variant-tag');
+    const isMock = r.provider === 'mock';
+    tag.textContent = (r.variant_label || '基准版') + (isMock ? '（示例不体现）' : '');
+    const mark = el('span', 'ai-pick-mark');
+    mark.textContent = '✓';
+    mark.hidden = true;
+
     const img = el('img', 'ai-thumb');
     img.src = r.img_url;
     img.alt = 'AI 生成线稿';
@@ -305,52 +555,89 @@
     const right = el('span', 'ai-card-right');
     const provider = el('span', 'ai-card-provider');
     provider.textContent = r.provider || '—';
-    const idx = el('span', 'ai-badge muted');
-    idx.textContent = '#' + (ai.results.indexOf(r) + 1);
-    right.append(provider, idx);
+    right.appendChild(provider);
     meta.append(badge, right);
 
     const ops = el('div', 'btn-row');
-    const vBtn = el('button', 'btn primary'); vBtn.type = 'button'; vBtn.textContent = '矢量化转 SVG'; vBtn.style.flex = '1';
+    const vBtn = el('button', 'btn primary'); vBtn.type = 'button'; vBtn.textContent = '矢量化';
+    vBtn.style.flex = '1';
     vBtn.addEventListener('click', () => openVectorize(r));
-    const reBtn = el('button', 'btn'); reBtn.type = 'button'; reBtn.textContent = '重生成';
-    reBtn.addEventListener('click', () => regenerate(r));
-    ops.append(vBtn, reBtn);
+    const pickBtn = el('button', 'btn'); pickBtn.type = 'button';
+    pickBtn.textContent = '设为最满意';
+    pickBtn.style.flex = '1';
+    pickBtn.addEventListener('click', () => prefer(r, groupNode, card, pickBtn, mark));
+    ops.append(vBtn, pickBtn);
 
     const ops2 = el('div', 'btn-row ai-card-ops2');
+    const viewBtn = el('button', 'btn'); viewBtn.type = 'button'; viewBtn.textContent = '提示词';
+    viewBtn.addEventListener('click', () => openPromptViewer(r));
+    const reBtn = el('button', 'btn'); reBtn.type = 'button'; reBtn.textContent = '重生成';
+    reBtn.addEventListener('click', () => regenerate(r));
+    ops2.append(viewBtn, reBtn);
+
+    const ops3 = el('div', 'btn-row ai-card-ops2');
     const dl = el('a', 'btn'); dl.textContent = '下载'; dl.style.flex = '1';
     dl.href = r.img_url + '?download=1';
     dl.setAttribute('download', '');
     const del = el('button', 'btn'); del.type = 'button'; del.textContent = '删除';
-    del.addEventListener('click', () => removeResult(r, card));
-    ops2.append(dl, del);
+    del.addEventListener('click', () => removeResult(r, card, groupNode));
+    ops3.append(dl, del);
 
-    card.append(img, meta, ops, ops2);
+    card.append(tag, mark, img, meta, ops, ops2, ops3);
+    card.__pickBtn = pickBtn;
+    card.__mark = mark;
+    applyChosen(card, !!r.preferred);
+    if (placeholder && placeholder.node.parentNode) placeholder.node.parentNode.replaceChild(card, placeholder.node);
     return card;
+  }
+
+  function applyChosen(card, on) {
+    card.classList.toggle('chosen', !!on);
+    if (card.__mark) card.__mark.hidden = !on;
+    if (card.__pickBtn) {
+      card.__pickBtn.textContent = on ? '已选为最满意' : '设为最满意';
+      card.__pickBtn.disabled = !!on;
+    }
+  }
+
+  function clearGroupChosen(groupNode) {
+    if (!groupNode || !groupNode.grid) return;
+    groupNode.grid.querySelectorAll('.ai-card').forEach(c => applyChosen(c, false));
   }
 
   function persistResults() {
     try {
       const refs = ai.results.slice(0, 20).map(r => ({
         id: r.id, img_url: r.img_url, provider: r.provider, model: r.model,
-        prompt: r.prompt, size: r.size, detail: r.detail,
+        prompt: r.prompt, prompt_used: r.prompt_used || '',
+        size: r.size, detail: r.detail,
+        group_id: r.group_id || '', variant_id: r.variant_id || '', variant_label: r.variant_label || '',
+        axes: r.axes || [], preferred: !!r.preferred,
         is_valid: r.is_valid, created_at: r.created_at,
       }));
       localStorage.setItem(RESULTS_KEY, JSON.stringify(refs));
     } catch (e) { /* 忽略 */ }
   }
 
-  function addResult(r) {
+  function addResult(r, groupNode, placeholder) {
     ai.results.unshift(r);
     persistResults();
-    const wrap = $('ai-results');
-    if (wrap) wrap.prepend(createCard(r));
+    if (groupNode && groupNode.grid) {
+      /* 占位卡原位替换成结果卡；createCard 内部负责 replaceChild */
+      createCard(r, groupNode, placeholder);
+    } else {
+      const wrap = $('ai-results');
+      if (wrap) wrap.prepend(createCard(r, null, null));
+    }
   }
 
-  function removeResult(r, card) {
+  function removeResult(r, card, groupNode) {
     const i = ai.results.indexOf(r);
     if (i >= 0) ai.results.splice(i, 1);
     if (card && card.parentNode) card.parentNode.removeChild(card);
+    if (groupNode && groupNode.node && !groupNode.grid.querySelector('.ai-card, .ai-placeholder') && groupNode.node.parentNode) {
+      groupNode.node.parentNode.removeChild(groupNode.node);
+    }
     persistResults();
   }
 
@@ -365,6 +652,7 @@
         ai.results = d.data;
         renderResults();
         persistResults();
+        refreshPrefs();
         return;
       }
     } catch (e) { /* 后端不可用 */ }
@@ -389,20 +677,225 @@
     document.body.appendChild(mask);
   }
 
+  /* 分组渲染：有 group_id 的成组网格（新→旧），其余进「更早结果」 */
   function renderResults() {
     const wrap = $('ai-results');
     if (!wrap) return;
     wrap.innerHTML = '';
-    for (const r of ai.results) wrap.appendChild(createCard(r));
+
+    const groups = [];
+    const byId = new Map();
+    const legacy = [];
+    for (const r of ai.results) {
+      const gid = r.group_id || '';
+      if (!gid) { legacy.push(r); continue; }
+      let g = byId.get(gid);
+      if (!g) {
+        g = { id: gid, prompt: r.prompt || '', items: [] };
+        byId.set(gid, g);
+        groups.push(g);
+      }
+      g.items.push(r);
+    }
+
+    for (const g of groups) {
+      const groupNode = createGroupNode(g.id, g.prompt, g.items.length);
+      groupNode.countEl.textContent = g.items.length + ' 张';
+      for (const r of g.items) createCard(r, groupNode, null);
+      wrap.appendChild(groupNode.node);
+    }
+
+    if (legacy.length) {
+      const box = el('div', 'ai-legacy');
+      const head = el('div', 'ai-legacy-head');
+      head.textContent = '更早结果';
+      const grid = el('div', 'ai-group-grid');
+      for (const r of legacy) {
+        const card = createCard(r, null, null);
+        card.classList.remove('pickable');
+        if (card.__pickBtn && card.__pickBtn.parentNode) card.__pickBtn.parentNode.removeChild(card.__pickBtn);
+        grid.appendChild(card);
+      }
+      box.append(head, grid);
+      wrap.appendChild(box);
+    }
   }
 
   function regenerate(r) {
     if (ai.generating) return;
     const t = $('ai-prompt');
-    if (t) { t.value = r.prompt || ''; syncPromptCount(); }
+    if (t) { t.value = r.prompt || ''; syncPromptCount(); syncRepeatHint(); }
     if (r.size) $('ai-size').value = r.size;
     setDetail(r.detail || 'standard', true);
+    /* 重生成沿用该张的变体：按 id 找到序号（当前批次计划顺序中 variant 序号由后端 plan 决定） */
     generateBatch(1);
+  }
+
+  /* ---------- 首选 / 画像 ---------- */
+  async function prefer(r, groupNode, card, btn, mark) {
+    if (r.preferred) return;
+    btn.disabled = true;
+    try {
+      const resp = await fetch(API + '/prefer', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageId: r.id, groupId: r.group_id || '' }),
+      });
+      const d = await resp.json().catch(() => ({}));
+      if (!d || d.code !== 0) {
+        btn.disabled = false;
+        NS.ui.toast((d && d.msg) || '偏好记录失败，请稍后重试', 'err');
+        return;
+      }
+      const gid = r.group_id || '';
+      for (const x of ai.results) if (x !== r && gid && x.group_id === gid) x.preferred = false;
+      r.preferred = true;
+      clearGroupChosen(groupNode);
+      applyChosen(card, true);
+      persistResults();
+      if (d.data && d.data.prefs) { ai.prefs = d.data.prefs; renderPrefs(); }
+      const applied = Array.isArray(d.applied) ? d.applied : [];
+      const phrases = applied.map(a => axisBiasPhrase(a.axis, a.bias)).filter(Boolean);
+      NS.ui.toast(phrases.length ? '已记住你的偏好：' + phrases.join('、') : '已记录你的选择', 'ok');
+    } catch (e) {
+      btn.disabled = false;
+      NS.ui.toast('偏好记录失败，请稍后重试', 'err');
+    }
+  }
+
+  function axisBiasPhrase(axis, bias) {
+    const PREF = {
+      'composition-symmetric': '对称正面构图', 'composition-dynamic': '轻量动感构图',
+      'line-bold': '线条更粗', 'line-fine': '线条更细更轻盈',
+      'scale-large': '主体更大', 'scale-small': '主体偏小留白多',
+      'ornament-none': '不加装饰', 'ornament-rich': '对称装饰环绕',
+      'view-slight': '轻微侧视', 'view-diagonal': '对角构图',
+      'margin-more': '留白更多',
+    };
+    return PREF[axis + '-' + bias] || '';
+  }
+
+  function updatePrefsBadge(n) {
+    const b = $('ai-prefs-badge');
+    if (!b) return;
+    b.textContent = n > 0 ? `已记录 ${n} 次选择` : '暂无记录';
+    const resetBtn = $('ai-prefs-reset');
+    if (resetBtn) resetBtn.hidden = !(n > 0);
+  }
+
+  async function refreshPrefs() {
+    try {
+      const r = await fetch(API + '/prefs');
+      const d = await r.json();
+      if (d && d.code === 0) {
+        ai.prefs = d.data;
+        renderPrefs();
+        updatePrefsBadge(d.data.total_choices || 0);
+        if (d.recovered) NS.ui.toast('审美画像文件损坏，已重置为空', 'warn');
+      }
+    } catch (e) { /* 后端不可用：画像面板留空 */ }
+  }
+
+  function renderPrefs() {
+    const list = $('ai-prefs-list');
+    if (!list) return;
+    const s = ai.prefs;
+    list.innerHTML = '';
+    if (!s || !Array.isArray(s.axes)) return;
+    const appliedSet = new Set((s.applied || []).map(a => a.axis));
+    for (const ax of s.axes) {
+      const row = el('div', 'ai-pref-row');
+      const name = el('span', 'ai-pref-axis');
+      name.textContent = ax.label;
+      const valWrap = el('div');
+      const val = el('span', 'ai-pref-val ' + (ax.bias ? '' : 'none'));
+      if (ax.bias) {
+        val.textContent = `${ax.bias_label}（置信度 ${Math.round((ax.confidence || 0) * 100)}%）`;
+        if (appliedSet.has(ax.axis)) {
+          const on = el('span', 'ai-pref-on');
+          on.textContent = ' · 已生效';
+          val.appendChild(on);
+        }
+      } else {
+        val.textContent = '暂无倾向';
+      }
+      const bar = el('div', 'ai-pref-bar');
+      const fill = el('i');
+      fill.style.width = Math.round((ax.confidence || 0) * 100) + '%';
+      bar.appendChild(fill);
+      valWrap.append(val, bar);
+      row.append(name, valWrap);
+      if (ax.bias) {
+        const btn = el('button', 'ai-pref-reset');
+        btn.type = 'button';
+        btn.textContent = '拉回均衡';
+        btn.addEventListener('click', () => resetPrefs(ax.axis));
+        row.appendChild(btn);
+      } else {
+        row.appendChild(el('span'));
+      }
+      list.appendChild(row);
+    }
+    updatePrefsBadge(s.total_choices || 0);
+  }
+
+  async function resetPrefs(axis) {
+    if (!axis && !window.confirm('清空后，后续出图不再参考历史选择。确定清空？')) return;
+    try {
+      const resp = await fetch(API + '/prefs/reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(axis ? { confirm: true, axis } : { confirm: true }),
+      });
+      const d = await resp.json().catch(() => ({}));
+      if (!d || d.code !== 0) { NS.ui.toast((d && d.msg) || '画像保存失败', 'err'); return; }
+      ai.prefs = d.data;
+      renderPrefs();
+      NS.ui.toast(axis ? '已拉回均衡' : '画像已清空', 'ok');
+    } catch (e) {
+      NS.ui.toast('画像保存失败', 'err');
+    }
+  }
+
+  /* ---------- 提示词查看 ---------- */
+  function openPromptViewer(r) {
+    const overlay = el('div', 'ai-vmask');
+    overlay.classList.add('show');
+    const modal = el('div', 'ai-vmodal');
+    const title = el('div', 'modal-title');
+    title.textContent = '本次发送的完整提示词';
+    const note = el('div', 'ai-vnote');
+    note.textContent = r.variant_label ? '变体：' + r.variant_label : '变体：基准版';
+    const pre = el('pre', 'ai-prompt-pre');
+    pre.textContent = r.prompt_used || '（该结果未保存提示词，可能由旧版本生成）';
+    const ops = el('div', 'modal-ops');
+    const copy = el('button', 'btn primary');
+    copy.type = 'button';
+    copy.textContent = '复制到剪贴板';
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(r.prompt_used || '');
+        NS.ui.toast('已复制，可粘贴到其他生图工具复现', 'ok');
+      } catch (e) {
+        NS.ui.toast('复制失败：请手动选择文本复制', 'warn');
+      }
+    });
+    const closeBtn = el('button', 'btn');
+    closeBtn.type = 'button';
+    closeBtn.textContent = '关闭';
+    ops.append(copy, closeBtn);
+    modal.append(title, note, pre, ops);
+    overlay.appendChild(modal);
+    document.body.appendChild(overlay);
+
+    const onKey = e => { if (e.key === 'Escape') close(); };
+    function close() {
+      document.removeEventListener('keydown', onKey);
+      if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+    }
+    overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
+    closeBtn.addEventListener('click', close);
+    document.addEventListener('keydown', onKey);
   }
 
   /* ---------- 矢量化弹窗 ---------- */
@@ -580,6 +1073,8 @@
       onConfirm(svg, v) {
         const aiMeta = {
           prompt: result.prompt || '',
+          prompt_used: result.prompt_used || '',
+          variant: result.variant_label || '',
           provider: result.provider || '',
           model: result.model || '',
           size: result.size || '',
@@ -625,32 +1120,38 @@
     });
   }
 
-
   /* ---------- 初始化 ---------- */
   function init(_state, h) {
     handlers = h;
 
-    // 提示词与细节度持久化
+    // 提示词、细节度、生成数量持久化
     try {
       const saved = localStorage.getItem(PROMPT_KEY);
-      if (saved) { $('ai-prompt').value = saved.slice(0, DEFAULT_LIMITS.max_prompt); }
+      if (saved) { $('ai-prompt').value = saved.slice(0, maxPrompt()); }
       const savedDetail = localStorage.getItem(DETAIL_KEY);
       if (savedDetail) setDetail(savedDetail, false);
+      const savedN = Number(localStorage.getItem(VARIANT_N_KEY));
+      if (Number.isFinite(savedN) && savedN >= 1) ai.batch = Math.round(savedN);
     } catch (e) { /* 忽略 */ }
     syncPromptCount();
+    syncRepeatHint();
     setDetail(ai.detail, false);
 
     let promptTimer = 0;
     $('ai-prompt').addEventListener('input', () => {
       syncPromptCount();
+      syncRepeatHint();
       clearTimeout(promptTimer);
       promptTimer = setTimeout(() => {
         try { localStorage.setItem(PROMPT_KEY, $('ai-prompt').value); } catch (e) { /* 忽略 */ }
       }, 300);
     });
 
-    // 高级参数：生成数量 1–2（上游 n 不可用，逐张请求）
-    batchSlider = makeLocalSlider($('ai-batch-slider'), { label: '生成数量', min: 1, max: 2, step: 1, value: ai.batch }, v => { ai.batch = Math.round(v); });
+    // 高级参数：生成数量 1–4（上游 n 不可用，逐张请求；每张带不同变体）
+    batchSlider = makeLocalSlider($('ai-batch-slider'), {
+      label: '生成数量（张）', min: 1, max: DEFAULT_LIMITS.max_batch, step: 1, value: ai.batch,
+    }, v => setBatch(v, true));
+    setBatch(ai.batch, false);
 
     // 细节程度三档
     document.querySelectorAll('#ai-detail-seg button').forEach(b => {
@@ -664,21 +1165,27 @@
       $('ai-prompt').value = v;
       $('ai-template').value = '';
       syncPromptCount();
+      syncRepeatHint();
       try { localStorage.setItem(PROMPT_KEY, v); } catch (e) { /* 忽略 */ }
     });
 
     // 按钮
-    $('ai-generate').addEventListener('click', () => generateBatch(ai.batch));
+    $('ai-generate').addEventListener('click', () => generateBatch(plannedCount() || ai.batch));
     $('ai-cancel').addEventListener('click', cancelGenerate);
     $('ai-clear').addEventListener('click', () => {
       $('ai-prompt').value = '';
       syncPromptCount();
+      syncRepeatHint();
       try { localStorage.removeItem(PROMPT_KEY); } catch (e) { /* 忽略 */ }
     });
     $('ai-model').addEventListener('change', () => { applyConfigured(); updateStatus(); });
 
+    const resetAll = $('ai-prefs-reset');
+    if (resetAll) resetAll.addEventListener('click', () => resetPrefs(''));
+
     refreshStatus();
     restoreResults();
+    refreshPrefs();
   }
 
   NS.ai = { init, importRasterImage };

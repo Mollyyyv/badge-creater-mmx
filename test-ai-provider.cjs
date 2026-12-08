@@ -154,6 +154,42 @@ function fakeFetch(handler) {
     ok(r.buffer.slice(0, 4).toString('hex') === '89504e47', 'mock PNG 魔数');
   }
 
+  /* 10. 上游错误归类（2026-12-08：欠费等英文报错转成可操作中文） */
+  {
+    const cases = [
+      ['The request failed because your account has an overdue balance. Request id: 021796', 'AccountOverdueError', '欠费'],
+      ['insufficient balance for this request', 'AccountOverdueError', '欠费'],
+      ['Authentication error: invalid api key', 'AuthenticationError', '密钥'],
+      ['Rate limit exceeded, please retry later', 'RateLimitExceeded', '限流'],
+      ['The model doubao-x does not exist', 'ModelNotFound', '模型'],
+      ['The request was rejected: sensitive content detected', 'SensitiveContent', '审核'],
+    ];
+    for (const [raw, code, kw] of cases) {
+      const c = PR.classifyUpstreamError(raw);
+      eq(c && c.upstreamCode, code, `归类 ${code}`);
+      ok(c && c.text.includes(kw), `中文提示含「${kw}」`);
+      eq(c && c.raw, raw, '保留上游原文');
+    }
+    eq(PR.classifyUpstreamError('boom'), null, '未知错误不归类（原样透传）');
+    eq(PR.classifyUpstreamError(''), null, '空错误不归类');
+
+    /* 归类后：code 10003 / http 502 / 带 raw 与 upstreamCode */
+    const fetchImpl = fakeFetch(async () => ({
+      ok: false, status: 403,
+      json: async () => ({ error: { message: 'The request failed because your account has an overdue balance. Request id: 021796688656755bbb68783347916baa00f537e1a049cc79a28fc' } }),
+    }));
+    let err = null;
+    try {
+      await PR.callProvider({ provider: 'doubao', prompt: 'x', size: '1024x1024', config: CFG, fetchImpl });
+    } catch (e) { err = e; }
+    eq(err && err.code, 10003, '欠费 code=10003');
+    eq(err && err.http, 502, '欠费 http=502');
+    eq(err && err.upstreamCode, 'AccountOverdueError', '欠费 upstreamCode');
+    ok(String(err && err.msg).startsWith('上游账户欠费'), '欠费中文提示在前');
+    ok(!String(err && err.msg).includes('overdue balance'), '英文原文不再直接当提示');
+    ok(String(err && err.raw).includes('overdue balance'), '原文存进 raw');
+  }
+
   console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
   clearInterval(keepAlive);
   process.exit(fail ? 1 : 0);

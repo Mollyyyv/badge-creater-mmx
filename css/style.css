@@ -1013,8 +1013,95 @@ select:focus { outline: none; border-color: var(--accent); }
   padding: 6px 10px;
 }
 .ai-status.warn { color: var(--amber); border-color: #f3d9a8; background: #fffaf0; }
+.ai-status-detail {
+  margin-left: 6px; border: 1px solid #f3d9a8; background: #fff; color: #b45309;
+  font-size: 10.5px; padding: 1px 7px; border-radius: 999px; cursor: pointer;
+}
+.ai-status-detail:hover { background: #fef3c7; }
 
 .ai-results { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+
+/* ---------- 提示词区（v2：只写主体与状态） ---------- */
+.ai-prompt-title {
+  font-size: 11.5px; color: var(--muted); margin: 6px 0 2px; font-weight: 600;
+}
+.ai-repeat-hint {
+  margin-top: 6px; padding: 6px 10px; border-radius: 8px; font-size: 11px; line-height: 1.6;
+  color: #92400e; background: #fef3c7; border: 1px solid #f3d9a8;
+}
+.ai-no-repeat { margin-top: 6px; font-size: 11.5px; color: var(--text-2); }
+.ai-no-repeat summary { cursor: pointer; color: var(--muted); padding: 2px 0; }
+.ai-no-repeat ol { margin: 4px 0 0; padding-left: 18px; line-height: 1.75; }
+.ai-no-repeat li b { color: var(--text); font-weight: 600; }
+.ai-no-repeat-foot { margin: 4px 0 0; color: var(--muted); }
+
+/* ---------- 生成数量说明 ---------- */
+.ai-batch-note { font-size: 11px; color: var(--muted); line-height: 1.6; margin: 2px 0 8px; }
+.ai-batch-note.warn { color: #b45309; }
+
+/* ---------- 结果按组网格 ---------- */
+.ai-group { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--border-strong); }
+.ai-group-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 11px; color: var(--muted); margin-bottom: 8px;
+}
+.ai-group-prompt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-group-count { flex: none; }
+.ai-group-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+}
+@media (max-width: 360px) {
+  .ai-group-grid { grid-template-columns: minmax(0, 1fr); }
+}
+.ai-legacy { margin-top: 12px; }
+.ai-legacy-head { font-size: 11px; color: var(--muted); margin: 6px 0; }
+.ai-legacy .ai-group-grid { grid-template-columns: minmax(0, 1fr); }
+
+.ai-card { position: relative; }
+.ai-card .ai-thumb { aspect-ratio: 1 / 1; }
+.ai-variant-tag {
+  position: absolute; top: 12px; left: 12px; z-index: 2;
+  font-size: 10px; padding: 1px 7px; border-radius: 999px; font-weight: 600;
+  color: var(--text-2); background: rgba(255, 255, 255, .92); border: 1px solid var(--border-strong);
+}
+.ai-pick-mark {
+  position: absolute; top: 10px; right: 10px; z-index: 2;
+  width: 20px; height: 20px; border-radius: 50%; line-height: 20px; text-align: center;
+  font-size: 12px; font-weight: 700; color: #fff; background: #c9a227;
+}
+.ai-card.chosen { border-color: #c9a227; box-shadow: 0 0 0 2px rgba(201, 162, 39, .25); }
+.ai-card.pickable .ai-thumb { cursor: zoom-in; }
+.ai-card .btn-row { gap: 6px; }
+.ai-card .btn-row .btn { padding: 5px 6px; font-size: 11px; min-width: 0; }
+
+.ai-placeholder {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  aspect-ratio: 1 / 1; border: 1px dashed var(--border-strong); border-radius: 8px;
+  font-size: 11px; color: var(--muted); background: var(--panel-2);
+}
+.ai-placeholder.failed { border-style: solid; border-color: #f3d9a8; background: #fffaf0; color: #b45309; flex-direction: column; }
+
+/* ---------- 审美画像 ---------- */
+.ai-prefs .unit-hint { margin-left: 6px; font-size: 10.5px; color: var(--muted); font-weight: 400; }
+.ai-prefs-list { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
+.ai-pref-row {
+  display: grid; grid-template-columns: 62px 1fr auto; align-items: center; gap: 6px;
+  font-size: 11px; color: var(--text-2);
+}
+.ai-pref-axis { color: var(--muted); }
+.ai-pref-val { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-pref-val.none { color: var(--muted-2); }
+.ai-pref-on { color: #15803d; font-weight: 600; }
+.ai-pref-bar {
+  height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; margin-top: 3px;
+}
+.ai-pref-bar > i { display: block; height: 100%; background: var(--accent); }
+.ai-pref-reset {
+  border: none; background: none; color: var(--muted); font-size: 10.5px; cursor: pointer; padding: 0;
+  text-decoration: underline;
+}
+.ai-pref-reset:hover { color: var(--text); }
+
 .ai-loading {
   display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px;
   padding: 10px; border: 1px dashed var(--border-strong); border-radius: 10px;
