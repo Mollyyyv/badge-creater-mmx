@@ -440,6 +440,31 @@ function restore(doc, defs, opts) {
   NS.handlers.onRedo();
   eq(st().patternItems.length, 1, '6-13 重做删除');
 
+  /* ================================================================
+   * 7. 应用快照不得重置相机取景（否则画面「挤压/变形」）
+   *
+   * 真实故障（2026-12-08 用户报「应用回之前的快照会挤压变形」）：
+   * 保存时把底座拖到 y=437、放大到 1.59；应用快照 → rebuildSdf()（未带 skipShape）
+   * → 末尾 NS.renderer.fit() 按「含底座偏移的联合包围盒」重新取景，视野被拉偏，
+   * 画面上就像整幅被压扁。应用快照只该恢复内容，不该动用户当前视角。
+   * ================================================================ */
+  {
+    const before = rendererCalls.fit;
+    /* 必须「有图案」：rebuildSdf 在「无图案且底座关闭」时会提前 return，走不到 fit()，
+     * 那样根本复现不了故障。用户的真实快照正是「1 个图案 + 底座开启 + 底座被拖偏」。 */
+    const docFit = mkDoc([A]);
+    docFit.base = { enabled: true, shape: 'circle', borderWidth: 28, borderMaterial: 'gold', fillColor: [0.5, 0.38, 0.84] };
+    docFit.baseTransform = { x: 0, y: 437, scale: 1.59, rotation: 0 };
+    const rFit = restore(docFit, [A]);
+    /* rebuildSdf 是 async：fit() 在其 await 之后才执行，必须等一拍再见断言，
+     * 否则这条用例永远绿（测不到任何东西）。等满 2 帧 + 一个定时器周期。 */
+    await sleep(60);
+    eq(rendererCalls.fit - before, 0, '7-1 应用快照不调用 renderer.fit()（不重置取景）');
+    eq(st().baseTransform.y, 437, '7-2 baseTransform 按 doc 还原（y=437）');
+    eq(st().baseTransform.scale, 1.59, '7-3 baseTransform.scale 按 doc 还原');
+    ok(rFit && rFit.ok !== false, '7-4 还原结果 ok');
+  }
+
   /* 断言下限哨兵：不得“静默绿色退出” */
   const MIN = 15;
   process.on('exit', code => {
