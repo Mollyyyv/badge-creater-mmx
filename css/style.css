@@ -1258,6 +1258,10 @@ select:focus { outline: none; border-color: var(--accent); }
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   background: rgba(255, 255, 255, .72); font-size: 12px; color: var(--muted);
 }
+/* 必须显式声明：上面的 display:flex 会压过 UA 的 [hidden]{display:none}，
+ * 否则 busy.hidden=true 只是隐藏了属性，遮罩仍盖在预览图上，
+ * 表现为「矢量化中…」永远不消失（预览与「确认加载到画布」其实早已可用）。 */
+.ai-vloading[hidden] { display: none; }
 .ai-vpreview { position: relative; }
 
 /* 布局快捷 chip / 朝向 segmented */
