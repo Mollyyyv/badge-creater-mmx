@@ -198,8 +198,11 @@
         reject(err('TIMEOUT', '请求超时（' + timeoutMs + 'ms）：' + method + ' ' + path));
       }, timeoutMs);
     });
-    /* 注意：Node 里 setTimeout 返回对象也能被 clearTimeout 接住；浏览器里是数字 */
-    if (timer && typeof timer.unref === 'function') timer.unref();
+    /* 注意：Node 里 setTimeout 返回对象也能被 clearTimeout 接住；浏览器里是数字。
+     * 这里**不能** unref 这个计时器：它正是"让挂起请求在 N 毫秒后失败"的唯一机制，
+     * unref 掉之后一旦 fetch 永不返回、事件循环也没有别的活干，进程会直接退出
+     * （请求既不成功也不超时）；在 Electron / 测试进程里表现为"静默卡死"。
+     * 计时器在 finally 里一定被 clearTimeout 清掉，不会拖住进程。 */
 
     let res;
     try {
