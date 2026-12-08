@@ -28,6 +28,10 @@ const path = require('path');
 const { assemblePrompt, assemblePromptV2, PROMPT_LIMITS, PROMPT_VERSION, DUPLICATE_TERMS } = require('./ai/prompt');
 const { callProvider, pickProvider, isConfigured, DEFAULTS } = require('./ai/providers');
 const { createStore } = require('./ai/store');
+const { createAssetMemory } = require('./ai/asset-memory');
+const {
+  buildPromptMeta, duplicateTermsOf, compatImageId, assetIdFromCompat, toLegacyResult, toFeedItem,
+} = require('./ai/history');
 const { validate } = require('./ai/validate');
 const { run: runVectorize } = require('./ai/vectorize');
 const variants = require('./ai/variants');
@@ -35,6 +39,19 @@ const { createPrefs, AXIS_ORDER } = require('./ai/prefs');
 
 const ROOT = path.resolve(__dirname, '..');
 const PORT = Number(process.env.PORT || 8080);
+/* 测试钩子：模拟时钟推进（spec-03 §7.1「注入 now=+720h」），生产不设即真实时间 */
+const CLOCK_OFFSET_MS = (() => {
+  const n = Number(process.env.WB_CLOCK_OFFSET_MS || 0);
+  return Number.isFinite(n) ? Math.trunc(n) : 0;
+})();
+/* 测试钩子：覆盖 diskStats().free；'null' / 'unknown' 表示未知（不得当作磁盘已满） */
+function diskFreeOverride() {
+  const raw = process.env.WB_DISK_FREE_BYTES;
+  if (raw == null || raw === '') return undefined;
+  if (raw === 'null' || raw === 'unknown') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : undefined;
+}
 
 /* 从 server/.env 加载环境变量（不覆盖已存在的进程环境变量；无 dotenv 依赖） */
 (function loadDotEnv() {
@@ -151,12 +168,21 @@ function consumeQuota(n) {
   persistQuota();
 }
 
-/* ---------- 图片磁盘缓存（TTL + LRU，重启不丢） ---------- */
+/* ---------- 图片磁盘缓存（旧兼容读取层；text2image 写路径已改 data/images） ---------- */
 const aiStore = createStore();
 aiStore.cleanup();
 
+/* ---------- 落盘失败时的 15 分钟内存兜底（spec-03 §3.1 步骤 8 / §5） ---------- */
+const assetMemory = createAssetMemory();
+
 /* ---------- 审美画像（选择 → 轴得分 → 【偏好】段；只影响提示词） ---------- */
-const aiPrefs = createPrefs();
+const aiPrefs = createPrefs({
+  onEvent(ev) {
+    /* 旁路归档：prefs_events 失败只 warn，绝不影响画像计算与出图 */
+    if (!repo) return;
+    try { repo.appendPrefsEvent(ev); } catch (e) { console.warn('[prefs] 事件归档失败（忽略）：' + (e && e.message)); }
+  },
+});
 
 /* 生成一个分组 id（前端未传或格式非法时使用） */
 function makeGroupId() {
@@ -167,15 +193,39 @@ const GROUP_ID_RE = /^grp_[a-z0-9]+_[a-z0-9]{6}$/;
 
 /* ---------- 矢量化（Otsu / 反相 / 预设，见 ai/vectorize.js） ---------- */
 
-/* ---------- 文生图主流程 ---------- */
+/* ---------- 文生图主流程（P2 插桩：调用/生成双记账 + 原图永久落盘，spec-03 §3.1） ---------- */
+function aiDiskInfo() {
+  let ds = { free: null, imageBytes: 0, count: 0 };
+  if (repo) {
+    try { ds = repo.diskStats(); } catch (e) {
+      console.warn('[history] diskStats 失败（按未知处理，绝不当作磁盘已满）：' + (e && e.message));
+    }
+  }
+  const override = diskFreeOverride();
+  const rawFree = override !== undefined
+    ? override
+    : (ds && Object.prototype.hasOwnProperty.call(ds, 'free') ? ds.free : null);
+  /* free === null 只表示「未知」（statfs 失败），绝不能当成磁盘已满；0 是真实的「没有剩余空间」 */
+  const free = (typeof rawFree === 'number' && Number.isFinite(rawFree) && rawFree >= 0) ? rawFree : null;
+  return {
+    free,
+    imageBytes: Number(ds && ds.imageBytes) || 0,
+    count: Number(ds && ds.count) || 0,
+  };
+}
+
+function fmtGB(bytes) {
+  return (Number(bytes) / (1024 * 1024 * 1024)).toFixed(1) + 'GB';
+}
+
 async function text2image(req, res) {
   const t0 = Date.now();
   const payload = await readJsonBody(req);
   const model = String(payload.model || '');
   const size = String(payload.size || '');
   const detail = payload.detail == null ? 'standard' : String(payload.detail);
-
-  /* 批量语义：batch 1–4，variantIndex 0..batch-1；越界 clamp 并标记 batch_clamped */
+  const rawPrompt = payload.prompt == null ? '' : String(payload.prompt);
+  /* 批次/变体夹取（与旧行为一致） */
   let batch = Math.trunc(Number(payload.batch) || 1);
   let clamped = false;
   if (!Number.isFinite(batch) || batch < 1) { batch = 1; if (Number(payload.batch) !== 1) clamped = true; }
@@ -185,60 +235,240 @@ async function text2image(req, res) {
   if (variantIndex > batch - 1) { variantIndex = batch - 1; clamped = true; }
   const groupRaw = String(payload.groupId || '');
   const groupId = GROUP_ID_RE.test(groupRaw) ? groupRaw : makeGroupId();
+  /* 工作台 / 项目归属：非法格式一律置空，不报错（spec-03 §3.1 步骤 1） */
+  const workspaceId = typeof payload.workspaceId === 'string' ? payload.workspaceId.slice(0, 128) : '';
+  const projectId = typeof payload.projectId === 'string' && ID_RE.test(payload.projectId) ? payload.projectId : null;
 
   if (size !== '1024x1024' && size !== '2048x2048') {
     return json(res, 400, { code: 10005, msg: '仅支持 1024x1024 / 2048x2048' });
   }
 
+  let inv = null;
+  const finishInv = patch => {
+    if (!inv || !repo) return;
+    try { repo.finishInvocation(inv.id, patch); } catch (e) { console.warn('[history] 收尾调用记录失败（忽略）：' + (e && e.message)); }
+  };
+
   try {
     const { active, model: modelName } = pickProvider(model, config);
 
-    /* 变体计划：纯函数，同一 (batch, prefs, detail) 必得同一计划，保证 variantIndex 可复现 */
+    /* 步骤 2：provider 已确定 → 立刻建调用行（建行失败只 warn，不拖垮主流程） */
+    if (repo) {
+      try {
+        inv = repo.createInvocation({
+          provider: active,
+          model: modelName,
+          ip: (req.socket && req.socket.remoteAddress) || '',
+          ua: req.headers && req.headers['user-agent'] ? String(req.headers['user-agent']) : '',
+        });
+      } catch (e) {
+        console.warn('[history] 创建调用记录失败（继续生成）：' + (e && e.message));
+      }
+    }
+
+    /* 步骤 3：变体计划 + 提示词组装（纯函数，同一入参必得同一结果） */
     const prefsSummary = aiPrefs.summary();
     const planList = variants.plan({ count: batch, prefs: prefsSummary, detail });
     const variant = planList[Math.min(variantIndex, Math.max(0, planList.length - 1))] || null;
     const prefPhrases = variants.preferencePhrases(prefsSummary);
 
-    const promptUsed = assemblePromptV2({
-      prompt: payload.prompt,
-      detail,
-      variant,
-      prefsApplied: prefsSummary.applied,
-      prefPhrases,
+    let promptUsed;
+    try {
+      promptUsed = assemblePromptV2({
+        prompt: payload.prompt,
+        detail,
+        variant,
+        prefsApplied: prefsSummary.applied,
+        prefPhrases,
+      });
+    } catch (e) {
+      finishInv({
+        status: 'failed', httpStatus: 400, errorCode: String((e && e.code) || 10002),
+        errorMsg: (e && (e.msg || e.message)) || '提示词校验失败', elapsedMs: Date.now() - t0,
+      });
+      throw e;
+    }
+
+    /* 命中重复词（与前端 js/ai-repeat.js 同口径）+ 组装输入快照 */
+    const duplicateTerms = duplicateTermsOf(rawPrompt);
+    const promptMeta = buildPromptMeta({
+      payload, prefsSummary, variant, duplicates: duplicateTerms, batch, variantIndex, detail, truncated: false,
     });
 
     const q = quotaInfo();
     if (q.remain <= 0) {
+      finishInv({
+        status: 'failed', httpStatus: 429, errorCode: '10001',
+        errorMsg: '额度已耗尽，禁止继续调用', elapsedMs: Date.now() - t0,
+      });
       return json(res, 429, { code: 10001, msg: '额度已耗尽，禁止继续调用', quota: q });
     }
 
-    const img = await callProvider({ provider: active, prompt: promptUsed, size, config });
+    /* 步骤 5：调上游；失败也要把上游原文记进 invocations */
+    let img;
+    try {
+      img = await callProvider({ provider: active, prompt: promptUsed, size, config });
+    } catch (err) {
+      const code = (err && err.code) || 10003;
+      const http = (err && err.http) || (code === 10001 ? 429 : code === 10002 ? 400 : code === 10005 ? 400 : code === 10004 ? 422 : 502);
+      finishInv({
+        status: 'failed',
+        httpStatus: (err && err.httpStatus) || http,
+        errorCode: String(code),
+        errorMsg: (err && (err.msg || err.message)) || '上游调用失败',
+        upstreamRaw: err && err.raw ? String(err.raw) : null,
+        elapsedMs: Date.now() - t0,
+      });
+      throw err;
+    }
     consumeQuota(1);
+    finishInv({ status: 'succeeded', httpStatus: 200, elapsedMs: Date.now() - t0 });
 
+    /* 步骤 7：合规校验 + 原图永久落盘 + 生成记录（事务） */
     const valid = validate(img.buffer, img.mime);
-    const saved = aiStore.save({
-      buffer: img.buffer,
-      mime: valid.mime === 'image/jpeg' ? 'image/jpeg' : img.mime,
-      meta: {
-        provider: active,
-        model: modelName,
-        prompt: String(payload.prompt || '').trim(),
-        prompt_used: promptUsed,
-        size,
-        detail,
-        group_id: groupId,
-        variant_id: variant ? variant.id : '',
-        variant_label: variant ? variant.label : '',
-        axes: variant ? variant.axes : [],
-        is_valid: valid.is_valid,
-        color_ratio: valid.color_ratio,
-        note: valid.note,
-        width: valid.width,
-        height: valid.height,
-      },
-    });
+    const saveMime = valid.mime === 'image/jpeg' ? 'image/jpeg'
+      : (img.mime === 'image/jpeg' || img.mime === 'image/png' || img.mime === 'image/webp') ? img.mime
+        : 'image/png';
 
-    json(res, 200, {
+    const disk = aiDiskInfo();
+    const warnings = [];
+    const tier = disk.free !== null && disk.free < 1024 * 1024 * 1024 ? 'full'
+      : (disk.free !== null && disk.free < 2 * 1024 * 1024 * 1024 ? 'warn' : 'ok');
+    if (disk.imageBytes > 10 * 1024 * 1024 * 1024) {
+      warnings.push('图片已占 ' + fmtGB(disk.imageBytes) + '，建议清理隐藏记录（不会自动删除）');
+    }
+
+    let asset = null;
+    let gen = null;
+    let memId = '';
+    try {
+      if (tier === 'full') {
+        const e = new Error('剩余磁盘 ' + fmtGB(disk.free) + ' < 1GB');
+        e.code = 10003;
+        throw e;
+      }
+      if (!repo) {
+        const e = new Error('数据库不可用，无法永久落盘');
+        e.code = 10003;
+        throw e;
+      }
+      /* 事务：putAsset + createGeneration + linkInvocation 同进同退 */
+      db.tx(() => {
+        let invId = inv && inv.id;
+        if (!invId) {
+          inv = repo.createInvocation({
+            provider: active, model: modelName,
+            ip: (req.socket && req.socket.remoteAddress) || '',
+            ua: req.headers && req.headers['user-agent'] ? String(req.headers['user-agent']) : '',
+          });
+          invId = inv.id;
+        }
+        asset = repo.putAsset({
+          buffer: img.buffer,
+          mime: saveMime,
+          source: 'generated',
+          meta: { width: valid.width, height: valid.height },
+        });
+        gen = repo.createGeneration({
+          invocationId: invId,
+          workspaceId,
+          projectId,
+          groupId,
+          variantId: variant ? variant.id : '',
+          variantLabel: variant ? variant.label : '',
+          axes: variant ? variant.axes : [],
+          userPrompt: rawPrompt,
+          promptUsed,
+          promptMeta,
+          provider: active,
+          model: modelName,
+          size,
+          assetId: asset.id,
+          isValid: valid.is_valid,
+          colorRatio: valid.color_ratio,
+          note: valid.note,
+          width: valid.width,
+          height: valid.height,
+        });
+        repo.linkInvocation(invId, gen.id);
+      });
+    } catch (e) {
+      /* 步骤 8：内存兜底 15 分钟（不落盘、不删已有历史） */
+      console.warn('[history] 原图落盘/入库失败，走内存兜底：' + ((e && (e.msg || e.message)) || e));
+      asset = null;
+      gen = null;
+      warnings.push(tier === 'full'
+        ? '磁盘空间不足，本张图片仅保留 15 分钟'
+        : '图片未落盘，仅保留 15 分钟');
+      try { memId = assetMemory.put(img.buffer, saveMime); } catch (e2) {
+        console.warn('[history] 内存兜底失败：' + (e2 && e2.message));
+      }
+      /* 图片没落盘也要把这张生成记进历史（asset_id=''，15 分钟后原图不可取但记录仍在） */
+      if (repo && inv) {
+        try {
+          gen = repo.createGeneration({
+            invocationId: inv.id,
+            workspaceId,
+            projectId,
+            groupId,
+            variantId: variant ? variant.id : '',
+            variantLabel: variant ? variant.label : '',
+            axes: variant ? variant.axes : [],
+            userPrompt: rawPrompt,
+            promptUsed,
+            promptMeta,
+            provider: active,
+            model: modelName,
+            size,
+            assetId: '',
+            isValid: valid.is_valid,
+            colorRatio: valid.color_ratio,
+            note: valid.note,
+            width: valid.width,
+            height: valid.height,
+          });
+          try { repo.linkInvocation(inv.id, gen.id); } catch (e3) { /* 关联失败不影响历史记录 */ }
+        } catch (e3) {
+          console.warn('[history] 兜底生成记录写入失败（忽略）：' + (e3 && (e3.msg || e3.message)));
+          gen = null;
+        }
+      }
+    }
+
+    if (tier === 'warn') {
+      warnings.push('磁盘空间不足（剩余 ' + fmtGB(disk.free) + '），建议清理已隐藏记录');
+      try { if (repo) repo.audit('disk-warn', 'asset', asset ? asset.id : '', { free: disk.free }); } catch (e) { /* 忽略 */ }
+    }
+
+    const imageId = asset ? compatImageId(asset.id) : (memId || '');
+    const imgUrl = asset ? '/api/assets/' + asset.id : (memId ? '/api/ai/image/' + memId : '');
+    const saved = {
+      id: imageId,
+      img_url: imgUrl,
+      mime: saveMime,
+      bytes: img.buffer.length,
+      width: valid.width,
+      height: valid.height,
+      is_valid: valid.is_valid,
+      color_ratio: valid.color_ratio,
+      note: valid.note,
+      prompt: rawPrompt.trim(),
+      prompt_used: promptUsed,
+      group_id: groupId,
+      variant_id: variant ? variant.id : '',
+      variant_label: variant ? variant.label : '',
+      axes: variant ? variant.axes : [],
+      preferred: false,
+      provider: active,
+      model: modelName,
+      size,
+      detail,
+      created_at: gen ? gen.createdAt : new Date().toISOString(),
+      /* P2 新增（只增不改） */
+      generation_id: gen ? gen.id : '',
+      asset_id: asset ? asset.id : '',
+    };
+    const body = {
       code: 0,
       msg: 'success',
       provider: active,
@@ -246,6 +476,7 @@ async function text2image(req, res) {
       fallback: false,
       elapsed_ms: Date.now() - t0,
       prompt_used: promptUsed,
+      prompt_meta: promptMeta,
       variant,
       group_id: groupId,
       batch_clamped: clamped,
@@ -253,7 +484,9 @@ async function text2image(req, res) {
       prefs_applied: prefsSummary.applied,
       data: [saved],
       quota: quotaInfo(),
-    });
+    };
+    if (warnings.length) body.warnings = warnings;
+    json(res, 200, body);
   } catch (err) {
     const code = (err && err.code) || 10003;
     const msg = (err && err.msg) || (err && err.message) || '上游调用失败';
@@ -265,29 +498,56 @@ async function text2image(req, res) {
   }
 }
 
-/* ---------- 首选（选择最满意一张） → 画像 ---------- */
+/* ---------- 首选（选择最满意一张） → 画像（spec-03 §3.3） ---------- */
 async function preferImage(req, res) {
   try {
     const payload = await readJsonBody(req);
     const imageId = String(payload.imageId || '');
     if (!imageId) return json(res, 400, { code: 10002, msg: '缺少 imageId' });
+
+    /* 新路径：gen / ast / img 兼容 id 都能定位到 generation */
+    if (repo) {
+      const gen = repo.findGenerationByImageId(imageId);
+      if (gen) {
+        const groupId = String(payload.groupId || gen.groupId || '');
+        const updated = repo.setPreferred(groupId, gen.id);
+        const siblings = repo.listGenerations({ groupId, limit: 500, includeHidden: true }).items
+          .filter(x => x.id !== gen.id)
+          .map(x => ({
+            id: compatImageId(x.assetId) || x.id,
+            group_id: x.groupId,
+            variant_id: x.variantId || '',
+            axes: Array.isArray(x.axes) ? x.axes : [],
+          }));
+        const chosenAxes = Array.isArray(updated.axes) ? updated.axes : [];
+        const result = aiPrefs.record({
+          group_id: groupId,
+          chosen: { id: imageId, group_id: groupId, variant_id: updated.variantId || '', axes: chosenAxes },
+          siblings,
+        });
+        return json(res, 200, {
+          code: 0,
+          data: { image: toLegacyResult(updated, updated.asset), prefs: result.summary },
+          applied: result.summary.applied,
+        });
+      }
+    }
+
+    /* 兼容：旧 .cache 里的 img id（数据库不可用 / 历史旧记录） */
     const img = aiStore.get(imageId);
     if (!img) return json(res, 404, { code: 10004, msg: '图片不存在或已过期' });
     const rec = img.record;
     const groupId = String(payload.groupId || rec.group_id || '');
 
-    /* 同组旧首选取消 */
     if (groupId) {
       for (const meta of aiStore.list(50)) {
         if (meta.group_id !== groupId || !meta.preferred || meta.id === imageId) continue;
         try { aiStore.patch(meta.id, { preferred: false }); } catch (e) { console.warn('[prefs] 取消旧首选失败：', e.message); }
       }
     }
-    /* 新首选落盘（失败不阻断画像） */
     let updated = null;
     try { updated = aiStore.patch(imageId, { preferred: true }); } catch (e) { console.warn('[prefs] 写入首选失败：', e.message); }
 
-    /* 同组其他图作为弱负样本 */
     const chosenAxes = Array.isArray(rec.axes) ? rec.axes : [];
     const siblings = groupId
       ? aiStore.list(50).filter(m => m.group_id === groupId && m.id !== imageId)
@@ -305,7 +565,7 @@ async function preferImage(req, res) {
     });
   } catch (err) {
     const code = (err && err.code) || 10003;
-    json(res, code === 10003 ? 500 : 400, { code, msg: (err && err.message) || '偏好保存失败' });
+    json(res, code === 10003 ? 500 : 400, { code, msg: (err && (err.msg || err.message)) || '偏好保存失败' });
   }
 }
 
@@ -327,10 +587,41 @@ async function resetPrefs(req, res) {
   }
 }
 
+/**
+ * 统一解析 AI 图片（/api/ai/image/:id、/api/ai/vectorize）：
+ *  1. assets（新库，ast_ 或旧前端 img_ 兼容 id）；
+ *  2. assetMemory（落盘失败时的 15 分钟内存兜底）；
+ *  3. 旧 .cache/ai（兼容历史 id）。
+ * @returns {{buffer:Buffer, mime:string, source:string, asset?:object, record?:object}|null}
+ */
+function resolveAiImage(id) {
+  const s = String(id == null ? '' : id);
+  if (!s) return null;
+  if (repo) {
+    let asset = null;
+    if (/^ast_/.test(s)) asset = repo.getAsset(s);
+    else if (/^img_/.test(s)) {
+      const aid = assetIdFromCompat(s);
+      if (aid) asset = repo.getAsset(aid);
+    }
+    if (asset) {
+      if (asset.fileState !== 'ok') return null;
+      try {
+        return { buffer: fs.readFileSync(asset.absPath), mime: asset.mime, source: 'asset', asset };
+      } catch (e) { /* 文件丢失：继续尝试内存 / 旧缓存 */ }
+    }
+  }
+  const mem = assetMemory.get(s);
+  if (mem) return { buffer: mem.buffer, mime: mem.mime, source: 'memory' };
+  const legacy = aiStore.get(s);
+  if (legacy) return { buffer: legacy.buffer, mime: legacy.mime, source: 'cache', record: legacy.record };
+  return null;
+}
+
 async function vectorizeImage(req, res) {
   const payload = await readJsonBody(req);
   const id = String(payload.imageId || '');
-  const img = aiStore.get(id);
+  const img = resolveAiImage(id);
   if (!img) return json(res, 404, { code: 10004, msg: '图片不存在或已过期' });
   try {
     const result = runVectorize(img.buffer, {
@@ -438,7 +729,7 @@ const DB_MAX_BODY = 28 * 1024 * 1024;          // 素材上传体上限（路由
 const DB_MAX_JSON_BODY = 17 * 1024 * 1024;     // 快照 doc_json ≤ 16MB，留 JSON 包装余量
 
 try {
-  db = require('./ai/db').open({});
+  db = require('./ai/db').open({ now: () => Date.now() + CLOCK_OFFSET_MS });
   repo = require('./ai/db/repo').createRepo(db);
   console.log('[db] 数据库已打开：' + db.path + '（schema_version=' + db.version() + '）');
   /* 自检默认关（01 册 §7.2：冷启动 ≤80ms）。只有 WB_DB_SELFCHECK=1 时 open() 才跑了，
@@ -838,8 +1129,9 @@ async function dbAssets(req, res, u, seg) {
     if (!asset) throw httpErr(10004, '素材不存在', 404);
     if (asset.fileState !== 'ok') throw httpErr(10004, '素材文件已失效（' + asset.fileState + '）', 410);
     const ext = MIME_EXT[asset.mime] || 'bin';
+    /* 下载名带旧前端兼容 id（img_），旧测试/旧前端缓存都能对上；普通上传素材同样可用 */
     const download = u.searchParams.get('download') === '1'
-      ? path.basename(asset.fileName || (id + '.' + ext)) : null;
+      ? path.basename('ai-' + (compatImageId(id) || id) + '.' + ext) : null;
     return sendFile(req, res, asset.absPath, {
       mime: asset.mime,
       cacheControl: 'public, max-age=86400',
@@ -858,6 +1150,48 @@ async function dbAssets(req, res, u, seg) {
     return dbOk(res, repo.setAsset(id, { hidden: body.hidden, thumbBase64: body.thumbBase64 }));
   }
   throw httpErr(10002, '不支持的方法：' + m, 405);
+}
+
+/* ---------- 生成历史（spec-03 §3.4 / §3.5） ---------- */
+async function dbHistory(req, res, u, seg) {
+  const m = req.method;
+  if (seg.length === 1 && seg[0] === 'generations' && m === 'GET') {
+    const limitRaw = qNum(u, 'limit');
+    /* 与 repo.page() 完全一致的归一：limit ∈ [1,500]（默认 120），offset ≥ 0 */
+    const limit = Number.isFinite(Number(limitRaw)) ? Math.min(500, Math.max(1, Math.trunc(Number(limitRaw)) || 1)) : 120;
+    const offsetRaw = qNum(u, 'offset');
+    const offset = Number.isFinite(Number(offsetRaw)) ? Math.max(0, Math.trunc(Number(offsetRaw))) : 0;
+    const out = repo.listGenerations({
+      limit,
+      offset,
+      projectId: u.searchParams.get('projectId') || undefined,
+      groupId: u.searchParams.get('groupId') || undefined,
+      workspaceId: u.searchParams.get('workspaceId') || undefined,
+      q: u.searchParams.get('q') || undefined,
+      from: u.searchParams.get('from') || undefined,
+      to: u.searchParams.get('to') || undefined,
+      includeHidden: u.searchParams.get('includeHidden') === '1',
+    });
+    return dbOk(res, {
+      items: out.items.map(g => toFeedItem(g, g.asset)),
+      total: out.total,
+      page: { limit, offset, hasMore: offset + out.items.length < out.total },
+    });
+  }
+  if (seg.length === 2 && seg[0] === 'generations' && m === 'PATCH') {
+    const id = seg[1];
+    if (!ID_RE.test(id) || !/^gen_/.test(id)) throw httpErr(10004, '生成记录不存在', 404);
+    const body = await dbReadJson(req);
+    if (body.hidden === undefined) throw httpErr(10002, '缺少 hidden', 400);
+    return dbOk(res, repo.setGenerationHidden(id, !!body.hidden));
+  }
+  if (seg.length === 1 && seg[0] === 'summary' && m === 'GET') {
+    return dbOk(res, repo.historySummary({
+      projectId: u.searchParams.get('projectId') || undefined,
+      workspaceId: u.searchParams.get('workspaceId') || undefined,
+    }));
+  }
+  throw httpErr(10004, '接口不存在：' + u.pathname, 404);
 }
 
 /* ---------- GET /api/db/health（永远 200） ----------
@@ -893,7 +1227,8 @@ async function dbApi(req, res, u) {
   if (p !== '/api/db' && !p.startsWith('/api/db/') &&
       p !== '/api/projects' && !p.startsWith('/api/projects/') &&
       p !== '/api/snapshots' && !p.startsWith('/api/snapshots/') &&
-      p !== '/api/assets' && !p.startsWith('/api/assets/')) {
+      p !== '/api/assets' && !p.startsWith('/api/assets/') &&
+      p !== '/api/history' && !p.startsWith('/api/history/')) {
     return false;
   }
   const parts = p.split('/').filter(Boolean);   // ['api', <res>, ...segments]
@@ -915,6 +1250,7 @@ async function dbApi(req, res, u) {
     }
     if (resName === 'projects') await dbProjects(req, res, u, seg);
     else if (resName === 'snapshots') await dbSnapshots(req, res, u, seg);
+    else if (resName === 'history') await dbHistory(req, res, u, seg);
     else await dbAssets(req, res, u, seg);
   } catch (e) {
     dbFail(res, e);
@@ -991,17 +1327,34 @@ const server = http.createServer(async (req, res) => {
     try { return await vectorizeImageRaw(req, res); } catch (e) { return json(res, 400, { code: 10004, msg: e.message }); }
   }
   if (p === '/api/ai/results' && req.method === 'GET') {
-    const limit = Number(u.searchParams.get('limit')) || 20;
+    const limit = Math.max(1, Math.min(500, Number(u.searchParams.get('limit')) || 20));
+    const offset = Math.max(0, Math.trunc(Number(u.searchParams.get('offset')) || 0));
+    /* 新数据源：generations + assets（响应结构保持 {code, data:[meta…]}，上限 50 → 500） */
+    if (repo) {
+      try {
+        const out = repo.listGenerations({ limit, offset });
+        return json(res, 200, {
+          code: 0,
+          data: out.items.map(g => toLegacyResult(g, g.asset)),
+          total: out.total,
+          page: { limit, offset, hasMore: offset + out.items.length < out.total },
+        });
+      } catch (e) {
+        console.warn('[history] /api/ai/results 读取数据库失败，回退旧缓存：' + (e && e.message));
+      }
+    }
     return json(res, 200, { code: 0, data: aiStore.list(limit) });
   }
   if (p.startsWith('/api/ai/image/') && req.method === 'GET') {
     const id = p.slice('/api/ai/image/'.length);
-    const img = aiStore.get(id);
+    /* 先 assets（含旧 img_ 兼容 id），再内存兜底，最后旧 .cache */
+    const img = resolveAiImage(id);
     if (!img) { res.writeHead(404); return res.end('Not Found'); }
     const headers = { 'Content-Type': img.mime, 'Cache-Control': 'public, max-age=3600' };
     if (u.searchParams.get('download') === '1') {
-      const ext = img.mime === 'image/jpeg' ? '.jpg' : '.png';
-      headers['Content-Disposition'] = `attachment; filename="ai-${id}${ext}"`;
+      const ext = img.mime === 'image/jpeg' ? '.jpg' : (img.mime === 'image/webp' ? '.webp' : '.png');
+      const name = compatImageId(id) || id;
+      headers['Content-Disposition'] = `attachment; filename="ai-${name}${ext}"`;
     }
     res.writeHead(200, headers);
     return res.end(img.buffer);

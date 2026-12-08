@@ -46,7 +46,10 @@
       controls: ['ai-model', 'ai-prompt', 'ai-prompt-count', 'ai-repeat-hint',
         'ai-no-repeat', 'ai-size', 'ai-advanced', 'ai-batch-note', 'ai-detail-seg', 'ai-template',
         'ai-config-hint', 'ai-generate', 'ai-cancel', 'ai-clear', 'ai-banner', 'ai-status',
-        'ai-results', 'ai-prefs', 'ai-prefs-badge', 'ai-prefs-list', 'ai-prefs-reset'],
+        'ai-results', 'ai-prefs', 'ai-prefs-badge', 'ai-prefs-list', 'ai-prefs-reset',
+        /* P2：生成历史面板（筛选 / 分页 / 显示隐藏） */
+        'ai-history', 'ai-history-count', 'ai-history-project', 'ai-history-date',
+        'ai-history-q', 'ai-history-hidden', 'ai-history-list', 'ai-history-more'],
       dynamic: ['ai-batch-slider'],
       since: '2026-12-07',
     },

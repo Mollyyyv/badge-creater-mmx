@@ -16,9 +16,9 @@
  *  - STRICT 表不接受 undefined：所有 run() 参数先过显式归一（null / 0 / ''）。
  *  - 所有 :id 先过 ID_RE；file_name 读回必须 path.basename(file_name) === file_name。
  *
- * 本卡实现：项目 / 快照 / 图案 / 素材 / 幂等 / 审计。
- * 不实现（P2 归属）：createInvocation / finishInvocation / createGeneration / listGenerations /
- * historySummary / appendPrefsEvent。
+ * 本卡实现：项目 / 快照 / 图案 / 素材 / 幂等 / 审计 / 生成历史（P2）。
+ * P2 新增：createInvocation / finishInvocation / createGeneration / listGenerations /
+ * getGeneration / setGenerationHidden / setPreferred / historySummary / appendPrefsEvent / linkInvocation。
  */
 'use strict';
 
@@ -28,6 +28,7 @@ const crypto = require('crypto');
 
 const { newId, ID_RE } = require('./ids.js');
 const { summarize, docHash } = require('./doc.js');
+const { assetIdFromCompat } = require('../history.js');
 
 /* ---------- 常量（规格硬阈值） ---------- */
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;        // 总册 §3.3：assets 单文件 ≤ 20 MB
@@ -338,6 +339,79 @@ function createRepo(db, opts) {
       fileName: fileOk,
     };
   }
+
+  /* ---------- 生成历史（P2）投影 ---------- */
+
+  function toInvocation(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      provider: row.provider,
+      model: row.model,
+      status: row.status,
+      httpStatus: Number(row.http_status),
+      elapsedMs: Number(row.elapsed_ms),
+      errorCode: row.error_code == null ? null : row.error_code,
+      errorMsg: row.error_msg == null ? null : row.error_msg,
+      upstreamRaw: row.upstream_raw == null ? null : row.upstream_raw,
+      requestIp: row.request_ip,
+      userAgent: row.user_agent,
+      createdAt: row.created_at,
+      finishedAt: row.finished_at == null ? null : row.finished_at,
+    };
+  }
+
+  /** generations 行（可带 LEFT JOIN assets 的 asset_* 列）→ GenerationRecord */
+  function toGeneration(row) {
+    if (!row) return null;
+    const axes = safeJsonParse(row.axes_json, []);
+    const meta = safeJsonParse(row.prompt_meta_json, {});
+    const assetId = String(row.asset_id || '');
+    let asset = null;
+    if (row.asset_file_state != null && assetId) {
+      asset = {
+        id: assetId,
+        fileState: row.asset_file_state,
+        mime: row.asset_mime == null ? '' : row.asset_mime,
+        bytes: Number(row.asset_bytes) || 0,
+        width: Number(row.asset_width) || 0,
+        height: Number(row.asset_height) || 0,
+        thumbUri: thumbUriOf(row.asset_thumb_file),
+      };
+    }
+    return {
+      id: row.id,
+      invocationId: row.invocation_id,
+      workspaceId: row.workspace_id,
+      projectId: row.project_id == null ? null : row.project_id,
+      groupId: row.group_id,
+      variantId: row.variant_id,
+      variantLabel: row.variant_label,
+      axes: Array.isArray(axes) ? axes : [],
+      userPrompt: row.user_prompt,
+      promptUsed: row.prompt_used,
+      promptMeta: meta && typeof meta === 'object' ? meta : {},
+      provider: row.provider,
+      model: row.model,
+      size: row.size,
+      isPreferred: Number(row.is_preferred) === 1,
+      assetId,
+      asset,
+      isValid: row.is_valid == null ? null : Number(row.is_valid) === 1,
+      colorRatio: Number(row.color_ratio) || 0,
+      note: row.note || '',
+      width: Number(row.width) || 0,
+      height: Number(row.height) || 0,
+      hidden: Number(row.hidden) === 1,
+      createdAt: row.created_at,
+    };
+  }
+
+  const GEN_SELECT =
+    'SELECT g.*, a.file_state AS asset_file_state, a.mime AS asset_mime,' +
+    ' a.bytes AS asset_bytes, a.width AS asset_width, a.height AS asset_height,' +
+    ' a.thumb_file AS asset_thumb_file' +
+    ' FROM generations g LEFT JOIN assets a ON a.id = g.asset_id';
 
   /* ============================================================
    * 项目
@@ -1066,6 +1140,297 @@ function createRepo(db, opts) {
     }
   }
 
+  /* ============================================================
+   * 生成历史（P2，spec-03 §2.1 / §3.4 / §3.5）
+   * ============================================================ */
+
+  function createInvocation(input) {
+    const i = input || {};
+    const id = newId('inv');
+    const ts = iso(now());
+    try {
+      runSql('INSERT INTO invocations(id, provider, model, status, http_status, elapsed_ms,' +
+        ' error_code, error_msg, upstream_raw, request_ip, user_agent, created_at, finished_at)' +
+        ' VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        id, isStr(i.provider) ? i.provider : '', isStr(i.model) ? i.model : '', 'running',
+        0, 0, null, null, null,
+        isStr(i.ip) ? i.ip.slice(0, 120) : '',
+        (isStr(i.ua) ? i.ua : '').slice(0, 300), ts, null);
+    } catch (e) {
+      throw asStoreError(e, '创建调用记录失败');
+    }
+    return toInvocation(get1('SELECT * FROM invocations WHERE id = ?', id));
+  }
+
+  /** 收尾调用行（成功 / 失败）；行不存在返回 false（日志失败不拖垮主流程） */
+  function finishInvocation(id, patch) {
+    if (!ID_RE.test(String(id == null ? '' : id))) return false;
+    const row = get1('SELECT id FROM invocations WHERE id = ?', String(id));
+    if (!row) return false;
+    const p = patch || {};
+    const status = p.status === 'succeeded' ? 'succeeded' : (p.status === 'failed' ? 'failed' : 'failed');
+    const httpStatus = Number.isFinite(Number(p.httpStatus)) ? Math.trunc(Number(p.httpStatus)) : 0;
+    const elapsed = Number.isFinite(Number(p.elapsedMs)) ? Math.max(0, Math.trunc(Number(p.elapsedMs))) : 0;
+    try {
+      runSql('UPDATE invocations SET status = ?, http_status = ?, elapsed_ms = ?, error_code = ?,' +
+        ' error_msg = ?, upstream_raw = ?, finished_at = ? WHERE id = ?',
+        status, httpStatus, elapsed,
+        p.errorCode == null || p.errorCode === '' ? null : String(p.errorCode).slice(0, 80),
+        p.errorMsg == null ? null : String(p.errorMsg).slice(0, 2000),
+        p.upstreamRaw == null ? null : String(p.upstreamRaw).slice(0, 8000),
+        iso(now()), row.id);
+    } catch (e) {
+      throw asStoreError(e, '更新调用记录失败');
+    }
+    return true;
+  }
+
+  /**
+   * 写一条生成记录（spec-03 §3.1 步骤 7；调用方负责放在 db.tx 内）。
+   * @param {{invocationId:string, workspaceId?:string, projectId?:string|null, groupId:string,
+   *   variantId?:string, variantLabel?:string, axes?:Array, userPrompt:string, promptUsed:string,
+   *   promptMeta?:object, provider:string, model:string, size:string, assetId?:string,
+   *   isValid?:boolean|null, colorRatio?:number, note?:string, width?:number, height?:number}} input
+   */
+  function createGeneration(input) {
+    const i = input || {};
+    const invId = isStr(i.invocationId) ? i.invocationId : '';
+    if (!ID_RE.test(invId) || !get1('SELECT id FROM invocations WHERE id = ?', invId)) {
+      throw err404('调用记录不存在（createGeneration 需要有效 invocationId）');
+    }
+    const groupId = isStr(i.groupId) && i.groupId ? i.groupId : '';
+    if (!ID_RE.test(groupId)) throw err400('groupId 非法：' + JSON.stringify(i.groupId));
+    /* projectId 非法格式 / 不存在 → 置空，不报错（spec-03 §3.1 步骤 1） */
+    let projectId = isStr(i.projectId) && i.projectId ? i.projectId : null;
+    if (projectId != null && !projectRow(projectId)) projectId = null;
+
+    const rawUser = isStr(i.userPrompt) ? i.userPrompt : '';
+    const userPrompt = rawUser.slice(0, 200);
+    const truncated = userPrompt.length < rawUser.length;
+    const promptUsed = isStr(i.promptUsed) ? i.promptUsed.slice(0, 4000) : '';
+    let meta = i.promptMeta && typeof i.promptMeta === 'object' ? i.promptMeta : {};
+    try { meta = JSON.parse(JSON.stringify(meta)); } catch (e) { meta = {}; }
+    if (truncated && meta.truncated !== true) meta.truncated = true;
+    const size = i.size === '2048x2048' ? '2048x2048' : '1024x1024';
+    const axes = Array.isArray(i.axes) ? i.axes : [];
+    const id = newId('gen');
+    const ts = iso(now());
+    const detail = (meta && isStr(meta.detail) && meta.detail) || 'standard';
+    try {
+      runSql('INSERT INTO generations(id, invocation_id, workspace_id, project_id, group_id,' +
+        ' variant_id, variant_label, axes_json, user_prompt, prompt_used, prompt_meta_json,' +
+        ' provider, model, size, is_preferred, asset_id, is_valid, color_ratio, note, width, height,' +
+        ' hidden, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        id, invId, isStr(i.workspaceId) ? i.workspaceId.slice(0, 128) : '', projectId, groupId,
+        isStr(i.variantId) ? i.variantId.slice(0, 80) : '',
+        isStr(i.variantLabel) ? i.variantLabel.slice(0, 80) : '',
+        JSON.stringify(axes), userPrompt, promptUsed, JSON.stringify(meta),
+        isStr(i.provider) ? i.provider : '', isStr(i.model) ? i.model : '', size, 0,
+        isStr(i.assetId) ? i.assetId : '',
+        i.isValid == null ? null : (i.isValid ? 1 : 0),
+        Number.isFinite(Number(i.colorRatio)) ? Number(i.colorRatio) : 0,
+        (isStr(i.note) ? i.note : '').slice(0, 500),
+        Number.isFinite(Number(i.width)) ? Math.trunc(Number(i.width)) : 0,
+        Number.isFinite(Number(i.height)) ? Math.trunc(Number(i.height)) : 0,
+        0, ts);
+
+      /* assets.generation_id 回填（putAsset 时还不知道 generation id；已有引用则不覆盖） */
+      if (isStr(i.assetId) && i.assetId) {
+        runSql("UPDATE assets SET generation_id = ? WHERE id = ? AND (generation_id IS NULL OR generation_id = '')",
+          id, i.assetId);
+      }
+
+      /* image_groups：INSERT OR IGNORE + count = 本组 generation 数（spec-03 §3.1） */
+      runSql('INSERT OR IGNORE INTO image_groups(id, project_id, user_prompt, detail, count, created_at)' +
+        ' VALUES(?,?,?,?,?,?)', groupId, projectId, userPrompt, detail, 0, ts);
+      runSql('UPDATE image_groups SET project_id = COALESCE(?, project_id), user_prompt = ?,' +
+        ' detail = ?, count = (SELECT count(*) FROM generations WHERE group_id = ?) WHERE id = ?',
+        projectId, userPrompt, detail, groupId, groupId);
+      if (projectId != null) {
+        runSql('UPDATE projects SET current_group_id = ?, updated_at = ?, rev = rev + 1 WHERE id = ?',
+          groupId, ts, projectId);
+      }
+    } catch (e) {
+      throw asStoreError(e, '写入生成记录失败');
+    }
+    return getGeneration(id);
+  }
+
+  function getGeneration(id) {
+    if (!ID_RE.test(String(id == null ? '' : id))) return null;
+    return toGeneration(get1(GEN_SELECT + ' WHERE g.id = ?', String(id)));
+  }
+
+  function findGenerationByAssetId(assetId) {
+    const s = String(assetId == null ? '' : assetId);
+    if (!ID_RE.test(s)) return null;
+    const row = get1(GEN_SELECT + ' WHERE g.asset_id = ? ORDER BY g.rowid DESC LIMIT 1', s);
+    return toGeneration(row);
+  }
+
+  /** 兼容入口：接受 gen id / ast id / 旧 img id，返回最新对应的 generation */
+  function findGenerationByImageId(imageId) {
+    const s = String(imageId == null ? '' : imageId);
+    if (/^gen_[a-z0-9]+_[a-z0-9]{6}$/.test(s)) return getGeneration(s);
+    const assetId = assetIdFromCompat(s);
+    if (assetId) return findGenerationByAssetId(assetId);
+    return null;
+  }
+
+  /**
+   * 历史列表（spec-03 §3.4）。限流/过滤/LIKE 转义与旧 list 一致，按 created_at DESC、rowid DESC。
+   * @param {{limit?:number, offset?:number, projectId?:string, groupId?:string,
+   *   workspaceId?:string, q?:string, from?:string, to?:string, includeHidden?:boolean}} opts
+   */
+  function listGenerations(opts) {
+    const o = opts || {};
+    const p = page(o);
+    const where = [];
+    const args = [];
+    if (!o.includeHidden) where.push('g.hidden = 0');
+    if (isStr(o.projectId) && o.projectId) { where.push('g.project_id = ?'); args.push(o.projectId); }
+    if (isStr(o.groupId) && o.groupId) { where.push('g.group_id = ?'); args.push(o.groupId); }
+    if (isStr(o.workspaceId) && o.workspaceId) { where.push('g.workspace_id = ?'); args.push(o.workspaceId); }
+    if (isStr(o.q) && o.q.trim()) {
+      const q = o.q.trim().slice(0, 100);
+      const pat = likePattern(q);
+      where.push("(g.user_prompt LIKE ? ESCAPE '\\' OR g.prompt_used LIKE ? ESCAPE '\\')");
+      args.push(pat, pat);
+    }
+    if (isStr(o.from) && o.from) {
+      const t = Date.parse(o.from);
+      if (Number.isFinite(t)) { where.push('g.created_at >= ?'); args.push(new Date(t).toISOString()); }
+    }
+    if (isStr(o.to) && o.to) {
+      const t = Date.parse(o.to);
+      if (Number.isFinite(t)) { where.push('g.created_at <= ?'); args.push(new Date(t).toISOString()); }
+    }
+    const clause = where.length ? ' WHERE ' + where.join(' AND ') : '';
+    const totalRow = get1('SELECT count(*) AS n FROM generations g' + clause, ...args);
+    const rows = getAll(GEN_SELECT + clause +
+      ' ORDER BY g.created_at DESC, g.rowid DESC LIMIT ? OFFSET ?', ...args, p.limit, p.offset);
+    return { items: rows.map(toGeneration), total: Number((totalRow && totalRow.n) || 0) };
+  }
+
+  /** 隐藏 / 恢复（非物理删除；hidden=1 时同步把无其它可见 generation 引用的素材隐藏） */
+  function setGenerationHidden(id, hidden) {
+    const row = ID_RE.test(String(id == null ? '' : id))
+      ? get1('SELECT id, asset_id FROM generations WHERE id = ?', String(id)) : null;
+    if (!row) throw err404('生成记录不存在');
+    const h = hidden ? 1 : 0;
+    const assetId = String(row.asset_id || '');
+    try {
+      tx(() => {
+        runSql('UPDATE generations SET hidden = ? WHERE id = ?', h, row.id);
+        if (assetId) {
+          if (h) {
+            runSql('UPDATE assets SET hidden = 1 WHERE id = ?' +
+              ' AND NOT EXISTS (SELECT 1 FROM generations g2 WHERE g2.asset_id = ? AND g2.hidden = 0)', assetId, assetId);
+          } else {
+            runSql('UPDATE assets SET hidden = 0 WHERE id = ?', assetId);
+          }
+        }
+      });
+    } catch (e) {
+      throw asStoreError(e, '更新生成记录失败');
+    }
+    return getGeneration(row.id);
+  }
+
+  /** 同组首选唯一（spec-03 §3.3）：先清零再置位，整体在一个事务里 */
+  function setPreferred(groupId, generationId) {
+    const row = ID_RE.test(String(generationId == null ? '' : generationId))
+      ? get1('SELECT id, group_id FROM generations WHERE id = ?', String(generationId)) : null;
+    if (!row) throw err404('生成记录不存在');
+    const gid = isStr(groupId) && groupId ? groupId : String(row.group_id || '');
+    try {
+      tx(() => {
+        if (gid) runSql('UPDATE generations SET is_preferred = 0 WHERE group_id = ?', gid);
+        runSql('UPDATE generations SET is_preferred = 1 WHERE id = ?', row.id);
+      });
+    } catch (e) {
+      throw asStoreError(e, '更新首选失败');
+    }
+    return getGeneration(row.id);
+  }
+
+  /**
+   * 历史汇总（spec-01 §3.3 historySummary）：
+   *  images.total/visible + byProject + byDay + disk。free 未知（null）原样透传，绝不当作 0。
+   */
+  function historySummary(opts) {
+    const o = opts || {};
+    const where = [];
+    const args = [];
+    if (isStr(o.projectId) && o.projectId) { where.push('project_id = ?'); args.push(o.projectId); }
+    if (isStr(o.workspaceId) && o.workspaceId) { where.push('workspace_id = ?'); args.push(o.workspaceId); }
+    const clause = where.length ? ' WHERE ' + where.join(' AND ') : '';
+    const total = Number((get1('SELECT count(*) AS n FROM generations' + clause, ...args) || {}).n || 0);
+    const visible = Number((get1('SELECT count(*) AS n FROM generations' + clause +
+      (clause ? ' AND' : ' WHERE') + ' hidden = 0', ...args) || {}).n || 0);
+    const byProject = getAll('SELECT project_id AS projectId, count(*) AS count FROM generations' + clause +
+      ' GROUP BY project_id ORDER BY count DESC', ...args)
+      .map(r => ({ projectId: r.projectId == null ? null : r.projectId, count: Number(r.count) }));
+    const byDay = getAll('SELECT substr(created_at, 1, 10) AS day, count(*) AS count FROM generations' + clause +
+      ' GROUP BY day ORDER BY day DESC LIMIT 90', ...args)
+      .map(r => ({ day: r.day, count: Number(r.count) }));
+    return {
+      images: { total, visible, hidden: Math.max(0, total - visible) },
+      byProject,
+      byDay,
+      disk: diskStats(),
+    };
+  }
+
+  function resolveGenerationIdByImage(imageId) {
+    const s = isStr(imageId) ? imageId : '';
+    if (/^gen_[a-z0-9]+_[a-z0-9]{6}$/.test(s)) return s;
+    const assetId = assetIdFromCompat(s);
+    if (!assetId) return null;
+    const row = get1('SELECT id FROM generations WHERE asset_id = ? ORDER BY rowid DESC LIMIT 1', assetId);
+    return row ? row.id : null;
+  }
+
+  /** 画像事件归档（失败只抛给调用方，由 server 的 onEvent 吞掉，不阻断画像计算） */
+  function appendPrefsEvent(ev) {
+    const e = ev || {};
+    const id = isStr(e.id) && e.id
+      ? e.id
+      : 'evt_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex');
+    const at = isStr(e.at) && e.at ? e.at : iso(now());
+    const imageId = isStr(e.image_id) ? e.image_id : '';
+    const generationId = resolveGenerationIdByImage(imageId);
+    const rejected = Array.isArray(e.rejected_variants) ? e.rejected_variants : [];
+    const axes = Array.isArray(e.axes) ? e.axes : [];
+    const isReset = e.type === 'reset';
+    try {
+      runSql('INSERT OR REPLACE INTO prefs_events(id, group_id, image_id, generation_id, chosen_variant,' +
+        ' rejected_json, axes_json, reset_at, at) VALUES(?,?,?,?,?,?,?,?,?)',
+        id, isStr(e.group_id) ? e.group_id : '', imageId, generationId,
+        isStr(e.chosen_variant) ? e.chosen_variant : '',
+        JSON.stringify(rejected), JSON.stringify(axes), isReset ? at : null, at);
+    } catch (err) {
+      throw asStoreError(err, '归档画像事件失败');
+    }
+    return true;
+  }
+
+  /** invocation_assets：asset ↔ invocation ↔ generation（步骤 7） */
+  function linkInvocation(invocationId, generationId) {
+    const inv = String(invocationId == null ? '' : invocationId);
+    const gen = String(generationId == null ? '' : generationId);
+    if (!ID_RE.test(inv) || !ID_RE.test(gen)) throw err400('linkInvocation 参数非法');
+    const g = get1('SELECT asset_id FROM generations WHERE id = ?', gen);
+    if (!g) throw err404('生成记录不存在');
+    try {
+      runSql('INSERT OR REPLACE INTO invocation_assets(invocation_id, generation_id, asset_id) VALUES(?,?,?)',
+        inv, gen, String(g.asset_id || ''));
+    } catch (e) {
+      throw asStoreError(e, '写入调用-素材关联失败');
+    }
+    return true;
+  }
+
   return {
     /* 项目 */
     createProject, getProject, listProjects, updateProject, touchProject,
@@ -1075,6 +1440,10 @@ function createRepo(db, opts) {
     upsertPattern,
     /* 素材 */
     putAsset, getAsset, setAsset, setAssetHidden, listAssets, diskStats,
+    /* 生成历史 */
+    createInvocation, finishInvocation, createGeneration, getGeneration, listGenerations,
+    findGenerationByAssetId, findGenerationByImageId, setGenerationHidden, setPreferred,
+    historySummary, appendPrefsEvent, linkInvocation,
     /* 通用 */
     withIdempotency, audit,
   };

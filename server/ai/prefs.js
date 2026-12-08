@@ -76,6 +76,13 @@ function createPrefs(opts) {
   const o = opts || {};
   const file = path.resolve(o.file || process.env.AI_PREFS_FILE || DEFAULT_FILE);
   const now = o.now || (() => Date.now());
+  /* 旁路归档回调（spec-01 §4：prefs_events 只追加，不参与画像计算；失败不影响主流程） */
+  const onEvent = typeof o.onEvent === 'function' ? o.onEvent : null;
+
+  function emit(ev) {
+    if (!onEvent) return;
+    try { onEvent(ev); } catch (e) { console.warn('[prefs] 事件归档失败（忽略）：' + (e && e.message)); }
+  }
 
   let state = emptyFile();
   let recovered = false;
@@ -283,6 +290,7 @@ function createPrefs(opts) {
       state.updated_at = ev.at;
 
       saveWithRollback(snapshot);
+      emit(ev);
       return { event: ev, summary: summary() };
     } catch (e) {
       state = snapshot;
@@ -313,6 +321,17 @@ function createPrefs(opts) {
       }
       state.updated_at = new Date(now()).toISOString();
       saveWithRollback(snapshot);
+      emit({
+        id: newId('evt_'),
+        type: 'reset',
+        axis: scope || '',
+        group_id: '',
+        image_id: '',
+        chosen_variant: '',
+        rejected_variants: [],
+        axes: [],
+        at: state.updated_at,
+      });
       return summary();
     } catch (e) {
       state = snapshot;

@@ -81,9 +81,10 @@ for (const fn of ['createProject', 'getProject', 'listProjects', 'updateProject'
   'putAsset', 'getAsset', 'setAsset', 'setAssetHidden', 'listAssets', 'diskStats', 'withIdempotency', 'audit']) {
   eq(typeof repo[fn], 'function', 'createRepo 暴露 ' + fn);
 }
+/* P2 起这些生成历史 DAO 已落地（契约升级：从「本卡不实现」改为「必须实现」） */
 for (const fn of ['createInvocation', 'finishInvocation', 'createGeneration', 'listGenerations',
-  'historySummary', 'appendPrefsEvent']) {
-  eq(typeof repo[fn], 'undefined', '本卡不实现 ' + fn);
+  'historySummary', 'appendPrefsEvent', 'setGenerationHidden', 'setPreferred', 'linkInvocation']) {
+  eq(typeof repo[fn], 'function', 'P2 生成历史 DAO 暴露 ' + fn);
 }
 
 /* ---------- doc.js 最小版 ---------- */

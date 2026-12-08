@@ -25,13 +25,17 @@
   const RESULTS_KEY = 'badge.aiResults';
   const VARIANT_N_KEY = 'badge.aiVariantN';
   const API = '/api/ai';
+  const HISTORY_API = '/api/history';
   const DEFAULT_LIMITS = { max_prompt: 200, max_total: 1000, max_batch: 4, sizes: ['1024x1024', '2048x2048'] };
   const DEFAULT_VARIANTS = 2;
+  const HISTORY_PAGE = 120;
 
   const ai = {
     batch: DEFAULT_VARIANTS,
     detail: 'standard',
     results: [],
+    resultsOffset: 0,
+    resultsTotal: 0,
     generating: false,
     quota: null,
     provider: '',
@@ -46,6 +50,17 @@
     lastElapsed: 0,
     lastUpstreamError: null,   // {msg, raw}：上一次生成被上游拒绝时保留，直到下次生成开始
     groupId: '',
+    /* 生成历史面板（P2） */
+    history: {
+      items: [],
+      total: 0,
+      offset: 0,
+      limit: HISTORY_PAGE,
+      hasMore: false,
+      loading: false,
+      loadedOnce: false,
+      qTimer: 0,
+    },
   };
 
   function fmtVal(v, step) {
@@ -432,6 +447,12 @@
               axes: (d.variant && d.variant.axes) || item.axes || [],
               preferred: false,
               created_at: new Date().toISOString(),
+              /* P2：历史回溯 / 隐藏 / 缩略图 */
+              generation_id: item.generation_id || d.generation_id || '',
+              asset_id: item.asset_id || '',
+              prompt_meta: item.prompt_meta || d.prompt_meta || null,
+              thumb_url: item.thumb_url || '',
+              hidden: false,
             };
             addResult(result, groupNode, placeholders[i]);
             done++;
@@ -460,6 +481,7 @@
       syncButtons();
       updateStatus();
       refreshStatus();
+      if ($('ai-history-list')) loadHistory(true);
       if (done === 0 && groupNode.node.parentNode) groupNode.node.parentNode.removeChild(groupNode.node);
       /* 组头数量按实际张数更新 */
       groupNode.countEl.textContent = done ? done + ' 张' : '';
@@ -533,6 +555,7 @@
   function createCard(r, groupNode, placeholder) {
     const card = el('div', 'ai-card pickable');
     card.dataset.id = r.id;
+    if (r.hidden) card.classList.add('is-hidden');
 
     const tag = el('span', 'ai-variant-tag');
     const isMock = r.provider === 'mock';
@@ -540,6 +563,9 @@
     const mark = el('span', 'ai-pick-mark');
     mark.textContent = '✓';
     mark.hidden = true;
+    const hiddenTag = el('span', 'ai-hidden-tag');
+    hiddenTag.textContent = '已隐藏';
+    hiddenTag.hidden = !r.hidden;
 
     const img = el('img', 'ai-thumb');
     img.src = r.img_url;
@@ -579,11 +605,12 @@
     const dl = el('a', 'btn'); dl.textContent = '下载'; dl.style.flex = '1';
     dl.href = r.img_url + '?download=1';
     dl.setAttribute('download', '');
-    const del = el('button', 'btn'); del.type = 'button'; del.textContent = '删除';
+    const del = el('button', 'btn'); del.type = 'button';
+    del.textContent = r.hidden ? '恢复' : '删除';
     del.addEventListener('click', () => removeResult(r, card, groupNode));
     ops3.append(dl, del);
 
-    card.append(tag, mark, img, meta, ops, ops2, ops3);
+    card.append(tag, hiddenTag, mark, img, meta, ops, ops2, ops3);
     card.__pickBtn = pickBtn;
     card.__mark = mark;
     applyChosen(card, !!r.preferred);
@@ -614,6 +641,8 @@
         group_id: r.group_id || '', variant_id: r.variant_id || '', variant_label: r.variant_label || '',
         axes: r.axes || [], preferred: !!r.preferred,
         is_valid: r.is_valid, created_at: r.created_at,
+        generation_id: r.generation_id || '', asset_id: r.asset_id || '',
+        hidden: !!r.hidden,
       }));
       localStorage.setItem(RESULTS_KEY, JSON.stringify(refs));
     } catch (e) { /* 忽略 */ }
@@ -631,33 +660,65 @@
     }
   }
 
-  function removeResult(r, card, groupNode) {
-    const i = ai.results.indexOf(r);
-    if (i >= 0) ai.results.splice(i, 1);
-    if (card && card.parentNode) card.parentNode.removeChild(card);
-    if (groupNode && groupNode.node && !groupNode.grid.querySelector('.ai-card, .ai-placeholder') && groupNode.node.parentNode) {
-      groupNode.node.parentNode.removeChild(groupNode.node);
+  /* 「删除」= 隐藏（hidden=1，可恢复），不物理删除；历史命令与卡片状态同步 */
+  async function removeResult(r, card, groupNode) {
+    const genId = r.generation_id || (/^gen_/.test(String(r.id || '')) ? r.id : '');
+    const nextHidden = !r.hidden;
+    if (genId) {
+      try {
+        const resp = await fetch(HISTORY_API + '/generations/' + encodeURIComponent(genId), {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ hidden: nextHidden }),
+        });
+        const d = await resp.json().catch(() => ({}));
+        if (!d || d.code !== 0) {
+          NS.ui.toast((d && d.msg) || '操作失败：历史记录不存在', 'err');
+          return;
+        }
+      } catch (e) {
+        NS.ui.toast('操作失败：请确认后端已启动（node server/server.js）', 'err');
+        return;
+      }
+    }
+    r.hidden = nextHidden;
+    if (nextHidden) {
+      const i = ai.results.indexOf(r);
+      if (i >= 0) ai.results.splice(i, 1);
+      if (card && card.parentNode) card.parentNode.removeChild(card);
+      if (groupNode && groupNode.node && groupNode.grid &&
+        !groupNode.grid.querySelector('.ai-card, .ai-placeholder') && groupNode.node.parentNode) {
+        groupNode.node.parentNode.removeChild(groupNode.node);
+      }
+    } else if (card && card.parentNode) {
+      const fresh = createCard(r, groupNode, null);
+      card.parentNode.replaceChild(fresh, card);
     }
     persistResults();
+    /* 历史面板同步：删除/恢复后重新拉当前页 */
+    if ($('ai-history-list')) loadHistory(true);
   }
 
-  async function restoreResults() {
+  /* 恢复最近结果：不再依赖 localStorage 引用；首次拉 120 条（库内无上限，更早的在历史面板翻页） */
+  async function restoreResults(offset) {
     let local = [];
     try { local = JSON.parse(localStorage.getItem(RESULTS_KEY)) || []; } catch (e) { local = []; }
-    if (!Array.isArray(local) || !local.length) return;
+    const off = Math.max(0, Math.trunc(Number(offset)) || 0);
     try {
-      const resp = await fetch(API + '/results?limit=20');
+      const resp = await fetch(API + '/results?limit=' + HISTORY_PAGE + '&offset=' + off);
       const d = await resp.json();
       if (d && d.code === 0 && Array.isArray(d.data)) {
-        ai.results = d.data;
+        ai.results = off > 0 ? ai.results.concat(d.data) : d.data;
+        ai.resultsOffset = off + d.data.length;
+        ai.resultsTotal = typeof d.total === 'number' ? d.total : ai.results.length;
         renderResults();
         persistResults();
         refreshPrefs();
         return;
       }
     } catch (e) { /* 后端不可用 */ }
-    // 离线：只展示本地引用，图片可能 404
-    ai.results = local;
+    /* 离线：只展示本地引用，图片可能 404 */
+    if (off === 0) { ai.results = Array.isArray(local) ? local : []; }
     renderResults();
   }
 
@@ -701,7 +762,10 @@
     for (const g of groups) {
       const groupNode = createGroupNode(g.id, g.prompt, g.items.length);
       groupNode.countEl.textContent = g.items.length + ' 张';
-      for (const r of g.items) createCard(r, groupNode, null);
+      for (const r of g.items) {
+        const card = createCard(r, groupNode, null);
+        if (card) groupNode.grid.appendChild(card);
+      }
       wrap.appendChild(groupNode.node);
     }
 
@@ -719,6 +783,174 @@
       box.append(head, grid);
       wrap.appendChild(box);
     }
+  }
+
+  /* ---------- 生成历史面板（P2，spec-04 §4.3） ---------- */
+  function historyDateText(iso) {
+    const d = new Date(iso);
+    if (!iso || Number.isNaN(d.getTime())) return '';
+    const p = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+
+  function setHistoryCount(n) {
+    const c = $('ai-history-count');
+    if (!c) return;
+    c.textContent = n > 0 ? '共 ' + n + ' 张' : '—';
+  }
+
+  function updateHistoryMore() {
+    const b = $('ai-history-more');
+    if (!b) return;
+    b.hidden = !ai.history.hasMore;
+    b.textContent = '加载更早的 ' + ai.history.limit + ' 张';
+    b.disabled = !!ai.history.loading;
+  }
+
+  function readHistoryFilters() {
+    const proj = $('ai-history-project');
+    const date = $('ai-history-date');
+    const q = $('ai-history-q');
+    const hidden = $('ai-history-hidden');
+    return {
+      projectId: proj ? String(proj.value || '') : '',
+      days: date ? String(date.value || '') : '',
+      q: q ? String(q.value || '').trim().slice(0, 100) : '',
+      includeHidden: !!(hidden && hidden.checked),
+    };
+  }
+
+  function renderHistoryList() {
+    const list = $('ai-history-list');
+    if (!list) return;
+    list.innerHTML = '';
+    setHistoryCount(ai.history.total);
+    updateHistoryMore();
+    const items = ai.history.items;
+    if (!items.length) {
+      const empty = el('div', 'ai-history-empty');
+      empty.textContent = '暂无生成历史（生成一张后会自动出现在这里）';
+      list.appendChild(empty);
+      return;
+    }
+    const groups = [];
+    const byId = new Map();
+    for (const r of items) {
+      const gid = r.group_id || ('single:' + (r.generation_id || r.id));
+      let g = byId.get(gid);
+      if (!g) {
+        g = { id: gid, prompt: r.prompt || r.user_prompt || '', items: [] };
+        byId.set(gid, g);
+        groups.push(g);
+      }
+      g.items.push(r);
+    }
+    for (const g of groups) {
+      const when = historyDateText(g.items[0] && g.items[0].created_at);
+      const title = (when ? when + ' · ' : '') + (g.prompt || '—');
+      const groupNode = createGroupNode(g.id, title, g.items.length);
+      groupNode.countEl.textContent = g.items.length + ' 张';
+      for (const r of g.items) {
+        const card = createCard(r, groupNode, null);
+        if (card) groupNode.grid.appendChild(card);
+      }
+      const node = groupNode.node;
+      node.classList.add('ai-history-group');
+      list.appendChild(node);
+    }
+  }
+
+  /**
+   * 拉取生成历史（分页；reset=true 回到第一页）。
+   * 后端不可用时退化为本地最近结果引用，保证面板不空白。
+   */
+  async function loadHistory(reset) {
+    const list = $('ai-history-list');
+    if (!list) return;
+    if (ai.history.loading) return;
+    ai.history.loading = true;
+    updateHistoryMore();
+    const offset = reset ? 0 : ai.history.offset;
+    const f = readHistoryFilters();
+    const qs = new URLSearchParams();
+    qs.set('limit', String(ai.history.limit));
+    qs.set('offset', String(offset));
+    if (f.projectId) qs.set('projectId', f.projectId);
+    if (f.q) qs.set('q', f.q);
+    if (f.includeHidden) qs.set('includeHidden', '1');
+    if (f.days) {
+      const days = Number(f.days);
+      if (Number.isFinite(days) && days > 0) {
+        qs.set('from', new Date(Date.now() - days * 24 * 3600 * 1000).toISOString());
+      }
+    }
+    try {
+      const resp = await fetch(HISTORY_API + '/generations?' + qs.toString());
+      const d = await resp.json().catch(() => ({}));
+      if (!d || d.code !== 0 || !d.data || !Array.isArray(d.data.items)) {
+        throw new Error((d && d.msg) || '历史接口不可用');
+      }
+      ai.history.items = reset ? d.data.items : ai.history.items.concat(d.data.items);
+      ai.history.total = typeof d.data.total === 'number' ? d.data.total : ai.history.items.length;
+      ai.history.offset = offset + d.data.items.length;
+      ai.history.hasMore = !!(d.data.page && d.data.page.hasMore);
+      ai.history.loadedOnce = true;
+    } catch (e) {
+      if (reset) {
+        ai.history.items = ai.results.slice();
+        ai.history.total = ai.resultsTotal || ai.history.items.length;
+        ai.history.hasMore = false;
+      }
+    } finally {
+      ai.history.loading = false;
+      renderHistoryList();
+    }
+  }
+
+  async function loadHistoryProjects() {
+    const sel = $('ai-history-project');
+    if (!sel) return;
+    try {
+      const resp = await fetch('/api/projects?limit=100');
+      const d = await resp.json().catch(() => ({}));
+      if (!d || d.code !== 0 || !d.data || !Array.isArray(d.data.items)) return;
+      const keep = String(sel.value || '');
+      while (sel.children && sel.children.length > 1) sel.removeChild(sel.children[sel.children.length - 1]);
+      for (const p of d.data.items) {
+        const opt = el('option');
+        opt.value = p.id;
+        opt.textContent = p.title || p.id;
+        sel.appendChild(opt);
+      }
+      sel.value = keep;
+    } catch (e) { /* 后端不可用：只保留「全部项目」 */ }
+  }
+
+  function initHistory() {
+    if (!$('ai-history-list')) return;
+    const more = $('ai-history-more');
+    if (more) more.addEventListener('click', () => loadHistory(false));
+    const proj = $('ai-history-project');
+    if (proj) proj.addEventListener('change', () => loadHistory(true));
+    const date = $('ai-history-date');
+    if (date) date.addEventListener('change', () => loadHistory(true));
+    const hidden = $('ai-history-hidden');
+    if (hidden) hidden.addEventListener('change', () => loadHistory(true));
+    const q = $('ai-history-q');
+    if (q) {
+      q.addEventListener('input', () => {
+        clearTimeout(ai.history.qTimer);
+        ai.history.qTimer = setTimeout(() => loadHistory(true), 300);
+      });
+    }
+    const box = $('ai-history');
+    if (box) {
+      box.addEventListener('toggle', () => {
+        if (box.open && !ai.history.loadedOnce) loadHistory(true);
+      });
+    }
+    loadHistoryProjects();
+    loadHistory(true);
   }
 
   function regenerate(r) {
@@ -749,10 +981,12 @@
       }
       const gid = r.group_id || '';
       for (const x of ai.results) if (x !== r && gid && x.group_id === gid) x.preferred = false;
+      for (const x of ai.history.items) if (x !== r && gid && x.group_id === gid) x.preferred = false;
       r.preferred = true;
       clearGroupChosen(groupNode);
       applyChosen(card, true);
       persistResults();
+      if ($('ai-history-list')) renderHistoryList();
       if (d.data && d.data.prefs) { ai.prefs = d.data.prefs; renderPrefs(); }
       const applied = Array.isArray(d.applied) ? d.applied : [];
       const phrases = applied.map(a => axisBiasPhrase(a.axis, a.bias)).filter(Boolean);
@@ -857,7 +1091,30 @@
     }
   }
 
-  /* ---------- 提示词查看 ---------- */
+  /* ---------- 提示词查看（用户原文 / 实际发送 / 组装输入，spec-03 §3.1、04 册 §4.3） ---------- */
+  function assemblyInputText(r) {
+    const m = r && r.prompt_meta && typeof r.prompt_meta === 'object' ? r.prompt_meta : null;
+    if (!m) return '（该结果未保存组装输入，可能由旧版本生成）';
+    const applied = Array.isArray(m.prefsApplied) && m.prefsApplied.length
+      ? m.prefsApplied.map(a => axisBiasPhrase(a.axis, a.bias) || (a.axis + '-' + a.bias)).join('、')
+      : '无';
+    const snapApplied = m.prefsSnapshot && Array.isArray(m.prefsSnapshot.applied)
+      ? m.prefsSnapshot.applied : [];
+    const lines = [
+      '提示词版本：' + (m.promptVersion || '—'),
+      '细节档：' + (m.detail || r.detail || '—'),
+      '偏好档位：' + (applied !== '无' ? applied : (snapApplied.length
+        ? snapApplied.map(a => a.axis + '-' + a.bias).join('、') : '无')),
+      '变体侧重：' + (r.variant_label || '基准版'),
+      '变体补丁：' + (m.variantPatch || '（无）'),
+      '命中重复词：' + (Array.isArray(m.duplicateTerms) && m.duplicateTerms.length
+        ? m.duplicateTerms.join('、') : '无'),
+      '批次：' + (Number(m.batch) || 1) + ' 张 · 第 ' + ((Number(m.variantIndex) || 0) + 1) + ' 张',
+    ];
+    if (m.truncated) lines.push('提示词已截断到 200 字');
+    return lines.join('\n');
+  }
+
   function openPromptViewer(r) {
     const overlay = el('div', 'ai-vmask');
     overlay.classList.add('show');
@@ -866,8 +1123,14 @@
     title.textContent = '本次发送的完整提示词';
     const note = el('div', 'ai-vnote');
     note.textContent = r.variant_label ? '变体：' + r.variant_label : '变体：基准版';
+    const user = el('div', 'ai-vnote');
+    user.textContent = '用户原文：' + (r.prompt || r.user_prompt || '（未记录）');
     const pre = el('pre', 'ai-prompt-pre');
     pre.textContent = r.prompt_used || '（该结果未保存提示词，可能由旧版本生成）';
+    const metaTitle = el('div', 'ai-vnote');
+    metaTitle.textContent = '组装输入（为什么发的是这段提示词）';
+    const meta = el('div', 'ai-prompt-meta');
+    meta.textContent = assemblyInputText(r);
     const ops = el('div', 'modal-ops');
     const copy = el('button', 'btn primary');
     copy.type = 'button';
@@ -884,7 +1147,7 @@
     closeBtn.type = 'button';
     closeBtn.textContent = '关闭';
     ops.append(copy, closeBtn);
-    modal.append(title, note, pre, ops);
+    modal.append(title, note, user, pre, metaTitle, meta, ops);
     overlay.appendChild(modal);
     document.body.appendChild(overlay);
 
@@ -1061,7 +1324,7 @@
     openVectorizeCore({
       note: '默认自动阈值；可切手动、反相或换预设。确认后载入「源文件」并触发渲染。',
       request({ auto, invert, preset, sliderValue, signal }) {
-        const body = { imageId: result.id, autoThreshold: auto, invert, preset };
+        const body = { imageId: result.asset_id || result.id, autoThreshold: auto, invert, preset };
         if (!auto) body.threshold = sliderValue;
         return fetch(API + '/vectorize', {
           method: 'POST',
@@ -1072,8 +1335,11 @@
       },
       onConfirm(svg, v) {
         const aiMeta = {
+          assetId: result.asset_id || result.id || '',
+          generationId: result.generation_id || '',
           prompt: result.prompt || '',
           prompt_used: result.prompt_used || '',
+          promptUsed: result.prompt_used || '',
           variant: result.variant_label || '',
           provider: result.provider || '',
           model: result.model || '',
@@ -1186,6 +1452,7 @@
     refreshStatus();
     restoreResults();
     refreshPrefs();
+    initHistory();
   }
 
   NS.ai = { init, importRasterImage };

@@ -1068,6 +1068,28 @@ void main() {
               </div>
             </div>
           </details>
+          <details class="sec sub ai-history" id="ai-history">
+            <summary>生成历史<span class="unit-hint" id="ai-history-count">—</span></summary>
+            <div class="sec-body">
+              <div class="ai-history-filters">
+                <select id="ai-history-project" aria-label="按项目筛选">
+                  <option value="">全部项目</option>
+                </select>
+                <select id="ai-history-date" aria-label="按日期筛选">
+                  <option value="">全部日期</option>
+                  <option value="7">近 7 天</option>
+                  <option value="30">近 30 天</option>
+                  <option value="90">近 90 天</option>
+                </select>
+                <input id="ai-history-q" type="search" maxlength="100" placeholder="搜索提示词…" aria-label="搜索提示词">
+                <label class="check-row ai-history-hidden"><input type="checkbox" id="ai-history-hidden"> 显示已隐藏</label>
+              </div>
+              <div class="ai-history-list" id="ai-history-list"></div>
+              <div class="btn-row">
+                <button class="btn" type="button" id="ai-history-more" hidden>加载更早的 120 张</button>
+              </div>
+            </div>
+          </details>
         </div>
       </details>
 

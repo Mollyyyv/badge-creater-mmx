@@ -1112,6 +1112,33 @@ select:focus { outline: none; border-color: var(--accent); }
 }
 .ai-pref-reset:hover { color: var(--text); }
 
+/* ---------- 生成历史（P2） ---------- */
+.ai-history .unit-hint { margin-left: 6px; font-size: 10.5px; color: var(--muted); font-weight: 400; }
+.ai-history-filters {
+  display: grid; grid-template-columns: minmax(0, 1fr) 88px; gap: 6px; margin: 6px 0 8px;
+}
+.ai-history-filters select, .ai-history-filters input { min-width: 0; font-size: 11px; }
+.ai-history-hidden { grid-column: 1 / -1; font-size: 11px; }
+.ai-history-list { display: flex; flex-direction: column; gap: 10px; }
+.ai-history-list .ai-group-head { font-size: 10.5px; }
+.ai-history-empty {
+  color: var(--muted); font-size: 11px; padding: 10px; text-align: center;
+  border: 1px dashed var(--border-strong); border-radius: 8px;
+}
+.ai-card.is-hidden { opacity: .62; }
+.ai-hidden-tag {
+  position: absolute; top: 12px; right: 36px; z-index: 2;
+  font-size: 10px; padding: 1px 7px; border-radius: 999px;
+  color: #92400e; background: #fef3c7; border: 1px solid #fcd34d;
+}
+.ai-prompt-meta {
+  margin: 6px 0; padding: 8px; border-radius: 8px; background: var(--panel-2);
+  color: var(--text-2); font-size: 11px; line-height: 1.65; white-space: pre-wrap; word-break: break-word;
+}
+@media (max-width: 360px) {
+  .ai-history-filters { grid-template-columns: minmax(0, 1fr); }
+}
+
 .ai-loading {
   display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px;
   padding: 10px; border: 1px dashed var(--border-strong); border-radius: 10px;
