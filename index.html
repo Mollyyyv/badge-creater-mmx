@@ -1590,7 +1590,8 @@ void main() {
           </div>
           <button class="btn" id="btn-clear-snapshots" style="width:100%">清空快照库</button>
         </div>
-        <div class="snap-hint">快照仅保存参数（不含 SVG 原图），绑定引用当前素材；SVG 变更后旧快照渲染结果可能变化。</div>
+        <input type="text" id="snap-filter" class="snap-filter" placeholder="按名称筛选快照…" spellcheck="false">
+        <div class="snap-hint">快照保存完整项目文档：图案原文（内容寻址 sha256）、文本层、填色与全部参数。应用快照 = 原子还原，旧快照会自动迁移进本机数据库。</div>
         <div class="snap-list" id="snap-list"></div>
         <div class="snap-detail" id="snap-detail">
           <div class="snap-detail-empty">选中快照后查看参数详情与对比</div>
@@ -1755,10 +1756,12 @@ window.__bootScriptError = (function () {
      sha256 最前（纯 JS 摘要，snapshot-doc 依赖它）；
      snapshot-doc 必须在 ui.js 之后、main.js 之前（main 启动时要 checkModules 到它；
      它是 server/ai/db/doc.js 的同一份源文件）；
-     db-client 在 snapshot-doc 之后、main.js 之前（main 启动时要用它探测后端）。 -->
+     db-client 在 snapshot-doc 之后、main.js 之前（main 启动时要用它探测后端）；
+     history-store 在 db-client 之后、main.js 之前（快照库唯一数据层：保存/还原/迁移/导入导出）。 -->
 <script src="js/sha256.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/snapshot-doc.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/db-client.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
+<script src="js/history-store.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 <script src="js/main.js" onerror="window.__bootScriptError && __bootScriptError(this.src)"></script>
 </body>
 </html>
