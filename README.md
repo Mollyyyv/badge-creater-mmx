@@ -10,7 +10,7 @@
 
 - PixiJS 7.4.2 已本地化在 `vendor/pixi-7.4.2.min.js`（UMD），无需 CDN、无需联网。
 - 其余模块均为项目内自包含 JS，无 ES 模块、无构建步骤，`file://` 直接可用。
-- 双击 `test.html` 可运行纯模块自测（覆盖矩阵/SVG 路径/轮廓/镂空分类/EDT/SDF 打包/描边中心线/底座距离场，不依赖 PixiJS/WebGL）。
+- 双击 `test.html`（本地副本，已移出版本库）可运行纯模块自测（覆盖矩阵/SVG 路径/轮廓/镂空分类/EDT/SDF 打包/描边中心线/底座距离场，不依赖 PixiJS/WebGL）。
 
 ## 图层能力（三个 Pass）
 
@@ -43,7 +43,7 @@
   扩域会让位图按错误密度写进 atlas → 字形塌缩、**文字完全不可见**（v1 踩过）。
   执行方若需支持「文字远离画布」，须让烘焙密度与域同步（方案 B），而不是放开拖拽半幅。
 - `uTextUvScale / uTextUvOffset` 仍保留在片元里，但值恒为 `(1,1)/(0,0)`；
-  `compositeAtlas` 会忽略非单位 `opts.domain` 并告警一次。`test-code-health` C6 静态锁死坐标基。
+  `compositeAtlas` 会忽略非单位 `opts.domain` 并告警一次。坐标基由静态契约锁死（C6：像素坐标必须是 `bx * res`）。
 - **导出取景钳制**：`clampExtentSpan()`（`EXTENT_MAX_SPAN_UV = 1.2`，由「主体 display 不低于无文字时 60%」反推）
   在预览与导出两处共用，避免文本包围盒把取景撑大导致导出主体缩成一点（白板）。
 - 排障（两条命令）：
@@ -82,7 +82,7 @@
 - **文本材质（特征色径向渐变，2026-12-03 v2）**：文本层是**一条独立的渲染管线**，与图案层完全解耦——不采样 SDF、不算高度场、不做 Blinn-Phong 光照，用自己的片元 `#text-fragment-shader` 和 4 张自有纹理。
   - **立体感来自材质本身的明暗**：每个材质从 `图片/材质/*.png` 里用 k-means 提取特征色（按亮度升序），片元按「到笔画中轴的距离」做径向渐变：**越靠边沿越深、越靠中轴越亮**。不做任何法线/光照计算。
   - **色数可变（2026-12-03 二期）**：钻石切面与镭射幻彩各 **9 个特征色**（色相复杂，5 色会把色彩压扁——实测钻石亮度跨度 122→**150**、幻彩 92→**119**），其余 5 个材质保持 5 色。色表统一按 `STRIDE = 9` 打包，5 色材质用**线性重采样**扩到 9 个等距点（实测观感偏差最大 ΔE76 **1.88**，肉眼不可辨）；片元因此只有 `ramp9` 一条分支。
-  - **不能用「复制末色」补齐**：实测 41 个采样点里会出现 20 个步长为零，后半个渐变直接平掉。`test-text-materials-shape.cjs` 对此有反例保护（改回去立刻变红）。
+  - **不能用「复制末色」补齐**：实测 41 个采样点里会出现 20 个步长为零，后半个渐变直接平掉。色表分布有反例保护（改回后半个渐变会立刻变平）。
   - **幻彩的色相交融**：`blendMode: 'hue'` 的材质在亮度排序后按色相重排，**但必须保持亮度单调不减**——全局按色相排或贪心跳跃都会让亮度跳变（实测分别得到 `L=[107,222,186,…]` 与 `[…,226,144,…]`），因此实际做法是「按亮度带分桶、桶内按色相微调」。
   - 内置材质：拉丝铜 / 拉丝银 / 金箔 / 木纹 / 钻石切面 / 镭射幻彩 / 铂金（`js/text-materials.js#TEXT_MATERIALS`，由 `scripts/build-feature-colors.cjs` 从图片实测生成）。
   - 片元输入：`uTextTex`（覆盖度+距离）/ `uTextColorTex`（轮廓色与纯色）/ `uTextMatIdTex`（每像素材质索引，255 = 无材质）/ `uColorLut`（256×1 特征色表）；`t = dPx / uStrokeHalfPx`，其中 `uStrokeHalfPx` 是每个框烘焙时算出的**笔画半宽 px@2048**（`NS.textBake.strokeHalfWidth`，内部距离的 P90）。
@@ -99,7 +99,7 @@
     - 显示规则：选中 1 个框显示；0 个或多选隐藏；所在图层隐藏也不显示；关闭后取消选中再选回可恢复。新建框 / 应用预设 / 撤销重做 / 切换图层等所有改选中的路径都会同步浮窗。
     - 定位用 `NS.renderer.getViewMetrics()`，与选框覆盖层**同一套换算**，逐像素对齐；4 候选位（右→左→下→上）取第一个「不压框中心且完全在容器内」的，兜底夹取。
     - **留在侧栏的只有全局项**：图层不透明度、启用材质渐变（`state.textMatOn`）、平涂阴影（`state.textShadow`）——这些作用于所有文字，不属于单个框。「框/层」分页已删除（框页参数全进浮窗，层页只剩不透明度）。
-  - **「同层 / 全部」材质同步按钮已删除**（用户要求）：UI 按钮、`ui.js` 监听、`main.js` 的 `onSyncTextMaterial`/`syncTextMaterial`/`syncTextMaterialModel` 全链路清除（`test-text-material-sync-removed.cjs` 锁 0 残留）。批量改材质仍可用：**多选框 → 改材质一次生效**（走 `applyTextMaterialId` 的多选分支）。
+  - **「同层 / 全部」材质同步按钮已删除**（用户要求）：UI 按钮、`ui.js` 监听、`main.js` 的 `onSyncTextMaterial`/`syncTextMaterial`/`syncTextMaterialModel` 全链路清除，源码里已无残留。批量改材质仍可用：**多选框 → 改材质一次生效**（走 `applyTextMaterialId` 的多选分支）。
 - **平涂阴影（2026-12-03 修复）**：单层灰色复制沿 `−normalize(uLightDir2)` 偏移一次采样，距离**恒为 `maxDist`**，与光照仰角无关。
   - **修复内容**：原式 `distPx = maxDist × cos(仰角)` 在光接近顶光时把偏移压到 0（实测 89°→0.84px、90°→0px）。而阴影只画在字形外像素上，偏移趋 0 时采样点落回该空像素（覆盖度 0）→ **阴影完全消失**。现在调大就看得见。
   - **量程修正**：「最大长度」滑块原为 `0..2`，而数据默认 48、上限 120——一拖就被压到 ≤2，「调大」失效。现改为 `0..120 step 1`，与 `CONST.maxDistCap` 一致。
@@ -127,65 +127,20 @@
 
 ### 自测
 
-```bash
-node test-clip.cjs           # 底座内接形场（图案里侧裁切基准）
-node test-text-layout-v4.cjs # 五种布局（直排/上弧/下弧/整圈/斜排）
-node test-text-gesture.cjs   # 旋转增量 / PPT 缩放 / 布局控制点映射
-node test-text-serialize.cjs # 图层模型 / JSON 往返 / 锚点
-node test-text-bake-v3.cjs   # 框级烘焙 / 图集合成（Canvas2D 桩）
-node test-text-cache.cjs     # 两级缓存 + 叠放顺序 + JSON 1:1（端到端）
-node test-text-sdf.cjs       # 文本材质距离场（EDT 公开接口）
-node test-fonts.cjs          # 字体注册表（分组 / 回退 / 唯一 id）
-node test-layer-entry.cjs    # 图层入口 / 参数抽屉 / 文本交互静态契约
-node test-shader-syntax.cjs  # 片元静态检查（配对 / uniform 预算 / WebGL1 红线）
-node test-base-sdf.cjs && node test-stroke-sdf.cjs && node test-adjust.cjs   # 内核回归
-```
-
-文本图层专项（G1 画布全域 / G2 材质同源 / G3 阴影随光）：
+> **2026-12-08 收尾**：开发期的 `test-*.cjs` / `test.html` 已移出版本库（`.gitignore` 忽略），
+> 磁盘副本仅作排障工具保留，不再是项目门。项目级的验证入口收敛为下面几条脚本：
 
 ```bash
-node test-text-extent.cjs     # 取景并入文本包围盒 / 视口与框相交
-node test-text-material.cjs   # 材质槽 → LUT 槽位映射、材质同步模型
-node test-text-shadow.cjs     # 投影公式 1/tanθ（长度/方向/钳制/字号缩放）
-node test-view-model.cjs      # 相机取景唯一真源 + 导出/预览同构（文本片元、SDF 让出策略）
-node scripts/export-wysiwyg.mjs  # 无头 Edge 实测「导出 vs 画布」：SSIM / IoU / ΔRGB / 宽高比 / 光向象限
-node test-anim-export.cjs     # 光照动画帧参数 + WebM 导出降级
-node test-glsl-semantics.cjs  # 把片元里的 texelToMat / textShadowProj 转译执行后与 JS 对拍
-node test-docs-consistency.cjs # 文档与代码常量公式口径一致
-node test-g1-canvas.cjs && node test-g2-material.cjs && node test-g3-shadow.cjs  # 按需求目标分组的不变量护栏
+node scripts/check-repo-hygiene.mjs   # 仓库卫生：根目录白名单 / 测试与产物不入库 / 脚本引用一致
+node scripts/demo-smoke.mjs           # 端到端冒烟：建项目 → 存稿 → 应用 → 生成 → 历史 → 导出/导入（数据落 .tmp/）
+node scripts/db-stats.mjs             # 各表行数、图片/缩略图/库体积与剩余磁盘
 ```
 
-文本特征色渐变专项（2026-12-03 v2，独立管线）：
-
-```bash
-node test-text-gradient-visual.cjs # 七材质渐变：边沿→中心单调变亮、跨度、两两可辨
-node test-text-ramp-exec.cjs       # 把 GLSL 的 featureColor/ramp9 转译执行（真实色表数据）
-node test-text-materials-shape.cjs # 色数分布 [5,5,5,5,9,9,5] + STRIDE=9 + 重采样反例保护
-node test-text-float-panel.cjs     # 整块属性搬进浮窗：控件归属 + 白底静态断言 + 跟框/失选隐藏/多选隐藏
-node test-text-float-drag.cjs      # 浮窗拖动：跟手/3px 阈值/clamp/每框记忆/拖动中抑制相机回调/双击复位
-node test-text-layout-select.cjs   # 布局下拉 11 项全部套用到当前框（不再新建）
-node test-add-menu.cjs             # 两按钮悬停 11 项菜单：150/200ms 时序、单节点复用、移入不消失
-node test-text-add-layer-modes.cjs # ＋文本层 四种图层状态都新建层，且新层恰好 1 框、进入编辑态
-node test-preset-apply-to-box.cjs  # 预设套框：20 字段白名单 + 12 字段不搬 + 不覆盖已有文字
-node test-text-material-sync-removed.cjs # 「同层/全部」全链路 0 残留 + 多选批量仍可用
-node test-text-atlas-matid.cjs     # atlas 产出每像素材质索引图 + 笔画半宽 halfWidthPx
-node test-text-filter-decouple.cjs # 文本 Pass 与图案 Pass 是两套独立 filter/uniform
-node test-text-shader-skeleton.cjs # 文本片元骨架：4 采样器 / 无 SDF·高度·光照标识符
-node test-text-uniform-wiring.cjs  # 四张纹理真的接上（不是 WHITE 占位）+ 光向跟随 provider
-node test-shader-syntax.cjs        # 两个片元的括号/uniform/结构检查
-node test-text-material.cjs        # 特征色链路 + 材质同步模型
-node test-text-shadow.cjs          # 单层阴影：方向/距离/钳制
-node test-glsl-semantics.cjs       # 把片元里的 texelToMat / shadowMask 转译执行后与 JS 对拍
-node test-docs-consistency.cjs     # 文档与代码常量公式口径一致
-node test-g1-canvas.cjs && node test-g2-material.cjs && node test-g3-shadow.cjs  # 按需求目标分组的不变量护栏
-node test-flat-material.cjs        # 图案层 LUT 契约（v1 flatShade 已确认移除）
-node test-text-slot-range.cjs      # 旧槽位 → matId 迁移（铜/银/金/铂/钻/全息/木制）
-node test-text-material-select.cjs # 材质下拉「选择后必须生效」+ 切换后弹文字提示
-node test-text-material-uptake.cjs # 材质取色链路端到端：7 材质各自取到色、不变白
-node test-text-bounds-wiring.cjs   # 文本可移动边界与图案层统一（clampToDragBounds）
-node test-glsl-lint.cjs            # 片元静态校验：括号/未定义函数/未声明标识符/struct 构造参数
-node test-text-atlas.cjs           # 图集分辨率按设备像素密度分档（抗栅格化）
-```
+前端模块的纯函数回归（矩阵 / SVG 路径 / 轮廓 / EDT / SDF 打包 / 取景）可在浏览器里打开
+`test.html`（本地副本）手工运行，或直接对 `js/` 下的模块做 Node 侧直接调用。
+原有 139 个开发期测试（`test-*.cjs`）的磁盘副本可作为排障工具单独运行，例如
+`node test-view-model.cjs`（相机取景唯一真源）、`node test-code-health.cjs`（同名函数/空 catch/实参个数静态契约）；
+它们随本次收尾移出版本库，不再随仓库分发。
 
 特征色表由脚本从材质图片重新生成（改图后跑一次）：
 
@@ -379,14 +334,13 @@ SVG 上传 ─► 解析(viewBox/变换/fill-rule，shape→path)
 # 打开 http://127.0.0.1:8000/index.html?perf=1
 node scripts/perf-baseline.mjs --scenario text-pattern --runs 3 --out .perf/base.json
 node scripts/perf-baseline.mjs --compare .perf/base.json     # 与基线对照
-node test-frame-scheduler.cjs        # 调度器行为契约（合并/顺序/预算/看门狗）
-node test-thumb-drag-freeze.cjs      # 拖拽期缩略图生成数必须为 0
-node test-hover-light.cjs            # hover 不得触发全链路 sync
-node test-perf-hud.cjs               # 计数器接线
+# 行为契约（调度器合并/预算看门狗、拖拽期缩略图冻结、hover 不触发全链路 sync）由
+# test-frame-scheduler.cjs / test-thumb-drag-freeze.cjs / test-hover-light.cjs 的磁盘副本手工运行，
+# 这些测试已随 2026-12-08 收尾移出版本库。
 ```
 
 > 基准脚本需要 Edge/Chrome。headless 在部分沙箱环境无法创建 mojo 通道（`访问拒绝 0x5`），
-> 此时脚本打印 SKIP 并以 0 退出，行为契约由上面 4 个测试兜底。
+> 此时脚本打印 SKIP 并以 0 退出。
 
 ### 其他
 
@@ -404,7 +358,7 @@ node test-perf-hud.cjs               # 计数器接线
 默认用 Node 直接跑：`node server/server.js`（`npm start` 等价，带 `--no-warnings` 屏蔽 `node:sqlite` 的实验性警告）。
 需要 **Node ≥ 22.5**（内置 `node:sqlite`，无原生编译、无额外依赖）。
 
-数据落在 `server/data/`（**已被 `.gitignore` 忽略，不进版本库**）：
+数据落在 `server/data/`（数据根 = `WB_DATA_DIR`，**已被 `.gitignore` 忽略，不进版本库**）：
 
 | 路径 | 内容 | 生命周期 |
 | --- | --- | --- |
@@ -413,6 +367,12 @@ node test-perf-hud.cjs               # 计数器接线
 | `server/data/thumbs/` | 快照与素材缩略图（JPEG，最长边 256） | 随所属记录 |
 | `server/data/backups/` | 迁移前 / 每日 03:00 / 清理前（`db-gc --apply`）的 `VACUUM INTO` 副本 | 最近 14 份 + 每月各 1 份（合计上限 24 份，超出删最旧） |
 | `server/data/migrations.log` | 迁移执行记录（最近 200 行） | 滚动 |
+| `server/data/runtime/quota.json` | 每日 AI 调用额度计数（原 `server/.quota.json`，启动时自动搬迁） | 每日滚动；可用 `AI_QUOTA_FILE` 覆盖 |
+| `server/data/runtime/prefs.json` | 审美画像（原 `server/.prefs.json`，启动时自动搬迁；损坏则 `.bak` 备份后重置） | 长期；可用 `AI_PREFS_FILE` 覆盖 |
+| `server/data/legacy-cache-archive/` | 2026-12-08 之前 AI 图片的旧缓存（原 `server/.cache/ai.old`），**只读兼容层**：旧 `img_*` 链接仍可读 | 只读、体积冻结（已删除 24h TTL 淘汰），确认无用后可手工删除 |
+
+> 存储约定（2026-12-08 收尾）：任何运行时写入都只在数据根之下，`server/` 其余部分只放代码与 `.env`；
+> `node scripts/check-repo-hygiene.mjs` 会检查数据目录 / 测试文件 / 产物目录是否被误提交进版本库。
 
 **环境变量**（写进 `server/.env` 或进程环境）：
 
@@ -420,7 +380,10 @@ node test-perf-hud.cjs               # 计数器接线
 | --- | --- | --- |
 | `PORT` / `HOST` | `8080` / `127.0.0.1` | 监听地址 |
 | `WB_DB_FILE` | `server/data/badge.db` | 主库路径；换位置时备份目录跟随库文件所在目录 |
-| `WB_DATA_DIR` | `server/data` | 数据根目录（图片/缩略图/备份的相对基准） |
+| `WB_DATA_DIR` | `server/data` | 数据根目录：主库、图片、缩略图、备份、`runtime/`（额度与画像）、`legacy-cache-archive/` 全部在它之下；换盘只需改这一个变量 |
+| `AI_QUOTA_FILE` | `<WB_DATA_DIR>/runtime/quota.json` | 额度计数文件覆盖（相对路径相对仓库根） |
+| `AI_PREFS_FILE` | `<WB_DATA_DIR>/runtime/prefs.json` | 审美画像文件覆盖 |
+| `AI_CACHE_DIR` | `<WB_DATA_DIR>/legacy-cache-archive` | 旧缓存只读兼容层的目录覆盖（仅排障用） |
 | `WB_DB_SELFCHECK` | 不设（= 不跑） | 设为 `1` 时在 `open()` 里跑 `PRAGMA integrity_check`（冷启动会变慢，排障时才开）；写入时的机会式自检最多 10 分钟一次，失败后可由后续成功自检解除只读（不必重启） |
 | `WB_DB_SELFCHECK_INTERVAL_MS` | 不设（= 600000） | 机会式自检的最小间隔（**仅供测试**：`0` = 每次写都查） |
 | `WB_DB_FORCE_READONLY` | 不设 | 设为 `1` 强制只读模式（**仅供测试/演练**，正常不设） |
@@ -488,10 +451,10 @@ node scripts/db-gc.mjs --older-than 90 --apply     # 真删：先 VACUUM INTO �
 - 内容唯一真源是 `js/help-content.js`（13 模块 × 4 段 + 控件映射），`js/help.js` 只负责渲染与交互。
 - 交互：悬停 250ms 或点击打开；再次点击关闭；指针移入弹层保持展开；`Esc` 关闭并还焦点；
   触摸设备只用点击；长文案自动改为居中抽屉并内部滚动。
-- 一致性由 `node test-help-coverage.cjs` 守护：按钮集合 = 模块集合、`title` 与 `<summary>` 一致、
-  四段长度合规、控件映射覆盖率 ≥ 90%、`controls` 里的 id 必须真实存在。
+- 一致性契约（按钮集合 = 模块集合、`title` 与 `<summary>` 一致、四段长度、控件映射覆盖率 ≥ 90%、
+  `controls` 里的 id 必须存在）由 `test-help-coverage.cjs` 的磁盘副本守护（该测试已移出版本库）。
 
-**改面板后请同步更新帮助**：新增控件的 id 要加进对应模块的 `controls`，否则覆盖率测试会掉下来。
+**改面板后请同步更新帮助**：新增控件的 id 要加进对应模块的 `controls`，否则覆盖率检查会掉下来。
 
 
 ## 启动故障自查
@@ -508,9 +471,11 @@ node scripts/db-gc.mjs --older-than 90 --apply     # 真删：先 VACUUM INTO �
 自检命令（Node，无需浏览器）：
 
 ```bash
-node test-boot-diagnostics.cjs   # 启动链路的静态契约（模块自检 / 错误分类 / onerror）
-node test-boot-smoke.cjs         # 用 vm + DOM 桩真执行 index.html 的全部 41 个脚本，验证 boot 不抛异常
+node scripts/check-repo-hygiene.mjs   # 仓库卫生 + 前端脚本引用完整性（C-5：index.html 引用与磁盘一一对应）
 ```
+
+> 启动链路的静态契约（模块自检 / 错误分类 / `onerror`）与「vm + DOM 桩真执行全部脚本」由
+> `test-boot-diagnostics.cjs` / `test-boot-smoke.cjs` 的磁盘副本手工运行，这两个测试已移出版本库。
 
 ## 已知限制
 

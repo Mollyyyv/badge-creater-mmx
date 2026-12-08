@@ -40,6 +40,10 @@ const { saveGenerationWithAsset } = require('./ai/save-generation');
 const { createHealthGate } = require('./ai/db/health');
 
 const ROOT = path.resolve(__dirname, '..');
+/* 数据根：一切运行时数据都落在这里（WB_DATA_DIR 可整体换盘），见 plan/2026-12-08_系统收尾_存储路径_测试文件清理方案 */
+const DATA_DIR = process.env.WB_DATA_DIR
+  ? path.resolve(process.env.WB_DATA_DIR)
+  : path.join(__dirname, 'data');
 const PORT = Number(process.env.PORT || 8080);
 /* 测试钩子：模拟时钟推进（spec-03 §7.1「注入 now=+720h」），生产不设即真实时间 */
 const CLOCK_OFFSET_MS = (() => {
@@ -138,10 +142,44 @@ function readRawBody(req, maxBytes) {
   });
 }
 
-/* ---------- 额度统计（每日计数 + 文件兜底持久化） ---------- */
+/* ---------- 额度统计（每日计数 + 文件兜底持久化） ----------
+ * 2026-12-08 收尾：额度文件跟数据根走（<数据根>/runtime/quota.json），启动时把旧位置
+ * server/.quota.json 一次性搬过来；搬迁失败退回旧位置，额度功能不能因迁移死亡。 */
+const RUNTIME_DIR = path.join(DATA_DIR, 'runtime');
+const LEGACY_RUNTIME_FILES = ['.quota.json', '.prefs.json', '.prefs.json.bak'];
+
+/** 把旧位置的本机运行状态搬进数据根（目标已存在 / 源损坏 / 无权限都只跳过，不阻塞启动） */
+function migrateRuntimeFiles() {
+  try { fs.mkdirSync(RUNTIME_DIR, { recursive: true }); } catch (e) {
+    console.warn('[数据] 无法创建运行状态目录（额度/画像退回 server/ 下旧位置）：' + (e && e.message));
+    return false;
+  }
+  let ok = true;
+  for (const name of LEGACY_RUNTIME_FILES) {
+    const src = path.join(__dirname, name);
+    const dst = path.join(RUNTIME_DIR, name.replace(/^\./, ''));
+    if (!fs.existsSync(src) || fs.existsSync(dst)) continue;
+    try {
+      if (name.endsWith('.json')) JSON.parse(fs.readFileSync(src, 'utf8'));  /* 损坏的源直接放弃 */
+      try { fs.renameSync(src, dst); } catch (e) {
+        /* 跨盘 rename 会 EXDEV：退化为复制 + 删除 */
+        fs.copyFileSync(src, dst);
+        fs.unlinkSync(src);
+      }
+      console.log('[数据] 已迁移本机运行状态：' + name + ' → ' + dst);
+    } catch (e) {
+      if (e instanceof SyntaxError) { console.warn('[数据] 旧运行状态文件损坏，已忽略：' + src); continue; }
+      ok = false;
+      console.warn('[数据] 迁移 ' + name + ' 失败（沿用旧位置）：' + (e && e.message));
+    }
+  }
+  return ok;
+}
+migrateRuntimeFiles();
+
 const QUOTA_FILE = process.env.AI_QUOTA_FILE
   ? path.resolve(ROOT, process.env.AI_QUOTA_FILE)
-  : path.join(__dirname, '.quota.json');
+  : path.join(RUNTIME_DIR, 'quota.json');
 function todayStr() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -170,10 +208,75 @@ function consumeQuota(n) {
   persistQuota();
 }
 
-/* ---------- 图片磁盘缓存（旧兼容读取层；text2image 写路径已改 data/images） ----------
- * 这里只创建 store，不清理。旧缓存 → 永久素材库的迁移与 cleanup 都在 db/repo 就绪后执行
- * （见 db 初始化成功分支），顺序不能反：先 cleanup 会删掉超过 24h 的旧图，历史就断了。 */
-const aiStore = createStore();
+/* ---------- 旧图片缓存（只读兼容层；text2image 写路径早已改 <数据根>/images） ----------
+ * 2026-12-08 收尾：
+ *   - 目录从 server/.cache/ai 搬到 <数据根>/legacy-cache-archive/（见 startLegacyCache()），
+ *     server/ 下不再生成 .cache；
+ *   - **不再调用 aiStore.cleanup()**：旧图按 24h TTL 淘汰曾经删掉还没搬进 assets 的原图
+ *     （历史事故，见旧版注释），归档目录现在只读、体积冻结；
+ *   - 读能力保留：resolveAiImage 第三级回退与 /api/ai/results 兜底仍走这里。
+ * startLegacyCache() 在开库之后调用（需要库目录决定归档位置），库不可用时退化为旧位置。 */
+const LEGACY_CACHE_SRC = path.join(__dirname, '.cache');
+/* 惰性占位：开库前不碰磁盘（createStore 会 mkdir，那正是要清掉的 server/.cache），
+ * 真正可用的 store 由 startLegacyCache() 建好后替换。 */
+let aiStore = {
+  get: () => null, list: () => [], patch: () => null,
+  cleanup: () => ({ removed: 0 }), dir: path.join(LEGACY_CACHE_SRC, 'ai'), maxBytes: 20 * 1024 * 1024,
+};
+
+/**
+ * 归档旧图片缓存并建立只读 store。不依赖 repo，库不可用时也照做（只跳过 assets 迁移）。
+ * @returns {{dir:string, records:number, moved:number, failed:string|null}}
+ */
+function startLegacyCache(dataDir) {
+  const archiveDir = path.join(dataDir, 'legacy-cache-archive');
+  const oldDir = path.join(LEGACY_CACHE_SRC, 'ai.old');
+  const activeDir = path.join(LEGACY_CACHE_SRC, 'ai');
+  let moved = 0;
+  let failed = null;
+  try {
+    if (fs.existsSync(oldDir)) {
+      fs.mkdirSync(archiveDir, { recursive: true });
+      for (const name of fs.readdirSync(oldDir)) {
+        const src = path.join(oldDir, name);
+        if (!fs.statSync(src).isFile()) continue;
+        let dst = path.join(archiveDir, name);
+        for (let i = 1; fs.existsSync(dst); i++) {           /* 同名不同内容：改名不覆盖 */
+          const ext = path.extname(name);
+          dst = path.join(archiveDir, name.slice(0, name.length - ext.length) + '.' + i + ext);
+        }
+        try { fs.renameSync(src, dst); moved++; } catch (e) {
+          fs.copyFileSync(src, dst); fs.unlinkSync(src); moved++;
+        }
+      }
+      try { fs.rmdirSync(oldDir); } catch (e) { /* 非空/占用：留着，下次再收 */ }
+    }
+  } catch (e) {
+    failed = (e && e.message) || String(e);
+    console.warn('[缓存] 旧图片缓存归档失败（保留源，下次重试）：' + failed);
+  }
+  /* 空的 server/.cache 目录一并清掉（非空时 rmdir 会失败，静默保留） */
+  try {
+    const active = fs.existsSync(activeDir) ? fs.readdirSync(activeDir).length : 0;
+    if (active) console.warn('[缓存] ' + activeDir + ' 仍有 ' + active + ' 个文件（迁移未完成），保留待下次启动处理');
+    else { try { fs.rmdirSync(activeDir); } catch (e) { /* 已被删除或非空 */ } }
+  } catch (e) { /* 读目录失败：忽略 */ }
+  try { fs.rmdirSync(LEGACY_CACHE_SRC); } catch (e) { /* 非空：保留 */ }
+
+  const dir = failed ? activeDir : archiveDir;
+  try {
+    aiStore = createStore({ dir });
+  } catch (e) {
+    console.warn('[缓存] 只读兼容层不可用（旧 id 将 404）：' + (e && e.message));
+    aiStore = { get: () => null, list: () => [], patch: () => null, dir, cleanup: () => ({ removed: 0 }), maxBytes: 20 * 1024 * 1024 };
+    return { dir, records: 0, moved, failed: (e && e.message) || String(e) };
+  }
+  const records = aiStore.list(50).length;
+  console.log(records || moved
+    ? '[缓存] 旧图片缓存：只读兼容层（' + records + ' 条记录，归档于 ' + aiStore.dir + '）'
+    : '[缓存] 旧图片缓存：不存在（跳过）');
+  return { dir: aiStore.dir, records, moved, failed };
+}
 
 /* ---------- 落盘失败时的 15 分钟内存兜底（spec-03 §3.1 步骤 8 / §5） ---------- */
 const assetMemory = createAssetMemory();
@@ -758,33 +861,6 @@ try {
     health.startup(null);
     console.log('[db] 启动自检未开启（WB_DB_SELFCHECK=1 可启用）；机会式自检最多 10 分钟一次');
   }
-  /* 旧图片缓存 → 永久素材库：必须在 aiStore.cleanup() 之前搬，否则超过 24h 的旧图
-   * 会被直接删掉（「历史上生成的所有图片都要留存」是本次改造的核心诉求）。
-   * ★ 迁移没完成（putAsset 失败 / 坏 JSON sidecar / 改名失败）时**绝不许**跑 cleanup：
-   *   那时旧目录还活着，cleanup 会按 24h TTL 连图一起删 —— 正好是没搬进 assets 的那几张。
-   *   搬迁失败只告警，不阻塞启动；成功后 .cache/ai 改名 .cache/ai.old，cleanup 已无可删。 */
-  let mig = null;
-  let migSafe = false;
-  try {
-    const migMod = require('./ai/migrate-cache');
-    mig = migMod.migrateCache({ repo, cacheDir: aiStore.dir });
-    migSafe = migMod.cleanupSafe(mig);
-    if (mig.migrated || mig.duplicated || mig.expired || mig.skipped || mig.failed.length) {
-      console.log('[数据库] 旧图片缓存迁移：新增 ' + mig.migrated + ' 张，去重命中 ' + mig.duplicated +
-        ' 张，原图已丢失 ' + mig.expired + ' 张，坏 sidecar ' + mig.skipped + ' 张，失败 ' + mig.failed.length +
-        ' 张' + (mig.renamed ? '（.cache/ai 已改名 .cache/ai.old）' : ''));
-    }
-  } catch (e) {
-    migSafe = false;
-    console.warn('[数据库] 旧图片缓存迁移失败（不阻塞启动）：' + (e && e.message));
-  }
-  if (migSafe) {
-    try { aiStore.cleanup(); } catch (e) { console.warn('[缓存] cleanup 失败（忽略）：' + (e && e.message)); }
-  } else {
-    console.warn('[缓存] 旧图片缓存迁移未完成（失败 ' + (mig ? mig.failed.length : 1) +
-      ' 张 / 坏 sidecar ' + (mig ? mig.skipped : 0) + ' 张 / 改名 ' + (mig && mig.renamed ? '成功' : '未完成') +
-      '）：本次启动跳过 aiStore.cleanup()，旧图片原样保留，下次启动重试');
-  }
 } catch (e) {
   dbError = (e && e.message) || String(e);
   console.error('[db] 数据库不可用，进入无数据库模式：' + dbError);
@@ -792,6 +868,34 @@ try {
   db = null;
   repo = null;
 }
+
+/* 旧图片缓存收尾（2026-12-08）：不分库是否可用都要做——先归档到数据根，再删空的 server/.cache。
+ * ① 活动目录 .cache/ai 里还有文件时，先迁进永久素材库 assets（复用 migrate-cache.js），
+ *    迁移没完成就**不删**，留给下次启动（历史上 cleanup 正是在这一步连图一起删的）；
+ * ② .cache/ai.old（早已迁完的旧目录）整体归档到 <数据根>/legacy-cache-archive/；
+ * ③ 全程不再调用 aiStore.cleanup()，旧图不再有 TTL 淘汰。 */
+(function finishLegacyCache() {
+  const activeDir = path.join(LEGACY_CACHE_SRC, 'ai');
+  let activeLeft = 0;
+  try { activeLeft = fs.existsSync(activeDir) ? fs.readdirSync(activeDir).length : 0; } catch (e) { activeLeft = 0; }
+  if (activeLeft && repo) {
+    try {
+      const migMod = require('./ai/migrate-cache');
+      const mig = migMod.migrateCache({ repo, cacheDir: activeDir });
+      const safe = migMod.cleanupSafe(mig);
+      console.log('[数据库] 旧图片缓存迁移：新增 ' + mig.migrated + ' 张，去重命中 ' + mig.duplicated +
+        ' 张，原图已丢失 ' + mig.expired + ' 张，坏 sidecar ' + mig.skipped + ' 张，失败 ' + mig.failed.length +
+        ' 张' + (mig.renamed ? '（已改名 .cache/ai.old，待归档）' : ''));
+      if (!safe) console.warn('[缓存] 旧图片缓存迁移未完成（失败 ' + mig.failed.length + ' 张），原目录保留，下次启动重试');
+    } catch (e) {
+      console.warn('[数据库] 旧图片缓存迁移失败（不阻塞启动，原目录保留）：' + (e && e.message));
+    }
+  } else if (activeLeft) {
+    console.warn('[缓存] 数据库不可用，暂不迁移 ' + activeDir + '（' + activeLeft + ' 个文件），原样保留');
+  }
+  const dataRoot = db && db.path ? path.dirname(db.path) : DATA_DIR;
+  startLegacyCache(dataRoot);
+})();
 
 /* 测试钩子：WB_DB_FORCE_READONLY=1 强制只读模式（线上不用；test-db-api.cjs 的 C 段验证写路由 10003）。
    真实只读（selfCheck 不通过）由 health 闸门负责（启动自检 + 机会式自检）。 */

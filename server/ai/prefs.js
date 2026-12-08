@@ -4,7 +4,8 @@
  * 设计（plan/2026-12-07_文生图提示词体系与多图审美学习方案/03-preference-learning.md）：
  *  - 用户点一次「设为最满意」= 一个选择事件：选中图各轴 +1，同组未选中图各轴 −0.5（仅同轴不同档才扣）；
  *  - 置信度 = max(0, counts[bias]) / n；n ≥ 2 且置信度 ≥ 0.6 才「可应用」（applied）；
- *  - 落盘 server/.prefs.json（AI_PREFS_FILE 可覆盖），tmp + rename 原子写；损坏则备份 .bak 并重置空白像；
+ *  - 落盘 <数据根>/runtime/prefs.json（数据根 = WB_DATA_DIR，默认 server/data；AI_PREFS_FILE 可覆盖），
+ *    tmp + rename 原子写；损坏则备份 .bak 并重置空白像；
  *  - 只影响提示词文本（【偏好】段与变体排序），不影响任何渲染 / 材质参数。
  */
 'use strict';
@@ -20,7 +21,11 @@ const MIN_CONF = 0.6;   // 最低置信度
 const MAX_EVENTS = 50;  // 事件 FIFO 上限
 const VERSION = 1;
 
-const DEFAULT_FILE = path.resolve(__dirname, '..', '.prefs.json');
+/* 数据根内运行状态（2026-12-08 收尾）：画像跟着 WB_DATA_DIR 走，不再写 server/.prefs.json */
+const DATA_DIR = process.env.WB_DATA_DIR
+  ? path.resolve(process.env.WB_DATA_DIR)
+  : path.join(__dirname, '..', 'data');
+const DEFAULT_FILE = path.join(DATA_DIR, 'runtime', 'prefs.json');
 
 const AXIS_ORDER = ['composition', 'line', 'scale', 'ornament', 'view', 'margin'];
 const AXIS_LABEL = {

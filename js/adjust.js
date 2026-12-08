@@ -6,6 +6,7 @@
  * 线条粗细不走本模块：由着色器 uniform uLineWidth 对 SDF 距离场均匀偏移即时实现（正值 = 加粗）。
  * 恒等捷径：cornerRadius=0 且 sharpenStrength=0 → 返回 null，调用方直接用原始 parsed/geom（基线位级不变）。
  * 无 PixiJS 依赖，纯函数可进 test.html 自测。
+ * 现状（2026-12-08 收尾核对）：index.html 当前**不加载**本模块，属预留能力，保留供排障脚本与 test.html 使用。
  */
 (function () {
   'use strict';

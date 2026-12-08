@@ -4,14 +4,17 @@
  * @deprecated 2026-12-08 起降级为**只读兼容层**，不再是 AI 图片的写路径：
  *  - 写：原图由 `repo.putAsset()` 写入永久素材库 `assets`（文件在 `server/data/images/`），
  *    读取走 `GET /api/assets/:id`；`save()` 已无生产调用方，仅 `test-ai-store.cjs` 用它守护兼容层。
- *  - 读：只保留给旧 `.cache/ai` 里的 `img_*` 记录做兼容读取（`resolveAiImage` 的第三级回退）、
- *    `/api/ai/prefer` 的旧 id 分支与 `/api/ai/results` 旧数据源；`cleanup()` 也不再被
- *    新写入触发（只在启动时清理一次旧目录）。
+ *  - 读：只保留给旧 `legacy-cache-archive/`（原 `.cache/ai`）里的 `img_*` 记录做兼容读取
+ *    （`resolveAiImage` 的第三级回退）、`/api/ai/prefer` 的旧 id 分支与 `/api/ai/results` 旧数据源；
+ *    `cleanup()` 不再有任何生产调用方（旧图归档后只读，不按 TTL 淘汰）。
  *  - 新代码请使用 `repo.putAsset` / `assets` + `/api/assets/:id`，不要调用本模块。导出签名保持不变。
  *
  * 设计（历史）：
- *  - 图片 + sidecar JSON 落在 server/.cache/ai/（AI_CACHE_DIR 可覆盖）；
+ *  - 图片 + sidecar JSON 曾落在 server/.cache/ai/；**2026-12-08 收尾后**该目录已归档到
+ *    `<数据根>/legacy-cache-archive/`，server.js 用 `createStore({ dir })` 显式指向，
+ *    `DEFAULT_DIR`（server/.cache/ai）只剩脚本/测试会用到，正常启动不会再创建；
  *  - TTL 默认 24h（AI_CACHE_TTL_H），上限 200 张 / 256MB，按 created_at 从旧到新淘汰；
+ *    `cleanup()` 已无生产调用方（旧图不再按 TTL 淘汰）；
  *  - id 为 img_<base36 时间>_<6 位随机>，重启不冲突；
  *  - 读路径只接受 id 白名单，防路径穿越。
  */

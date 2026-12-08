@@ -1,6 +1,9 @@
 node_modules/
 .env
+# 本机运行状态：2026-12-08 起默认落在 <数据根>/runtime/（server/data/ 已被根 .gitignore 忽略），
+# 这里保留旧位置规则，防止迁移前遗留或手工指定到 server/ 下的文件被提交。
 .quota.json
 .prefs.json
 .prefs.json.bak
+# 旧图片缓存：已归档到 <数据根>/legacy-cache-archive/，server/ 下不再生成
 .cache/

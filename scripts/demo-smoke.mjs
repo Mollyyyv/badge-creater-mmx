@@ -11,6 +11,8 @@
  * 原图可由 /api/assets/:id 取回」作为替代验收证据。
  *
  * 所有数据写在 .tmp/demo-smoke-<stamp>/，绝不写 server/data。
+ * 判据是「测试前后 server/data 完全没变」而不是「目录不存在」——用户本机正常使用时
+ * 该目录本来就在，后者会把「用户在正常使用」误报成测试违规（同 test-lib/prod-data-guard.cjs）。
  * 退出码：0 = 全部通过；1 = 任一步失败。
  */
 import { createRequire } from 'node:module';
@@ -27,6 +29,26 @@ const DB_FILE = path.join(WORK, 'db', 'badge.db');
 const PORT = 8179 + Math.floor(Math.random() * 40);
 const BASE = 'http://127.0.0.1:' + PORT;
 fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
+
+/* 生产数据目录快照：['rel:size:mtimeMs' …]。判据是前后完全一致，而不是「目录不存在」。 */
+const PROD_DATA = path.join(ROOT, 'server', 'data');
+function prodSnapshot() {
+  const out = [];
+  const walk = (d, rel) => {
+    let names = [];
+    try { names = fs.readdirSync(d, { withFileTypes: true }); } catch (e) { return; }
+    for (const ent of names) {
+      const r = rel ? rel + '/' + ent.name : ent.name;
+      const abs = path.join(d, ent.name);
+      if (ent.isDirectory()) { walk(abs, r); continue; }
+      try { const st = fs.statSync(abs); out.push(r + ':' + st.size + ':' + st.mtimeMs); }
+      catch (e) { out.push(r + ':?'); }
+    }
+  };
+  walk(PROD_DATA, '');
+  return out.sort();
+}
+const PROD_BEFORE = prodSnapshot();
 
 let checks = 0, failures = 0;
 function check(name, cond, extra) {
@@ -269,8 +291,11 @@ async function main() {
   check('导入后 doc 与导出包逐字节相等', !!imported && JSON.stringify(imported.doc) === JSON.stringify(pkg.doc));
   check('导入后图案原文齐全', !!imported && imported.patterns && imported.patterns[0].svgText === SVG_A);
 
-  /* 守卫 */
-  check('未写入 server/data（全部在 .tmp/）', !fs.existsSync(path.join(ROOT, 'server', 'data')));
+  /* 守卫：server/data 前后完全一致（不是「不存在」） */
+  const after = prodSnapshot();
+  const prodChanged = after.filter(x => !PROD_BEFORE.includes(x)).concat(PROD_BEFORE.filter(x => !after.includes(x)));
+  check('未改动 server/data（生产目录；演示数据全部在 .tmp/）', prodChanged.length === 0,
+    prodChanged.length ? '变了：' + prodChanged.slice(0, 3).join(', ') : '');
 
   console.log('\n演示冒烟：' + (checks - failures) + '/' + checks + ' 项通过' +
     (failures ? '，' + failures + ' 项失败' : '') + ' → ' + (failures ? 'FAIL' : 'SMOKE OK'));
