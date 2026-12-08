@@ -36,6 +36,33 @@ let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) pass++; else { fail++; console.error('  ✗ ' + m); } };
 const eq = (a, b, m) => ok(a === b, `${m}（期望 ${JSON.stringify(b)}，实际 ${JSON.stringify(a)}）`);
 
+/* 生产数据目录快照：判据是「测试前后 server/data 完全没变」，而不是「目录不存在」。
+ * 用户自己 node server/server.js 正常使用时该目录本来就在（还可能有他的图和库），
+ * 用「不存在」当判据会把「用户在正常使用」误报成「测试违规」。 */
+const PROD_DATA = path.join(ROOT, 'server', 'data');
+function dataDirSnapshot() {
+  const out = [];
+  const walk = (dir, rel) => {
+    let names = [];
+    try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
+    for (const d of names) {
+      const r = rel ? rel + '/' + d.name : d.name;
+      const abs = path.join(dir, d.name);
+      if (d.isDirectory()) walk(abs, r);
+      else { try { const st = fs.statSync(abs); out.push(r + ':' + st.size + ':' + st.mtimeMs); } catch (e) { out.push(r + ':?'); } }
+    }
+  };
+  walk(PROD_DATA, '');
+  return out.sort();
+}
+const PROD_BEFORE = dataDirSnapshot();
+function dataDirChanged() {
+  const after = dataDirSnapshot();
+  const before = new Set(PROD_BEFORE);
+  const now = new Set(after);
+  return [...after.filter(x => !before.has(x)), ...PROD_BEFORE.filter(x => !now.has(x))];
+}
+
 const DB = require('./server/ai/db/index.js');
 const { DatabaseSync } = require('node:sqlite');
 
@@ -212,7 +239,8 @@ ok(fs.existsSync(bakFile) && fs.statSync(bakFile).size > 0, '备份文件非空'
 const bakCounts = countsOf(bakFile);
 eq(JSON.stringify(bakCounts), JSON.stringify(before), '备份副本 15 个对象行数与主库逐一相等');
 ok(!/回退|copyFileSync/.test(rBackup.out) || /VACUUM/.test(rBackup.out), 'db-backup.mjs 未走回退路径时也有明确说明');
-ok(!fs.existsSync(path.join(ROOT, 'server', 'data')), 'db-backup.mjs 未创建 server/data');
+ok(!(dataDirChanged() || []).length, 'db-backup.mjs 没有改动 server/data（生产目录）'
+  + ((dataDirChanged() || []).length ? '：变了 ' + dataDirChanged().join(', ') : ''));
 
 /* ============================================================
  * C. 恢复：删主库 → db-restore.mjs → 逐表行数相等
@@ -622,7 +650,8 @@ ok(!fs.existsSync(envFile), 'WB_DB_FILE 指向的库在整个测试里未被创�
 /* ============================================================
  * 收尾
  * ============================================================ */
-ok(!fs.existsSync(path.join(ROOT, 'server', 'data')), '测试未创建 server/data（不写生产目录）');
+ok(!(dataDirChanged() || []).length, '测试没有改动 server/data（生产目录）'
+  + ((dataDirChanged() || []).length ? '：变了 ' + dataDirChanged().join(', ') : ''));
 
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

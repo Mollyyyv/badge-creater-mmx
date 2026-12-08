@@ -27,7 +27,7 @@ const eq = (a, b, m) => ok(a === b, m + '（期望 ' + JSON.stringify(b) + '，�
 function makeEl(tag, id) {
   const e = {
     tagName: String(tag).toUpperCase(), id: id || '', className: '', textContent: '', innerHTML: '',
-    style: {}, dataset: {}, children: [], parentNode: null, hidden: false, disabled: false, value: '',
+    style: {}, children: [], parentNode: null, hidden: false, disabled: false, value: '',
     attrs: {},
     classList: {
       toggle(c, on) { const set = new Set(String(e.className).split(/\s+/).filter(Boolean)); if (on) set.add(c); else set.delete(c); e.className = [...set].join(' '); },
@@ -51,6 +51,16 @@ function makeEl(tag, id) {
   };
   Object.defineProperty(e, 'textContent', {
     get() { return e._text || ''; }, set(v) { e._text = String(v); },
+  });
+  /* dataset 必须和浏览器一样是**只读的 DOMStringMap**：整体赋值 `el.dataset = {...}` 在
+   * 真浏览器里会抛 TypeError「Cannot set property dataset of #<HTMLElement> which has only a getter」，
+   * 而之前的桩把它写成普通对象，于是 ui.js 里那行错误的整体赋值在测试里一路绿灯，
+   * 到了浏览器点「保存快照」才炸（快照其实已存进库，却被外层 catch 报成「保存快照失败」）。
+   * 这里只暴露属性赋值（el.dataset.x = …）与 delete，写 dataset 本体直接抛错。 */
+  const dsMap = {};
+  Object.defineProperty(e, 'dataset', {
+    get() { return dsMap; },
+    set() { throw new TypeError('Cannot set property dataset of #<HTMLElement> which has only a getter'); },
   });
   Object.defineProperty(e, 'innerHTML', {
     get() { return e._html || ''; }, set(v) { e._html = String(v); e.children.length = 0; },

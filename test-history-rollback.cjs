@@ -11,6 +11,11 @@
  */
 'use strict';
 
+/* 生产数据目录守卫：判据是「测试前后 server/data 未变化」，而不是「目录不存在」——
+ * 用户自己启动过服务后该目录本来就在，用「不存在」当判据会误报并诱导删真实数据。 */
+const guard = require('./test-lib/prod-data-guard.cjs');
+const PROD_BEFORE = guard.snapshot();
+
 const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -190,7 +195,7 @@ function readDb(file, fn) {
   }
   trace('B done');
 
-  ok(!fs.existsSync(path.join(ROOT, 'server', 'data')), '未写入 server/data');
+  guard.assertUnchanged(PROD_BEFORE, ok, '测试没有改动 server/data（生产目录）');
 
   const MIN = 16;
   if (pass < MIN) { fails.push('断言数不足 ' + MIN + '（实际 ' + pass + '）'); }

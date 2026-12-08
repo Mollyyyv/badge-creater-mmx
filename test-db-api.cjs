@@ -618,6 +618,35 @@ async function phaseReadonlyBySelfCheck() {
  * 收尾
  * ============================================================ */
 /* 单段失败不中断后续段（无库 / 只读两段必须各自被验证到） */
+/* 生产数据目录快照：判据是「测试前后 server/data 完全没变」，而不是「目录不存在」。
+ * 为什么改：用户自己会 node server/server.js 正常使用，目录原本就可能存在
+ * （2026-12-08 实测：用户 19:59 启动过服务，目录里有他迁移进来的图）。
+ * 若仍用「不存在」当判据，测试会把「用户正在用」误报成「测试违规」——
+ * 那会逼着人去删用户的数据，比漏报更危险。 */
+const PROD_DATA = path.join(ROOT, 'server', 'data');
+function dataDirSnapshot() {
+  const out = [];
+  const walk = (dir, rel) => {
+    let names = [];
+    try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
+    for (const d of names) {
+      const r = rel ? rel + '/' + d.name : d.name;
+      const abs = path.join(dir, d.name);
+      if (d.isDirectory()) walk(abs, r);
+      else { try { const st = fs.statSync(abs); out.push(r + ':' + st.size + ':' + st.mtimeMs); } catch (e) { out.push(r + ':?'); } }
+    }
+  };
+  walk(PROD_DATA, '');
+  return out.sort();
+}
+const PROD_BEFORE = dataDirSnapshot();
+function dataDirChanged() {
+  const after = dataDirSnapshot();
+  const before = new Set(PROD_BEFORE);
+  const now = new Set(after);
+  return [...after.filter(x => !before.has(x)), ...PROD_BEFORE.filter(x => !now.has(x))];
+}
+
 async function phase(name, fn) {
   try {
     await fn();
@@ -638,7 +667,8 @@ async function phase(name, fn) {
   await sleep(300);
   for (const c of children) ok(c.exitCode !== null || c.killed, '子进程已结束（端口释放）');
 
-  ok(!fs.existsSync(path.join(ROOT, 'server', 'data')), '测试未创建 server/data（不写生产目录）');
+  ok(!(dataDirChanged() || []).length,
+    '测试没有改动 server/data（生产目录）' + ((dataDirChanged() || []).length ? '：变了 ' + dataDirChanged().join(', ') : ''));
 
   console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
   /* 先摘掉 exit 钩子再 kill，避免 libuv 关闭期重复 kill */

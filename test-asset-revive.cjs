@@ -20,6 +20,11 @@
  */
 'use strict';
 
+/* 生产数据目录守卫：判据是「测试前后 server/data 未变化」，而不是「目录不存在」——
+ * 用户自己启动过服务后该目录本来就在，用「不存在」当判据会误报并诱导删真实数据。 */
+const guard = require('./test-lib/prod-data-guard.cjs');
+const PROD_BEFORE = guard.snapshot();
+
 const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -177,7 +182,7 @@ function readFileState(assetId) {
   ok(statBefore.size === fs.statSync(abs).size, '原图大小未变');
 
   await stopServer();
-  eq(fs.existsSync(path.join(ROOT, 'server', 'data')), false, '未写入 server/data');
+  guard.assertUnchanged(PROD_BEFORE, ok, '测试没有改动 server/data（生产目录）');
   for (const f of [QUOTA_ABS, PREFS_ABS, PREFS_ABS + '.bak']) {
     try { fs.unlinkSync(f); } catch (e) { /* ENOENT */ }
   }

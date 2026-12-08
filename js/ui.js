@@ -1706,7 +1706,9 @@
 
   function snapCardNode(s, selectedId) {
     const card = el('div', 'snap-card');
-    card.dataset = card.dataset || {};
+    /* dataset 是只读的 DOMStringMap：只能逐属性写（card.dataset.snapId = …），
+     * 整体赋值 `card.dataset = {}` 在浏览器里会抛 TypeError，把「保存快照成功后的列表刷新」
+     * 整段打断，外层 catch 还会误报成「保存快照失败」。 */
     card.dataset.snapId = s.id;   // data-snap-id 契约
     if (s.id === selectedId) card.classList.add('selected');
     const thumbSrc = snapThumbSrc(s);
