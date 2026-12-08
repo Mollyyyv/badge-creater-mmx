@@ -569,10 +569,23 @@
       fillColor: [...state.base.fillColor],
     };
     /* 图案：逐字段显式拷贝（不展开 item，避免把 parsed/geom/sdf/_paintBuf 拷进 doc）。
-     * svgText 不进 doc —— 只存 sha256，原文另走 patterns 排 / 导入包正文。 */
+     * svgText 不进 doc —— 只存 sha256，原文另走 patterns 排 / 导入包正文。
+     * 摘要按「原文」缓存（item.svgSha256Cache + svgSig 双键）：纯 JS SHA-256 处理
+     * 20 个 200KB 的 SVG 约 110–140ms，正好压在保存预算（总册 §7 P95 ≤ 120ms）边上；
+     * 图案原文在导入时就固定了，改的只有变换/填色，所以缓存命中率接近 100%。 */
     doc.patterns = state.patternItems.map(p => {
       let svgSha = null;
-      try { svgSha = p.svgText ? NS.sha256.hex(String(p.svgText)) : null; } catch (e) { svgSha = null; }
+      try {
+        if (p.svgText) {
+          const key = p.svgSig || svgSig(String(p.svgText));
+          if (p.svgSha256Cache && p.svgSha256Cache.sig === key) {
+            svgSha = p.svgSha256Cache.sha;
+          } else {
+            svgSha = NS.sha256.hex(String(p.svgText));
+            p.svgSha256Cache = { sig: key, sha: svgSha };
+          }
+        }
+      } catch (e) { svgSha = null; }
       const fill = p.fill || {};
       const fills = {};
       if (fill.fills && typeof fill.fills === 'object') {
