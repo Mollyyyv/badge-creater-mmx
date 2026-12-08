@@ -400,6 +400,29 @@ function legacyList() {
     downloads.length = 0;
   }
 
+  /* I2：后端只给 200 条但 total 更大 → 导出必须如实报告「部分」，不能当完整备份 */
+  {
+    const d1 = { doc: SD.upgradeDoc({ patterns: [] }).doc, patterns: [], name: '一', kind: 'manual', createdAt: '2026-12-08T10:00:00Z', tags: [], note: '', summary: {} };
+    const db = makeDb({
+      get(p) {
+        if (p.indexOf('/api/snapshots?') === 0) {
+          return { items: [{ id: 'snp_1', name: '一' }, { id: 'snp_2', name: '二' }], total: 253 };
+        }
+        const id = p.split('/')[3].split('?')[0];
+        return Object.assign({ id }, d1, { name: id });
+      },
+    });
+    initStore(db);
+    const r = await HS.exportSnapshots('prj_1');
+    eq(r.count, 2, 'I2 只拿到 2 条');
+    eq(r.total, 253, 'I2 返回 total=253（服务端全量）');
+    eq(r.truncated, true, 'I2 truncated=true（这是部分备份）');
+    const data = JSON.parse(downloads[0].text);
+    eq(data.total, 253, 'I2 下载文件里也带 total');
+    eq(data.truncated, true, 'I2 下载文件里也带 truncated');
+    downloads.length = 0;
+  }
+
   /* 导入：兼容旧 {version:1, snapshots} 与 v2 包 */
   {
     const db = makeDb();

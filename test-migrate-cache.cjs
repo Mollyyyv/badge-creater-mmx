@@ -30,7 +30,7 @@ const dbFile = path.join(dir, 'badge.db');
 const db = require('./server/ai/db').open({ file: dbFile, backupDir: path.join(dir, 'backups') });
 const { createRepo } = require('./server/ai/db/repo');
 const repo = createRepo(db);
-const { migrateCache } = require('./server/ai/migrate-cache');
+const { migrateCache, cleanupSafe } = require('./server/ai/migrate-cache');
 
 /* 两张真图（PNG 头而已，putAsset 不做解码断言 —— 只做大小/类型校验） */
 const IMG1 = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from('cache-one-payload')]);
@@ -62,9 +62,8 @@ fs.writeFileSync(path.join(cacheDir, id3 + '.json'), JSON.stringify({
   id: id3, file: id3 + '.png', mime: 'image/png', created_at: '2026-11-03T12:00:00.000Z',
   provider: 'doubao', model: 'seedream-3.0', prompt: '已过期的那张', prompt_used: '…',
 }));
-/* 干扰项：不合规文件名、坏 JSON */
+/* 干扰项：不合规文件名（不是 sidecar，不影响迁移） */
 fs.writeFileSync(path.join(cacheDir, 'not-an-image.txt'), 'hello');
-fs.writeFileSync(path.join(cacheDir, 'img_mxa00009_999999.json'), '{bad json');
 
 const res = migrateCache({ repo, cacheDir });
 
@@ -72,7 +71,7 @@ const res = migrateCache({ repo, cacheDir });
 eq(res.migrated, 2, '两张仍有原图的缓存被迁移');
 eq(res.expired, 1, '原图已丢失的一条记为 expired');
 ok(res.failed.length === 0, '没有失败项（实际 ' + JSON.stringify(res.failed) + '）');
-ok(res.skipped >= 1, '坏 JSON 记为 skipped');
+eq(res.skipped, 0, '本目录没有坏 JSON（另见第 8 节）');
 
 /* ---------- 2. 素材真的进库了，且按内容寻址 ---------- */
 const list = repo.listAssets({ limit: 50 });
@@ -105,6 +104,7 @@ eq(expiredAudits[0].entity_id, id3, 'expired 审计指向原缓存 id');
 
 /* ---------- 4. 目录改名，避免 store.cleanup() 继续删 ---------- */
 ok(res.renamed === true, '迁移后目录已改名');
+ok(cleanupSafe(res) === true, '改名成功 → 允许启动清理');
 ok(!fs.existsSync(cacheDir), '原 .cache/ai 已不存在');
 ok(fs.existsSync(cacheDir + '.old'), '改名目标 .cache/ai.old 存在');
 ok(fs.existsSync(path.join(cacheDir + '.old', id1 + '.png')), '旧文件仍在 .old 里（未删除）');
@@ -118,7 +118,7 @@ eq(repo.listAssets({ limit: 50 }).items.length, 2, '素材总数仍是 2（无�
 const none = migrateCache({ repo, cacheDir: path.join(dir, 'no-such-dir') });
 eq(none.migrated, 0, '缓存目录不存在 → 直接返回 0（不抛错）');
 
-/* ---------- 7. 同内容重复出现 → 内容寻址只存一份 ---------- */
+/* ---------- 7. 同内容重复出现 → 内容寻址只存一份，且日志分开计数 ---------- */
 {
   const dupDir = path.join(dir, 'dup-cache');
   fs.mkdirSync(dupDir, { recursive: true });
@@ -129,12 +129,63 @@ eq(none.migrated, 0, '缓存目录不存在 → 直接返回 0（不抛错）');
     prompt: '同图重复', prompt_used: '…', provider: 'doubao', model: 'x',
   }));
   const r2 = migrateCache({ repo, cacheDir: dupDir });
-  eq(r2.migrated, 1, '重复内容也计入 migrated');
+  eq(r2.duplicated, 1, '重复内容单独计入 duplicated（不再冒充新增）');
+  eq(r2.migrated, 0, '重复内容不计入 migrated');
   eq(repo.listAssets({ limit: 50 }).items.length, 2, '但素材行数不增加（sha256 去重）');
 }
 
+/* ---------- 8. 坏 JSON sidecar → 不阻断原图，但也不许改名 ----------
+ * 坏 sidecar 的原图没法进 assets；一旦改名，它的 sidecar 就不再被 store.cleanup() 看到，
+ * 等于把旧目录整个交给 cleanup 之前先丢掉一条记录。所以 skipped 必须和 failed 一样保守。 */
+{
+  const badDir = path.join(dir, 'bad-json-cache');
+  fs.mkdirSync(badDir, { recursive: true });
+  const goodId = 'img_mxa00005_eeeeee';
+  fs.writeFileSync(path.join(badDir, goodId + '.png'), Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from('bad-json-case')]));
+  fs.writeFileSync(path.join(badDir, goodId + '.json'), JSON.stringify({
+    id: goodId, file: goodId + '.png', mime: 'image/png', created_at: '2026-11-06T00:00:00.000Z',
+    prompt: '坏 sidecar 旁边的好图', prompt_used: '…',
+  }));
+  const brokenId = 'img_mxa00006_ffffff';
+  fs.writeFileSync(path.join(badDir, brokenId + '.json'), '{bad json');
+  const rb = migrateCache({ repo, cacheDir: badDir });
+  eq(rb.skipped, 1, '坏 JSON 记为 skipped');
+  eq(rb.failed.length, 0, '坏 JSON 不算 failed');
+  ok(rb.renamed === false, 'skipped 阻碍改名（不能把整目录交给 cleanup）');
+  ok(fs.existsSync(badDir), '坏 sidecar 目录原地保留（下次启动重试）');
+  ok(fs.existsSync(path.join(badDir, brokenId + '.json')), '坏 sidecar 本身也没被删');
+  ok(cleanupSafe(rb) === false, '迁移未完成 → 启动清理不安全');
+}
+
+/* ---------- 9. 迁移失败的清理决策（C1 核心）：cleanupSafe 必须说「不安全」 ---------- */
+{
+  const failDir = path.join(dir, 'fail-cache');
+  fs.mkdirSync(failDir, { recursive: true });
+  const fid = 'img_mxa00007_abcdef';
+  fs.writeFileSync(path.join(failDir, fid + '.png'), IMG2);
+  fs.writeFileSync(path.join(failDir, fid + '.json'), JSON.stringify({
+    id: fid, file: fid + '.png', mime: 'image/png', created_at: '2026-11-07T00:00:00.000Z',
+    prompt: 'putAsset 会失败的那张', prompt_used: '…',
+  }));
+  const failRepo = {
+    putAsset() { throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); },
+    audit() { return true; },
+  };
+  const rf = migrateCache({ repo: failRepo, cacheDir: failDir });
+  eq(rf.failed.length, 1, 'putAsset 抛错 → 记为 failed');
+  ok(rf.renamed === false, '有失败项 → 不改名');
+  ok(cleanupSafe(rf) === false, '有失败项 → 绝不允许启动清理');
+  ok(fs.existsSync(path.join(failDir, fid + '.png')), '失败项的图片文件仍在原地（cleanup 未跑）');
+
+  /* 决策函数本身：没有 sidecar（没有可被 cleanup 误删的记录）才算安全 */
+  eq(cleanupSafe({ scanned: true, sidecars: 0, renamed: false }), true, '没有 sidecar → 安全');
+  eq(cleanupSafe({ scanned: true, sidecars: 1, renamed: false }), false, '有 sidecar 未改名 → 不安全');
+  eq(cleanupSafe({ scanned: false, sidecars: 0, renamed: false }), false, '读目录失败（不知道有没有）→ 不安全');
+  eq(cleanupSafe({ renamed: true }), true, '已改名 → 安全');
+}
+
 /* ---------- 收尾：必须真的跑完 ---------- */
-const MIN = 20;
+const MIN = 30;
 if (pass < MIN) {
   console.error('[migrate-cache] 断言数 ' + pass + ' < ' + MIN + '：测试没跑完？');
   fails.push('断言数不足');

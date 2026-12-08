@@ -421,7 +421,8 @@ node test-perf-hud.cjs               # 计数器接线
 | `PORT` / `HOST` | `8080` / `127.0.0.1` | 监听地址 |
 | `WB_DB_FILE` | `server/data/badge.db` | 主库路径；换位置时备份目录跟随库文件所在目录 |
 | `WB_DATA_DIR` | `server/data` | 数据根目录（图片/缩略图/备份的相对基准） |
-| `WB_DB_SELFCHECK` | 不设（= 不跑） | 设为 `1` 时在 `open()` 里跑 `PRAGMA integrity_check`（冷启动会变慢，排障时才开） |
+| `WB_DB_SELFCHECK` | 不设（= 不跑） | 设为 `1` 时在 `open()` 里跑 `PRAGMA integrity_check`（冷启动会变慢，排障时才开）；写入时的机会式自检最多 10 分钟一次，失败后可由后续成功自检解除只读（不必重启） |
+| `WB_DB_SELFCHECK_INTERVAL_MS` | 不设（= 600000） | 机会式自检的最小间隔（**仅供测试**：`0` = 每次写都查） |
 | `WB_DB_FORCE_READONLY` | 不设 | 设为 `1` 强制只读模式（**仅供测试/演练**，正常不设） |
 | `AI_PROVIDER` / `OPENAI_*` / `DOUBAO_*` / `AI_DAILY_LIMIT` | 见 `server/.env.example` | 文生图 provider 与每日额度 |
 

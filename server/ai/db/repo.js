@@ -44,6 +44,9 @@ const MAX_NOTE = 500;
 const MAX_TAGS = 8;
 const MAX_TAG_LEN = 24;
 const IDEM_TTL_MS = 24 * 3600 * 1000;            // 幂等行 24h 过期
+/* 幂等行只在 ≤ 64KB 时存完整响应（逐字节重放最便宜）；更大的响应（16MB 快照）改存
+ * 压缩记录（实体坐标 + 状态），重放时按 id 现读 —— 否则一张快照会在库里存两份。 */
+const IDEM_COMPACT_BYTES = 64 * 1024;
 const LIST_MAX = 500;                            // limit clamp 上限
 const DEFAULT_PROJECT_TITLE = '未命名项目';
 /* 默认项目名末尾序号：匹配「未命名项目 12」这类标题（允许中间有空格/全角数字之外的情况） */
@@ -911,6 +914,10 @@ function createRepo(db, opts) {
         const doomed = rows.slice(keepN);
         for (const r of doomed) {
           runSql('DELETE FROM snapshots WHERE id = ?', r.id);
+          /* 与 deleteSnapshot 同口径：项目当前指针正指着这条 → 置空，不留悬空引用
+           * （否则项目 current_snapshot_id 指向已删快照，打开项目时还原不出任何东西） */
+          runSql('UPDATE projects SET current_snapshot_id = NULL, thumb_file = NULL, updated_at = ?, rev = rev + 1' +
+            ' WHERE current_snapshot_id = ?', iso(now()), r.id);
           const thumb = safeRelName(r.thumb_file);
           if (thumb) removeQuietly(path.join(thumbsDir(), thumb));
         }
@@ -1007,7 +1014,9 @@ function createRepo(db, opts) {
     return toSnapshotPackage(snap, opts);
   }
 
-  /** 导出全部：{format:'badge.snapshotlib', version:2, items:[pkg…]}（不内嵌图片） */
+  /** 导出全部：{format:'badge.snapshotlib', version:2, items:[pkg…], total, truncated}（不内嵌图片）
+   *  单包最多导出 200 条：调用方必须能从 total/truncated 看出「这是部分备份」，
+   *  绝不把截断后的 200 条当成完整快照库。 */
   function exportSnapshotLibrary(projectId, opts) {
     const o = opts || {};
     const list = listSnapshots({ projectId, limit: o.limit || 200, offset: 0 });
@@ -1017,11 +1026,14 @@ function createRepo(db, opts) {
       if (!snap) continue;
       items.push(toSnapshotPackage(snap, { embed: false }));
     }
+    const total = Number(list.total) || items.length;
     const lib = {
       format: LIB_FORMAT,
       version: PKG_VERSION,
       exportedAt: iso(now()),
       projectId: isStr(projectId) && projectId ? projectId : null,
+      total,
+      truncated: total > items.length,
       items,
     };
     const max = Number(o.maxBytes) > 0 ? Number(o.maxBytes) : PKG_MAX_BYTES;
@@ -1137,6 +1149,19 @@ function createRepo(db, opts) {
    * 素材（§3.5 六步）
    * ============================================================ */
 
+  /**
+   * 内容是否已在素材库（不返回行，只回答有没有）。
+   * 为什么要它：旧缓存迁移时 putAsset 会静默命中去重，日志若把命中当新增，
+   * 「搬入 N 张」会平白多报；迁移计数必须能分开「新增 / 去重命中」。
+   */
+  function assetExistsBySha(sha, bytes) {
+    const s = isStr(sha) ? sha.toLowerCase() : '';
+    if (!/^[0-9a-f]{64}$/.test(s)) return false;
+    const n = Number(bytes);
+    const rows = getAll("SELECT bytes FROM assets WHERE sha256 = ? AND source <> 'text-image'", s);
+    return rows.some(r => Number(r.bytes) === n);
+  }
+
   function putAsset(input) {
     const i = input || {};
     /* 步骤 1：sha256 */
@@ -1154,7 +1179,24 @@ function createRepo(db, opts) {
     if (source !== 'text-image') {
       const same = getAll("SELECT * FROM assets WHERE sha256 = ? AND source <> 'text-image'", sha);
       const hit = same.find(r => Number(r.bytes) === buffer.length && r.file_state !== 'missing');
-      if (hit) return toAsset(hit);
+      if (hit) {
+        const name = safeRelName(hit.file_name);
+        const abs = name ? path.join(imagesDir(), name) : null;
+        let exists = false;
+        if (abs) { try { exists = fs.statSync(abs).isFile(); } catch (e) { exists = false; } }
+        if (exists) return toAsset(hit);
+        /* 行在、文件没（被手工删除 / 迁移中断）：用**同一行同一 id** 把文件重写回去。
+         * 绝不能返回「去重命中」的死素材 —— 前端拿到 id 打开就是 410，等于丢图（I3）。 */
+        if (name) {
+          try {
+            writeAtomic(imagesDir(), name, buffer);
+            runSql("UPDATE assets SET file_state = 'ok' WHERE id = ?", hit.id);
+            return toAsset(get1('SELECT * FROM assets WHERE id = ?', hit.id));
+          } catch (e) {
+            console.warn('[repo] 去重命中但原文件缺失且重写失败，改走新素材：' + (e && e.message));
+          }
+        }
+      }
     }
 
     /* 步骤 3：id 与扩展名 */
@@ -1182,6 +1224,53 @@ function createRepo(db, opts) {
 
     const row = get1('SELECT * FROM assets WHERE id = ?', id);
     return toAsset(row);
+  }
+
+  /**
+   * 事务回滚后的素材挽救（C2）：putAsset 的文件已落盘，但 assets 行随事务一起回滚了。
+   * 按原 id / 原文件名把行补回来（**绝不重写文件**：再 putAsset 一次会生成第二个文件，
+   * 旧的就成了永远没人引用的孤儿）。补不回来就把文件删掉 —— 宁可这次没有素材，
+   * 也绝不留「有文件、没行」的孤儿；调用方据此如实告诉用户。
+   * 本函数永不抛错：它跑在错误路径上，抛错会把「图还活着」变成 500 并把文件变成孤儿。
+   * @param {object} asset putAsset() 的返回值（含 id / sha256 / mime / bytes / fileName …）
+   * @returns {{kept:boolean, asset:object|null, deleted:boolean, reason:string}}
+   */
+  function recoverAsset(asset) {
+    const m = asset && typeof asset === 'object' ? asset : {};
+    const id = isStr(m.id) ? m.id : '';
+    const fileName = safeRelName(m.fileName);
+    if (!ID_RE.test(id) || !fileName) return { kept: false, asset: null, deleted: false, reason: 'invalid-meta' };
+    const abs = path.join(imagesDir(), fileName);
+    try {
+      const row = get1('SELECT * FROM assets WHERE id = ?', id);
+      if (row) return { kept: true, asset: toAsset(row), deleted: false, reason: 'row-exists' };
+      let st = null;
+      try { st = fs.statSync(abs); } catch (e) { st = null; }
+      if (!st || !st.isFile()) return { kept: false, asset: null, deleted: false, reason: 'file-missing' };
+      /* 同 sha 同字节的行可能已被并发写入占住（唯一索引），直接复用那一行 */
+      const sha = isStr(m.sha256) ? m.sha256 : '';
+      const same = sha
+        ? getAll("SELECT * FROM assets WHERE sha256 = ? AND source <> 'text-image'", sha)
+          .find(r => Number(r.bytes) === Number(m.bytes))
+        : null;
+      if (same) return { kept: true, asset: toAsset(same), deleted: false, reason: 'row-conflict' };
+      runSql('INSERT INTO assets(id, sha256, mime, bytes, width, height, source, file_name, thumb_file,' +
+        ' file_state, hidden, generation_id, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        id, sha, isStr(m.mime) ? m.mime : 'image/png', Number(m.bytes) || 0,
+        Number(m.width) || 0, Number(m.height) || 0, isStr(m.source) ? m.source : 'generated',
+        fileName, null, 'ok', 0, null, isStr(m.createdAt) ? m.createdAt : iso(now()));
+      return { kept: true, asset: toAsset(get1('SELECT * FROM assets WHERE id = ?', id)), deleted: false, reason: 'restored' };
+    } catch (e) {
+      /* 写不进库：可能是并发行已存在（读回再判断），否则删文件并如实报告 */
+      try {
+        const again = get1('SELECT * FROM assets WHERE id = ?', id);
+        if (again) return { kept: true, asset: toAsset(again), deleted: false, reason: 'row-conflict' };
+      } catch (e2) { /* 连读都失败：继续走删除，至少不留孤儿 */ }
+      removeQuietly(abs);
+      let gone = false;
+      try { gone = !fs.existsSync(abs); } catch (e3) { gone = false; }
+      return { kept: false, asset: null, deleted: gone, reason: gone ? 'discarded' : 'discard-failed' };
+    }
   }
 
   function getAsset(id) {
@@ -1310,37 +1399,71 @@ function createRepo(db, opts) {
   }
 
   /**
+   * 重放一条幂等命中：body_json 是完整响应（旧行 / 小响应）→ 原样返回；
+   * 是压缩记录（{__compact:2, …}）→ 用 opts.replay 按实体坐标现读重建，读不到就 409。
+   */
+  function replayIdempotent(row, opts) {
+    const parsed = safeJsonParse(row.body_json, null);
+    if (parsed && parsed.__compact === 2) {
+      const rebuilt = opts && typeof opts.replay === 'function' ? opts.replay(parsed) : null;
+      if (!rebuilt) {
+        throw err409('幂等键命中的记录已不存在，无法重放（' +
+          (parsed.marker || parsed.entityId || 'unknown') + '）');
+      }
+      return { status: Number(rebuilt.status || parsed.status || row.status), body: rebuilt.body, replayed: true };
+    }
+    return { status: Number(row.status), body: parsed, replayed: true };
+  }
+
+  /**
    * 幂等执行：key 为空 → 直接执行 fn；命中 → 返回存储的 status/body 且 replayed=true；
    * 未命中 → 执行 fn 后存 status/body_json。fn 抛错不落行（重试仍会执行）。
+   *
+   * opts.compact（I1）：大响应不存第二份完整 body。16MB 快照若整包写进
+   * idempotency_keys，等于同一份 doc + 每张 svgText 在库里存两遍（两份 24h）。
+   * 此时改存 {__compact:2, status, marker, entityId, warnings}，命中时用 opts.replay
+   * 现读实体；≤64KB 的小响应仍存完整 body，保持逐字节重放。
    */
-  function withIdempotency(key, method, reqPath, fn) {
+  function withIdempotency(key, method, reqPath, fn, opts) {
+    const o = opts || {};
     if (typeof fn !== 'function') throw err400('withIdempotency 需要 fn');
     if (key == null || key === '') return Object.assign({ replayed: false }, fn());
     const k = String(key);
     sweepIdempotency();
     const hit = get1('SELECT * FROM idempotency_keys WHERE key = ?', k);
-    if (hit) {
-      return { status: Number(hit.status), body: safeJsonParse(hit.body_json, null), replayed: true };
-    }
+    if (hit) return replayIdempotent(hit, o);
     const out = fn();
     const status = Number(out && out.status);
     if (!Number.isFinite(status)) throw err400('fn 必须返回 {status:number, body}');
+    const body = out.body === undefined ? null : out.body;
     let bodyJson;
-    try { bodyJson = JSON.stringify(out.body === undefined ? null : out.body); } catch (e) { throw err400('body 无法序列化'); }
+    try { bodyJson = JSON.stringify(body); } catch (e) { throw err400('body 无法序列化'); }
+    let stored = bodyJson;
+    if (o.compact === true && Buffer.byteLength(bodyJson, 'utf8') > IDEM_COMPACT_BYTES) {
+      let rec = { __compact: 2, status };
+      if (typeof o.record === 'function') {
+        try { rec = Object.assign(rec, o.record(body) || {}); } catch (e) {
+          /* record 失败不能阻断主流程：退化为不放实体坐标（重放会明确 409，而不是脏 body） */
+          console.warn('[repo] 幂等压缩记录生成失败（该键重放将返回 409）：' + (e && e.message));
+        }
+      }
+      stored = JSON.stringify(rec);
+    }
     try {
       runSql('INSERT INTO idempotency_keys(key, method, path, status, body_json, created_at) VALUES(?,?,?,?,?,?)',
-        k, isStr(method) && method ? method : 'POST', isStr(reqPath) ? reqPath : '', status, bodyJson, iso(now()));
+        k, isStr(method) && method ? method : 'POST', isStr(reqPath) ? reqPath : '', status, stored, iso(now()));
     } catch (e) {
-      /* 并发下另一个调用已写入：读回比对（不一致 → 10006 仅防御） */
+      /* 并发下另一个调用已写入：读回重放（不一致且不是压缩记录 → 10006 仅防御） */
       const again = get1('SELECT * FROM idempotency_keys WHERE key = ?', k);
       if (again) {
-        const stored = again.body_json;
-        if (stored !== bodyJson) throw fail(10006, '幂等键冲突但响应体不一致', 409);
-        return { status: Number(again.status), body: safeJsonParse(stored, null), replayed: true };
+        if (again.body_json === stored) return replayIdempotent(again, o);
+        const prev = safeJsonParse(again.body_json, null);
+        if (prev && prev.__compact === 2) return replayIdempotent(again, o);
+        throw fail(10006, '幂等键冲突但响应体不一致', 409);
       }
       throw asStoreError(e, '写入幂等键失败');
     }
-    return { status, body: out.body === undefined ? null : out.body, replayed: false };
+    return { status, body, replayed: false };
   }
 
   /* ============================================================
@@ -1423,7 +1546,10 @@ function createRepo(db, opts) {
     if (projectId != null && !projectRow(projectId)) projectId = null;
 
     const rawUser = isStr(i.userPrompt) ? i.userPrompt : '';
-    const userPrompt = rawUser.slice(0, 200);
+    /* user_prompt 列是 TEXT；200 字只是 UI 输入框的显示上限，不是存储上限。
+     * 截到 200 会把用户真打的字丢掉（I7）—— 上限放到 4000，真超了才记 meta.truncated。 */
+    const USER_PROMPT_MAX = 4000;
+    const userPrompt = rawUser.slice(0, USER_PROMPT_MAX);
     const truncated = userPrompt.length < rawUser.length;
     const promptUsed = isStr(i.promptUsed) ? i.promptUsed.slice(0, 4000) : '';
     let meta = i.promptMeta && typeof i.promptMeta === 'object' ? i.promptMeta : {};
@@ -1659,7 +1785,7 @@ function createRepo(db, opts) {
     /* 图案 */
     upsertPattern,
     /* 素材 */
-    putAsset, getAsset, setAsset, setAssetHidden, listAssets, diskStats,
+    putAsset, getAsset, setAsset, setAssetHidden, listAssets, diskStats, assetExistsBySha, recoverAsset,
     /* 生成历史 */
     createInvocation, finishInvocation, createGeneration, getGeneration, listGenerations,
     findGenerationByAssetId, findGenerationByImageId, setGenerationHidden, setPreferred,

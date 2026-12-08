@@ -48,10 +48,11 @@ const toasts = [];
 const downloads = [];
 const beacons = [];
 const revoked = [];
+const warns = [];
 let urlSeq = 0;
 
 const sandbox = {
-  console: { log() {}, warn() {}, error() {}, info() {}, debug() {} },
+  console: { log() {}, warn(m) { warns.push(String(m)); }, error() {}, info() {}, debug() {} },
   document: {
     createElement: t => makeEl(t), createTextNode: t => ({ textContent: t }),
     getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
@@ -354,8 +355,56 @@ function initStore(db, extra) {
     ok(!!call && call.opts.keepalive === true, 'C2 回退请求带 keepalive:true');
   }
 
-  /* ---------- D. 离线 / 降级 ---------- */
+  /* ---------- C3. 自动存稿失败的留痕与返回（I5） ---------- */
   {
+    const db = makeDb({ get: p => (p.indexOf('/api/projects?') === 0 ? { items: [PROJ_A], total: 1 } : PROJ_A) });
+    initStore(db, {
+      captureDoc: () => makeDoc('mismatch'),
+      getState: () => ({ patternItems: [] }),   // 与 doc.patterns（1 条）不一致
+    });
+    await HS.ensureProject();
+    warns.length = 0;
+    const r = await HS.autosaveNow({ beacon: false });
+    eq(r.ok, false, 'I5 图案数量与文档不一致 → ok=false');
+    eq(r.reason, 'pattern-count', 'I5 reason=pattern-count（调用方可以据此提示）');
+    ok(warns.some(w => /图案数量/.test(w)), 'I5 图案数量不一致必须 console.warn 留痕（不再静默跳过）');
+    eq(db.calls.filter(c => c.method === 'POST' && c.path === '/api/snapshots/autosave').length, 0, 'I5 结构不一致时宁可不存也不写坏快照');
+  }
+
+  {
+    const db = makeDb({ get: p => (p.indexOf('/api/projects?') === 0 ? { items: [PROJ_A], total: 1 } : PROJ_A) });
+    initStore(db, {
+      captureDoc: () => makeDoc('missing-svg'),
+      getState: () => ({ patternItems: [{ id: 'pat-x', name: 'a.svg', source: 'local-upload' }] }),   // 缺 svgText
+    });
+    await HS.ensureProject();
+    warns.length = 0;
+    const r = await HS.autosaveNow({ beacon: false });
+    eq(r.ok, false, 'I5 图案缺原文 → ok=false');
+    eq(r.reason, 'missing-svg', 'I5 reason=missing-svg');
+    ok(warns.some(w => /缺原文/.test(w)), 'I5 缺原文必须 console.warn 留痕');
+  }
+
+  {
+    const db = makeDb({
+      get: p => (p.indexOf('/api/projects?') === 0 ? { items: [PROJ_A], total: 1 } : PROJ_A),
+      post: () => { throw Object.assign(new Error('boom'), { code: 10003 }); },
+    });
+    initStore(db, {
+      captureDoc: () => makeDoc('bgfail'),
+      getState: () => ({ patternItems: [{ id: 'pat-x', name: 'a.svg', source: 'local-upload', svgText: SVG_A }] }),
+    });
+    await HS.ensureProject();
+    warns.length = 0;
+    HS.noteHistoryCommit();
+    const live = timers.filter(t => !t.cleared);
+    eq(live.length, 1, 'I5 后台防抖计时器已挂');
+    await live[0].fn();
+    ok(warns.some(w => /后台自动存稿未成功/.test(w)), 'I5 防抖到点但没存上 → 后台留痕（reason=request-failed）');
+    ok(warns.some(w => w.indexOf('request-failed') >= 0), 'I5 留痕里带具体 reason');
+  }
+
+  /* ---------- D. 离线 / 降级 ---------- */  {
     const db = makeDb({
       available: false,
       get: () => { throw Object.assign(new Error('offline'), { code: 'NETWORK' }); },
@@ -530,6 +579,8 @@ function initStore(db, extra) {
   eq(MSG.imageMissing, '原图缺失', 'G2 原图缺失逐字');
   eq(MSG.deleteConfirm('基线'), '删除快照「基线」？此操作不可撤销，建议先导出。', 'G2 删除确认逐字');
   eq(MSG.clearConfirm, '清空全部快照不可恢复。请输入「清空」确认', 'G2 清空确认逐字');
+  eq(MSG.exported(2, 2), '已导出 2 条快照', 'G2 完整导出文案逐字');
+  eq(MSG.exported(200, 253), '已导出 200 / 253 条快照（超出单包上限，请分批）', 'G2 部分导出文案逐字（不把部分说成完整）');
   ok(/NS\.historyStore\.MESSAGES|MESSAGES\./.test(main), 'G2 main.js 使用统一文案表');
 
   console.log('\n通过 ' + pass + ' 项，失败 ' + fail + ' 项');

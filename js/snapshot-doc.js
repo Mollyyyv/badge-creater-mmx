@@ -387,14 +387,18 @@
     };
   }
 
-  /** fill：颜色归一 + fills 逐值归一 + auto 原样存（spec-02 §2.3） */
-  function upgradeFill(src) {
+  /** fill：颜色归一 + fills 逐值归一 + auto 原样存（spec-02 §2.3）
+   *  warnings/label 用于「某区域色取不到」时留痕：静默丢键会让用户以为区域色被保存了。 */
+  function upgradeFill(src, warnings, label) {
     const s = isObj(src) ? src : {};
     const fills = {};
     if (isObj(s.fills)) {
       for (const k of Object.keys(s.fills)) {
         const c = normalizeFillColor(s.fills[k]);
         if (c) fills[k] = c;   // null = 取不到色 → 不写这个键（恢复时按自动配色）
+        else if (Array.isArray(warnings)) {
+          warnings.push('图案 ' + (label || '?') + ' 的 fill.fills.' + k + ' 取不到颜色，已丢弃');
+        }
       }
     }
     return { color: normalizeFillColor(s.color), fills, auto: plainCopy(s.auto) };
@@ -476,9 +480,29 @@
       dropped.push('patterns[' + index + '].' + k);
     }
 
-    const fill = upgradeFill(s.fill);
+    const fill = upgradeFill(s.fill, warnings, id);
     const matOverride = upgradeMaterialOverride(s.materialOverride);
     const patternTex = upgradePatternTex(s.tex);
+
+    /* regions 是区域编辑字段，逐项原样浅拷贝（内部是编辑器自身的对象结构）。
+     * 非数组/非对象项以前被静默丢掉 → 恢复后区域色凭空少几块，必须留痕。 */
+    let regions = null;
+    if (s.regions != null) {
+      if (!Array.isArray(s.regions)) {
+        warnings.push('图案 ' + id + ' 的 regions 不是数组，已忽略');
+        dropped.push('patterns[' + index + '].regions');
+      } else {
+        regions = [];
+        for (let ri = 0; ri < s.regions.length; ri++) {
+          const r = s.regions[ri];
+          if (isObj(r)) regions.push(plainCopy(r));
+          else {
+            warnings.push('图案 ' + id + ' 的 regions[' + ri + '] 不是对象，已忽略');
+            dropped.push('patterns[' + index + '].regions[' + ri + ']');
+          }
+        }
+      }
+    }
 
     const out = {
       id,
@@ -495,8 +519,7 @@
       /* main.js:565 可能写 undefined（JSON.stringify 会丢掉这个键）→ 统一成布尔，保证往返稳定 */
       matPriorityOverride: bool(s.matPriorityOverride, false),
       fill,
-      /* regions 是区域编辑字段，逐项原样浅拷贝（内部是编辑器自身的对象结构） */
-      regions: Array.isArray(s.regions) ? s.regions.filter(isObj).map(plainCopy) : null,
+      regions,
       aiMeta: upgradeAiMeta(s.aiMeta),
       materialMeta: plainCopy(s.materialMeta),
     };
@@ -514,8 +537,18 @@
     if (src.length > 50) {
       warnings.push('文本层超过 50 层，已截断为 50 层（原 ' + src.length + ' 层）');
     }
-    /* 文本层内部结构由 NS.textLayers.deserialize 负责迁移，这里逐项原样带上 */
-    return src.slice(0, 50).filter(isObj).map(plainCopy);
+    /* 文本层内部结构由 NS.textLayers.deserialize 负责迁移，这里逐项原样带上；
+     * 非对象项以前被 filter(isObj) 静默扔掉 → 恢复后少一层文字却毫无提示，必须留痕。 */
+    const out = [];
+    const keep = src.slice(0, 50);
+    for (let i = 0; i < keep.length; i++) {
+      if (isObj(keep[i])) out.push(plainCopy(keep[i]));
+      else {
+        warnings.push('文本层第 ' + (i + 1) + ' 项不是对象，已忽略');
+        dropped.push('textLayers[' + i + ']');
+      }
+    }
+    return out;
   }
 
   function upgradeCamera(src) {
@@ -607,7 +640,16 @@
       baseDebug: [0, 1, 2, 3].indexOf(src.baseDebug) >= 0 ? src.baseDebug : empty.baseDebug,
       clipMode: pickEnum(src.clipMode, CLIP_MODES, empty.clipMode),
       lineArt: upgradeLineArt(src.lineArt),
-      renderMode: str(src.renderMode, empty.renderMode),
+      /* 顶层 renderMode 以前是 str() 照单全收：任意脏字符串都会进库、进导出包。
+       * 与图案级 pickEnum 同口径：非法值回落 default 并 warning（Minor）。 */
+      renderMode: (function () {
+        const v = src.renderMode;
+        if (v == null) return empty.renderMode;
+        if (RENDER_MODES.indexOf(v) >= 0) return v;
+        warnings.push('renderMode 非法（' + JSON.stringify(v) + '），已回落 ' + empty.renderMode);
+        dropped.push('renderMode');
+        return empty.renderMode;
+      })(),
       textLayers: upgradeTextLayers(src.textLayers, warnings, dropped),
       textVisible: bool(src.textVisible, empty.textVisible),
       /* 三项漏采字段：缺键 → 填 defaultState() 值（spec-00 §3.4 规则②） */

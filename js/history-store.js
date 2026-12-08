@@ -43,6 +43,11 @@
     imageMissing: '原图缺失',
     deleteConfirm: name => '删除快照「' + name + '」？此操作不可撤销，建议先导出。',
     clearConfirm: '清空全部快照不可恢复。请输入「清空」确认',
+    /* 导出单次最多 PAGE_MAX 条：count < total 时必须说清这是「部分备份」，
+     * 否则用户以为拿到了整库，换机器恢复时少掉的那部分再也找不回（I2）。 */
+    exported: (count, total) => (count >= total
+      ? '已导出 ' + count + ' 条快照'
+      : '已导出 ' + count + ' / ' + total + ' 条快照（超出单包上限，请分批）'),
   };
 
   /* 可注入依赖；不注入时回落到浏览器全局 */
@@ -348,27 +353,47 @@
 
   /* ---------------- 自动存稿（3000ms 防抖 + beforeunload beacon） ---------------- */
 
+  /**
+   * 组装自动存稿请求体。
+   * 返回 {body, reason}：body=null 时 reason 说明为什么跳过了这次存稿。
+   * 为什么不静默返回 null（I5）：用户以为改动会自动保存，其实一次都没存 —— 这是数据
+   * 丢失投诉的头号来源。每一种跳过都要 console.warn 留痕，并让调用方拿到 reason 去提示。
+   * @returns {{body:object|null, reason:string}}
+   */
   function autosaveBody() {
     const pid = currentProjectId();
-    if (!pid) return null;
-    if (typeof deps.captureDoc !== 'function') return null;
+    if (!pid) return { body: null, reason: 'no-project' };
+    if (typeof deps.captureDoc !== 'function') return { body: null, reason: 'no-capture' };
     let doc = null;
     try { doc = deps.captureDoc(); }
     catch (e) {
-      /* 抓不到文档 → 本次自动存稿静默跳过。这正是"存稿悄悄没发生"的现场，必须留痕。 */
+      /* 抓不到文档 → 本次自动存稿跳过。这正是"存稿悄悄没发生"的现场，必须留痕。 */
       warnOnce('captureDoc', '自动存稿前抓取文档失败（本次自动存稿跳过）', e);
-      return null;
+      return { body: null, reason: 'capture-failed' };
     }
-    if (!doc || !Array.isArray(doc.patterns)) return null;
+    if (!doc || !Array.isArray(doc.patterns)) {
+      warnOnce('autosave:doc', '自动存稿跳过：抓到的文档缺少 patterns 数组（本次改动未落盘）',
+        doc ? 'doc.patterns 不是数组' : 'captureDoc 返回空');
+      return { body: null, reason: 'bad-doc' };
+    }
     const st = typeof deps.getState === 'function' ? deps.getState() : null;
     const items = st && Array.isArray(st.patternItems) ? st.patternItems : [];
-    if (items.length !== doc.patterns.length) return null;
+    if (items.length !== doc.patterns.length) {
+      warnOnce('autosave:pattern-count', '自动存稿跳过：图案数量与文档不一致（' + items.length + ' vs ' +
+        doc.patterns.length + '，本次改动未落盘）', '');
+      return { body: null, reason: 'pattern-count' };
+    }
     const patterns = [];
     for (const p of items) {
-      if (!p || typeof p.svgText !== 'string' || !p.svgText) return null;   // 缺原文宁可不存
+      if (!p || typeof p.svgText !== 'string' || !p.svgText) {
+        /* 缺原文宁可不存：存下去会得到一份「还原时少画一个图案」的快照，比没存更糟 */
+        warnOnce('autosave:missing-svg', '自动存稿跳过：图案「' + ((p && (p.name || p.id)) || '?') +
+          '」缺原文（本次改动未落盘）', '');
+        return { body: null, reason: 'missing-svg' };
+      }
       patterns.push({ id: p.id, name: p.name, source: p.source, svgText: p.svgText });
     }
-    return { projectId: pid, name: '自动存稿', kind: 'autosave', origin: 'web', doc, patterns };
+    return { body: { projectId: pid, name: '自动存稿', kind: 'autosave', origin: 'web', doc, patterns }, reason: '' };
   }
 
   function clearAutosaveTimer() {
@@ -385,8 +410,9 @@
    */
   async function autosaveNow(opts) {
     const o = opts || {};
-    const body = autosaveBody();
-    if (!body) return { ok: false, reason: 'no-doc' };
+    const pre = autosaveBody();
+    const body = pre ? pre.body : null;
+    if (!body) return { ok: false, reason: (pre && pre.reason) || 'no-doc' };
     if (o.beacon !== false) {
       try {
         if (typeof navigator !== 'undefined' && navigator && typeof navigator.sendBeacon === 'function'
@@ -422,9 +448,15 @@
     autosaveTimer = setT(function () {
       autosaveTimer = null;
       /* 后台失败不打扰用户（dbClient 已负责入队 + 文案），但绝不静默：
-       * autosaveNow 自己会把请求失败转成 {ok:false}，走到这里说明是意料外的异常，
-       * 也就是"防抖到点了但什么都没存"—— 只喊一次，避免离线时每 3 秒刷一行。 */
-      Promise.resolve(autosaveNow({ beacon: false })).catch(function (e) {
+       * autosaveNow 自己会把请求失败转成 {ok:false, reason} —— 拿到 ok:false 就是
+       * 「防抖到点了但什么都没存」，必须 warn（按 reason 只喊一次，避免离线时每 3 秒刷一行）。 */
+      return Promise.resolve(autosaveNow({ beacon: false })).then(function (r) {
+        if (r && r.ok === false) {
+          warnOnce('autosaveBackground:' + r.reason,
+            '后台自动存稿未成功（reason=' + r.reason + '）：本次改动只在内存里，下次提交再存',
+            (r && r.error) || r.reason);
+        }
+      }).catch(function (e) {
         warnOnce('autosaveBackground', '后台自动存稿失败（本次改动只在内存里，等下次提交再存）', e);
       });
     }, AUTOSAVE_DELAY_MS);
@@ -799,7 +831,8 @@
     return { filename, count: Array.isArray(entries) ? entries.length : 0, ok: !!ok };
   }
 
-  /** 导出全部：{format:'badge.snapshotlib', version:2, items:[pkg…]}（不内嵌图片） */
+  /** 导出全部：{format:'badge.snapshotlib', version:2, items:[pkg…]}（不内嵌图片）。
+   *  @returns {{count:number, total:number, truncated:boolean, filename:string}} */
   async function exportSnapshots(projectId) {
     const list = await listSnapshots({ projectId, limit: PAGE_MAX });
     const items = [];
@@ -808,12 +841,14 @@
       try { full = await getSnapshot(meta.id); } catch (e) { full = meta; }
       items.push(toPackage(full));
     }
+    const total = num(list.total, items.length);
+    const truncated = total > items.length;
     const data = {
-      format: 'badge.snapshotlib', version: 2, exportedAt: nowIso(), items,
+      format: 'badge.snapshotlib', version: 2, exportedAt: nowIso(), total, truncated, items,
     };
     const filename = '徽章快照库-' + stamp() + '.json';
     downloadFile(filename, JSON.stringify(data, null, 2));
-    return { count: items.length, filename };
+    return { count: items.length, total, truncated, filename };
   }
 
   /** 旧 params 里的图案原文 → 与 doc.patterns 一一对应的 patterns[]（失败返回 null） */

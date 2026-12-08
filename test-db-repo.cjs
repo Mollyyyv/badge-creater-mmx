@@ -347,8 +347,12 @@ eq(beforePrune, 40, 'pruneAutosaves 前有 40 条 autosave');
 const prjCmanual = repo.createSnapshot({ projectId: prjC.id, name: 'manual 1', kind: 'manual', origin: 'web', doc: mkDoc(0), patterns: [] });
 const prjCckpt = repo.createSnapshot({ projectId: prjC.id, name: 'ckpt', kind: 'checkpoint', origin: 'web', doc: mkDoc(0), patterns: [] });
 const oldAutosaves = all("SELECT id FROM snapshots WHERE project_id=? AND kind='autosave' ORDER BY created_at ASC, rowid ASC LIMIT 10", prjC.id).map(r => r.id);
+/* 项目当前快照故意指向「即将被清理」的那条：prune 后必须置空，不能留悬空指针 */
+handle.prepare('UPDATE projects SET current_snapshot_id=? WHERE id=?').run(oldAutosaves[0], prjC.id);
 const removed = repo.pruneAutosaves(prjC.id, 30);
 eq(removed, 10, 'pruneAutosaves 删除 10 条');
+eq(q1('SELECT current_snapshot_id FROM projects WHERE id=?', prjC.id).current_snapshot_id, null,
+  'pruneAutosaves 清掉被删快照的 current_snapshot_id（不留悬空指针）');
 eq(q1("SELECT count(*) AS n FROM snapshots WHERE project_id=? AND kind='autosave'", prjC.id).n, 30, 'pruneAutosaves 后剩 30 条 autosave（恰好 30 条）');
 const keepIds = all("SELECT id FROM snapshots WHERE project_id=? AND kind='autosave'", prjC.id).map(r => r.id);
 eq(oldAutosaves.some(id => keepIds.indexOf(id) >= 0), false, 'pruneAutosaves 删掉的是最旧的 10 条');
@@ -411,6 +415,16 @@ eq(repo.listSnapshots({ limit: 0 }).items.length, 1, 'limit=0 clamp 到 1');
 ok(repo.listSnapshots({ limit: 10000 }).total >= 4, 'limit 超上限 clamp（不抛错）');
 eq(repo.listSnapshots({ projectId: 'prj_zzzz_abcdef' }).total, 0, '未知项目 → 空列表');
 
+/* I2：export-all 到 200 条会静默截断 —— 必须带 total / truncated，别把部分备份说成完整备份 */
+const libAll = repo.exportSnapshotLibrary(prjD.id);
+eq(libAll.items.length, 4, 'I2 export-all 默认导出全部 4 条');
+eq(libAll.total, 4, 'I2 export-all 带 total=4');
+eq(libAll.truncated, false, 'I2 未截断时 truncated=false');
+const libCut = repo.exportSnapshotLibrary(prjD.id, { limit: 2 });
+eq(libCut.items.length, 2, 'I2 限制 2 条时只导出 2 条');
+eq(libCut.total, 4, 'I2 截断时 total 仍是全量 4');
+eq(libCut.truncated, true, 'I2 截断时 truncated=true（UI 据此提示分批）');
+
 /* patchSnapshot / deleteSnapshot */
 const patched = repo.patchSnapshot(dManual.id, { name: '改名', note: '备注', tags: ['a', 'b'], pinned: true });
 eq(patched.name, '改名', 'patchSnapshot 改名');
@@ -457,6 +471,16 @@ eq(fs.readdirSync(path.join(workDir, 'images')).filter(f => /\.tmp$/.test(f)).le
 const ast1b = repo.putAsset({ buffer: IMG, mime: 'image/jpeg', source: 'uploaded' });
 eq(ast1b.id, ast1.id, 'putAsset 同 sha256 去重返回同一 id');
 eq(fs.readdirSync(path.join(workDir, 'images')).length, 1, '去重命中不写第二个文件');
+
+/* I3：去重只看 sha+bytes 不看文件在不在 → 文件被删后再存同一内容会返回一个 410 死素材。
+ * 修复口径：命中行但文件没了 → 用**同一个 id** 把文件重新写回，而不是返回死链。 */
+fs.unlinkSync(path.join(workDir, 'images', ast1File));
+ok(!fs.existsSync(path.join(workDir, 'images', ast1File)), 'I3 夹具：去重行的文件已被人删掉');
+const ast1c = repo.putAsset({ buffer: IMG, mime: 'image/jpeg', source: 'generated' });
+eq(ast1c.id, ast1.id, 'I3 文件缺失仍复用同一素材 id（不新增行）');
+ok(fs.existsSync(path.join(workDir, 'images', ast1File)), 'I3 原图已按同一 id 重写回磁盘');
+eq(repo.getAsset(ast1.id).fileState, 'ok', 'I3 重写后 fileState=ok（不是 410 死素材）');
+eq(fs.readdirSync(path.join(workDir, 'images')).length, 1, 'I3 没有产生第二个文件');
 
 const ga = repo.getAsset(ast1.id);
 eq(ga.id, ast1.id, 'getAsset 命中');
@@ -538,6 +562,74 @@ eq(q1("SELECT count(*) AS n FROM idempotency_keys WHERE key='old-key'").n, 0, 'w
 eq(q1("SELECT count(*) AS n FROM idempotency_keys WHERE key='key-1'").n, 1, '未过期行保留');
 throwsCode(() => repo.withIdempotency('k', 'POST', '/p', () => { throw Object.assign(new Error('x'), { code: 10008, msg: 'x', http: 422 }); }), 10008, 'fn 抛错原样透传');
 eq(q1("SELECT count(*) AS n FROM idempotency_keys WHERE key='k'").n, 0, 'fn 抛错不写幂等行');
+
+/* I1：大响应（16MB 快照）不把整包再存一份到 idempotency_keys。
+ * ≤64KB 的小响应仍存完整 body（逐字节重放）；大响应只存「实体坐标 + 状态」，
+ * 重放时按 id 现读；实体已被删 → 明确 409，而不是返回一份陈旧 body。 */
+{
+  const BIG = 100 * 1024;
+  const entity = { id: 'snp_idem_111111' };
+  let bigCalls = 0;
+  const opts = {
+    compact: true,
+    record: body => ({ marker: 'test-entity', entityId: body.data.id }),
+    replay: rec => (entity.id === rec.entityId
+      ? { status: rec.status, body: { code: 0, msg: 'success', data: { id: entity.id, docVersion: 2 } } }
+      : null),
+  };
+  const big1 = repo.withIdempotency('key-big', 'POST', '/api/snapshots', () => {
+    bigCalls++;
+    return {
+      status: 200,
+      body: { code: 0, msg: 'success', data: { id: entity.id, docVersion: 2 }, padding: 'y'.repeat(BIG) },
+    };
+  }, opts);
+  eq(bigCalls, 1, 'I1 首次执行 fn');
+  eq(big1.replayed, false, 'I1 首次 replayed=false');
+  const stored = q1("SELECT body_json FROM idempotency_keys WHERE key='key-big'").body_json;
+  ok(stored.length < 2048, 'I1 大响应只存压缩记录（实际 ' + stored.length + ' 字节）');
+  ok(stored.indexOf('__compact') >= 0, 'I1 压缩记录带 __compact 标记');
+  ok(stored.indexOf('yyyy') < 0, 'I1 没有把 100KB 大字段再存一遍');
+  const big2 = repo.withIdempotency('key-big', 'POST', '/api/snapshots', () => {
+    bigCalls++;
+    return { status: 200, body: {} };
+  }, opts);
+  eq(bigCalls, 1, 'I1 命中后不再执行 fn');
+  eq(big2.replayed, true, 'I1 重放 replayed=true');
+  eq(big2.status, 200, 'I1 重放 status 保持');
+  eq(big2.body && big2.body.data && big2.body.data.id, entity.id, 'I1 重放按 id 现读出实体');
+  entity.id = 'snp_gone_222222';
+  let goneErr = null;
+  try {
+    repo.withIdempotency('key-big', 'POST', '/api/snapshots', () => ({ status: 200, body: {} }), opts);
+  } catch (e) { goneErr = e; }
+  ok(!!goneErr && goneErr.code === 10007 && goneErr.http === 409,
+    'I1 实体已不存在 → 409（code 10007），不返回陈旧 body（实际 ' + (goneErr && goneErr.code) + '）');
+  eq(q1("SELECT count(*) AS n FROM idempotency_keys WHERE key='key-big'").n, 1, 'I1 重放不会新增幂等行');
+}
+
+/* I7：user_prompt 列是 TEXT，UI 才显示 200 字；仓储层不再把用户输入截到 200 */
+{
+  const inv7 = repo.createInvocation({ provider: 'mock', model: 'mock' });
+  const longPrompt = '提'.repeat(3000);
+  const g7 = repo.createGeneration({
+    invocationId: inv7.id, groupId: 'grp_i70000_abcdef',
+    userPrompt: longPrompt, promptUsed: 'p', promptMeta: {}, provider: 'mock', model: 'mock', size: '1024x1024',
+  });
+  eq(q1('SELECT length(user_prompt) AS n FROM generations WHERE id=?', g7.id).n, 3000,
+    'I7 3000 字提示词完整入库（不再截到 200）');
+  eq(q1('SELECT user_prompt FROM generations WHERE id=?', g7.id).user_prompt, longPrompt, 'I7 提示词逐字一致');
+  const inv8 = repo.createInvocation({ provider: 'mock', model: 'mock' });
+  const hugePrompt = 'x'.repeat(4500);
+  const g8 = repo.createGeneration({
+    invocationId: inv8.id, groupId: 'grp_i70001_abcdef',
+    userPrompt: hugePrompt, promptUsed: 'p', promptMeta: {}, provider: 'mock', model: 'mock', size: '1024x1024',
+  });
+  eq(q1('SELECT length(user_prompt) AS n FROM generations WHERE id=?', g8.id).n, 4000,
+    'I7 只有超过 4000 才截断（新上限）');
+  eq(JSON.parse(q1('SELECT prompt_meta_json FROM generations WHERE id=?', g8.id).prompt_meta_json).truncated, true,
+    'I7 真截断时 meta.truncated=true（不静默）');
+}
 
 /* ---------- 9. 安全守卫 ---------- */
 eq(repo.getSnapshot('../x'), null, 'getSnapshot 路径穿越 → null');

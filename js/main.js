@@ -996,7 +996,10 @@
     if (NS.historyStore.isOffline()) { NS.ui.toast('服务端不可用，无法导出快照库', 'warn'); return; }
     const rep = await NS.historyStore.exportSnapshots();
     if (!rep.count) { NS.ui.toast('快照库为空，无可导出内容', 'warn'); return; }
-    NS.ui.toast('已导出 ' + rep.count + ' 条快照', 'ok');
+    /* 单次最多 200 条：count < total 时按「部分备份」提示并标黄，绝不说成完整导出（I2） */
+    const MSG = NS.historyStore.MESSAGES;
+    const total = Number(rep.total) || rep.count;
+    NS.ui.toast(MSG.exported(rep.count, total), rep.truncated ? 'warn' : 'ok');
   }
 
   function importSnapshotsFlow(file) {
@@ -1222,7 +1225,10 @@
     try {
       const lib = await NS.historyStore.exportProjectPackage();
       const n = lib && Array.isArray(lib.items) ? lib.items.length : 0;
-      NS.ui.toast('已导出快照包（' + n + ' 条）', 'ok');
+      /* export-all 同样有单包条数上限：total > n 时按部分备份提示（I2） */
+      const MSG = NS.historyStore.MESSAGES;
+      const total = Number(lib && lib.total) || n;
+      NS.ui.toast(MSG.exported(n, total), lib && lib.truncated ? 'warn' : 'ok');
     } catch (e) {
       NS.ui.toast('导出快照包失败：' + ((e && (e.msg || e.message)) || e), 'err');
     }

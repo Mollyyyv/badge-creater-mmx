@@ -261,6 +261,8 @@ function autoBody(projectId, tag) {
   eq(lib && lib.version, 2, 'C3 version=2');
   ok(!!lib && Array.isArray(lib.items) && lib.items.length >= 1, 'C3 items 非空');
   ok(!!lib && lib.items.every(x => x.format === 'badge.snapshot.pkg' && x.patterns), 'C3 每条都是 v2 快照包');
+  eq(lib && lib.total, lib && lib.items.length, 'C3 export-all 带 total（本案例未截断）');
+  eq(lib && lib.truncated, false, 'C3 未截断时 truncated=false（UI 据此区分完整/部分备份）');
 
   /* 导入：doc 逐字节相等 + 图案原文齐全 */
   const imported = await post('/api/snapshots/import', Object.assign({ projectId: prjA }, pkg));

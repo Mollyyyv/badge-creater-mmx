@@ -36,6 +36,8 @@ const { validate } = require('./ai/validate');
 const { run: runVectorize } = require('./ai/vectorize');
 const variants = require('./ai/variants');
 const { createPrefs, AXIS_ORDER } = require('./ai/prefs');
+const { saveGenerationWithAsset } = require('./ai/save-generation');
+const { createHealthGate } = require('./ai/db/health');
 
 const ROOT = path.resolve(__dirname, '..');
 const PORT = Number(process.env.PORT || 8080);
@@ -342,6 +344,32 @@ async function text2image(req, res) {
     let asset = null;
     let gen = null;
     let memId = '';
+    const invocationInput = {
+      provider: active, model: modelName,
+      ip: (req.socket && req.socket.remoteAddress) || '',
+      ua: req.headers && req.headers['user-agent'] ? String(req.headers['user-agent']) : '',
+    };
+    const generationInput = {
+      workspaceId,
+      projectId,
+      groupId,
+      variantId: variant ? variant.id : '',
+      variantLabel: variant ? variant.label : '',
+      axes: variant ? variant.axes : [],
+      userPrompt: rawPrompt,
+      promptUsed,
+      promptMeta,
+      provider: active,
+      model: modelName,
+      size,
+      isValid: valid.is_valid,
+      colorRatio: valid.color_ratio,
+      note: valid.note,
+      width: valid.width,
+      height: valid.height,
+    };
+    let assetFallback = false;
+    let fallbackExplained = false;   // 模块已给出更准确的告警（例如「已删除临时文件」）时不再叠一句笼统的
     try {
       if (tier === 'full') {
         const e = new Error('剩余磁盘 ' + fmtGB(disk.free) + ' < 1GB');
@@ -353,81 +381,56 @@ async function text2image(req, res) {
         e.code = 10003;
         throw e;
       }
-      /* 事务：putAsset + createGeneration + linkInvocation 同进同退 */
-      db.tx(() => {
-        let invId = inv && inv.id;
-        if (!invId) {
-          inv = repo.createInvocation({
-            provider: active, model: modelName,
-            ip: (req.socket && req.socket.remoteAddress) || '',
-            ua: req.headers && req.headers['user-agent'] ? String(req.headers['user-agent']) : '',
-          });
-          invId = inv.id;
-        }
-        asset = repo.putAsset({
+      /* 事务：putAsset + createGeneration + linkInvocation 同进同退。
+       * 回滚后的素材挽救（C2）在 save-generation 里：文件已落盘就不许谎报「未落盘」——
+       * 补回 assets 行后重试一次记录写入；记录仍失败也保留素材并如实告警。 */
+      const persist = saveGenerationWithAsset({
+        db,
+        repo,
+        invocation: inv,
+        invocationInput,
+        asset: {
           buffer: img.buffer,
           mime: saveMime,
           source: 'generated',
           meta: { width: valid.width, height: valid.height },
-        });
-        gen = repo.createGeneration({
-          invocationId: invId,
-          workspaceId,
-          projectId,
-          groupId,
-          variantId: variant ? variant.id : '',
-          variantLabel: variant ? variant.label : '',
-          axes: variant ? variant.axes : [],
-          userPrompt: rawPrompt,
-          promptUsed,
-          promptMeta,
-          provider: active,
-          model: modelName,
-          size,
-          assetId: asset.id,
-          isValid: valid.is_valid,
-          colorRatio: valid.color_ratio,
-          note: valid.note,
-          width: valid.width,
-          height: valid.height,
-        });
-        repo.linkInvocation(invId, gen.id);
+        },
+        generation: generationInput,
       });
+      asset = persist.asset;
+      gen = persist.generation;
+      if (persist.warning) { warnings.push(persist.warning); fallbackExplained = true; }
+      if (persist.outcome === 'recovered') {
+        console.warn('[history] 首次入库事务回滚，已恢复素材与生成记录：' +
+          ((persist.error && (persist.error.msg || persist.error.message)) || persist.error));
+      }
+      if (!asset) assetFallback = true;
     } catch (e) {
-      /* 步骤 8：内存兜底 15 分钟（不落盘、不删已有历史） */
+      /* 前置判断（磁盘 / 无库）或仓储层意外异常 → 按「没有素材」兜底 */
       console.warn('[history] 原图落盘/入库失败，走内存兜底：' + ((e && (e.msg || e.message)) || e));
+      assetFallback = true;
+    }
+
+    if (assetFallback) {
+      /* 步骤 8：内存兜底 15 分钟（不落盘、不删已有历史） */
       asset = null;
       gen = null;
-      warnings.push(tier === 'full'
-        ? '磁盘空间不足，本张图片仅保留 15 分钟'
-        : '图片未落盘，仅保留 15 分钟');
+      if (!fallbackExplained) {
+        warnings.push(tier === 'full'
+          ? '磁盘空间不足，本张图片仅保留 15 分钟'
+          : '图片未落盘，仅保留 15 分钟');
+      }
       try { memId = assetMemory.put(img.buffer, saveMime); } catch (e2) {
         console.warn('[history] 内存兜底失败：' + (e2 && e2.message));
       }
       /* 图片没落盘也要把这张生成记进历史（asset_id=''，15 分钟后原图不可取但记录仍在） */
-      if (repo && inv) {
+      if (repo) {
         try {
-          gen = repo.createGeneration({
-            invocationId: inv.id,
-            workspaceId,
-            projectId,
-            groupId,
-            variantId: variant ? variant.id : '',
-            variantLabel: variant ? variant.label : '',
-            axes: variant ? variant.axes : [],
-            userPrompt: rawPrompt,
-            promptUsed,
-            promptMeta,
-            provider: active,
-            model: modelName,
-            size,
+          if (!inv) inv = repo.createInvocation(invocationInput);
+          gen = repo.createGeneration(Object.assign({}, generationInput, {
+            invocationId: inv && inv.id ? inv.id : '',
             assetId: '',
-            isValid: valid.is_valid,
-            colorRatio: valid.color_ratio,
-            note: valid.note,
-            width: valid.width,
-            height: valid.height,
-          });
+          }));
           try { repo.linkInvocation(inv.id, gen.id); } catch (e3) { /* 关联失败不影响历史记录 */ }
         } catch (e3) {
           console.warn('[history] 兜底生成记录写入失败（忽略）：' + (e3 && (e3.msg || e3.message)));
@@ -722,10 +725,17 @@ function serveStatic(req, res, pathname) {
 let db = null;
 let repo = null;
 let dbError = null;          // 无数据库模式的原因
-let dbReadonly = null;       // 只读模式的原因（selfCheck 不通过）
-let dbSelfCheckAt = 0;       // 最近一次自检时间戳
-let dbCheckedOk = null;      // 最近一次自检结果：null = 还没检查过（**不等于通过**），true/false = 检查结论
 let dbWarned = false;        // 无数据库模式的日志只打一次
+/* 只读闸门（I4）：自检节流到 10 分钟一次、失败后可被后续成功自检解除。
+ * WB_DB_SELFCHECK_INTERVAL_MS 是测试钩子（0 = 每次写都查），生产不设即模块默认 10 分钟。 */
+const DB_SELF_CHECK_INTERVAL_MS = (() => {
+  const n = Number(process.env.WB_DB_SELFCHECK_INTERVAL_MS);
+  return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : undefined;
+})();
+const health = createHealthGate({
+  selfCheck: () => (db ? db.selfCheck() : { ok: false, detail: '数据库已关闭' }),
+  intervalMs: DB_SELF_CHECK_INTERVAL_MS,
+});
 const DB_MAX_BODY = 28 * 1024 * 1024;          // 素材上传体上限（路由层 413）
 const DB_MAX_JSON_BODY = 17 * 1024 * 1024;     // 快照 doc_json ≤ 16MB，留 JSON 包装余量
 /* 快照包单文件上限（spec-02 §3.6：50MB）。WB_PKG_MAX_BYTES 是测试钩子（默认 50MB），
@@ -740,32 +750,41 @@ try {
   repo = require('./ai/db/repo').createRepo(db);
   console.log('[db] 数据库已打开：' + db.path + '（schema_version=' + db.version() + '）');
   /* 自检默认关（01 册 §7.2：冷启动 ≤80ms）。只有 WB_DB_SELFCHECK=1 时 open() 才跑了，
-     这时才把结论搬进来：dbCheckedOk 保持 null = 「未检查」，绝不能当成「已通过」去进入只读判断。 */
+     这时把结论搬进闸门；没跑就只记一下时间点（checkedOk 保持 null = 「未检查」，
+     绝不能当成「已通过」，也绝不能当成「失败」）。 */
   if (db.checkedOnOpen) {
-    const sc = db.selfCheckResult || { ok: false, detail: '自检未给出结果' };
-    dbSelfCheckAt = Date.now();
-    dbCheckedOk = !!sc.ok;
-    if (!sc.ok) {
-      dbReadonly = sc.detail || 'integrity_check 未通过';
-      console.error('[db] 自检未通过，进入只读模式：' + dbReadonly);
-    }
+    health.startup(db.selfCheckResult || { ok: false, detail: '自检未给出结果' });
   } else {
-    dbSelfCheckAt = Date.now();
-    console.log('[db] 启动自检未开启（WB_DB_SELFCHECK=1 可启用）；写入前仅有 1s 一次的机会式自检');
+    health.startup(null);
+    console.log('[db] 启动自检未开启（WB_DB_SELFCHECK=1 可启用）；机会式自检最多 10 分钟一次');
   }
   /* 旧图片缓存 → 永久素材库：必须在 aiStore.cleanup() 之前搬，否则超过 24h 的旧图
    * 会被直接删掉（「历史上生成的所有图片都要留存」是本次改造的核心诉求）。
-   * 搬迁失败只告警，不阻塞启动；成功后 .cache/ai 改名 .cache/ai.old，cleanup 已无可删。 */
+   * ★ 迁移没完成（putAsset 失败 / 坏 JSON sidecar / 改名失败）时**绝不许**跑 cleanup：
+   *   那时旧目录还活着，cleanup 会按 24h TTL 连图一起删 —— 正好是没搬进 assets 的那几张。
+   *   搬迁失败只告警，不阻塞启动；成功后 .cache/ai 改名 .cache/ai.old，cleanup 已无可删。 */
+  let mig = null;
+  let migSafe = false;
   try {
-    const mig = require('./ai/migrate-cache').migrateCache({ repo, cacheDir: aiStore.dir });
-    if (mig.migrated || mig.expired || mig.failed.length) {
-      console.log('[数据库] 旧图片缓存迁移：搬入 ' + mig.migrated + ' 张，原图已丢失 ' + mig.expired +
-        ' 张，失败 ' + mig.failed.length + ' 张' + (mig.renamed ? '（.cache/ai 已改名 .cache/ai.old）' : ''));
+    const migMod = require('./ai/migrate-cache');
+    mig = migMod.migrateCache({ repo, cacheDir: aiStore.dir });
+    migSafe = migMod.cleanupSafe(mig);
+    if (mig.migrated || mig.duplicated || mig.expired || mig.skipped || mig.failed.length) {
+      console.log('[数据库] 旧图片缓存迁移：新增 ' + mig.migrated + ' 张，去重命中 ' + mig.duplicated +
+        ' 张，原图已丢失 ' + mig.expired + ' 张，坏 sidecar ' + mig.skipped + ' 张，失败 ' + mig.failed.length +
+        ' 张' + (mig.renamed ? '（.cache/ai 已改名 .cache/ai.old）' : ''));
     }
   } catch (e) {
+    migSafe = false;
     console.warn('[数据库] 旧图片缓存迁移失败（不阻塞启动）：' + (e && e.message));
   }
-  try { aiStore.cleanup(); } catch (e) { console.warn('[缓存] cleanup 失败（忽略）：' + (e && e.message)); }
+  if (migSafe) {
+    try { aiStore.cleanup(); } catch (e) { console.warn('[缓存] cleanup 失败（忽略）：' + (e && e.message)); }
+  } else {
+    console.warn('[缓存] 旧图片缓存迁移未完成（失败 ' + (mig ? mig.failed.length : 1) +
+      ' 张 / 坏 sidecar ' + (mig ? mig.skipped : 0) + ' 张 / 改名 ' + (mig && mig.renamed ? '成功' : '未完成') +
+      '）：本次启动跳过 aiStore.cleanup()，旧图片原样保留，下次启动重试');
+  }
 } catch (e) {
   dbError = (e && e.message) || String(e);
   console.error('[db] 数据库不可用，进入无数据库模式：' + dbError);
@@ -775,32 +794,10 @@ try {
 }
 
 /* 测试钩子：WB_DB_FORCE_READONLY=1 强制只读模式（线上不用；test-db-api.cjs 的 C 段验证写路由 10003）。
-   真实只读（selfCheck 不通过）由下面 try 块里 open() 的自检、以及 refreshSelfCheck() 触发。 */
-if (db && dbReadonly == null && process.env.WB_DB_FORCE_READONLY === '1') {
-  dbReadonly = 'WB_DB_FORCE_READONLY（测试钩子）';
+   真实只读（selfCheck 不通过）由 health 闸门负责（启动自检 + 机会式自检）。 */
+if (db && health.readonly == null && process.env.WB_DB_FORCE_READONLY === '1') {
+  health.force('WB_DB_FORCE_READONLY（测试钩子）');
   console.warn('[db] 测试钩子生效：只读模式');
-}
-
-/** 现取只读状态。
- *  只在「显式检查过且失败」时进入只读：dbCheckedOk === false 才会触发，null（没检查）不算。
- *  写入路径会按 1s 节流做机会式自检；未开 WB_DB_SELFCHECK 时这就是唯一的真实自检入口。 */
-function refreshSelfCheck() {
-  if (!db || dbReadonly) return;
-  const t = Date.now();
-  if (t - dbSelfCheckAt < 1000) return;
-  dbSelfCheckAt = t;
-  try {
-    const sc = db.selfCheck();
-    dbCheckedOk = !!sc.ok;
-    if (!sc.ok) {
-      dbReadonly = sc.detail || 'integrity_check 未通过';
-      console.error('[db] 自检未通过，进入只读模式：' + dbReadonly);
-    }
-  } catch (e) {
-    dbCheckedOk = false;
-    dbReadonly = 'selfCheck 抛错：' + ((e && e.message) || e);
-    console.error('[db] 自检抛错，进入只读模式：' + dbReadonly);
-  }
 }
 
 /* ---------- 数据库路由的通用工具 ---------- */
@@ -833,6 +830,36 @@ const dbOk = (res, data) => json(res, 200, { code: 0, msg: 'success', data });
 const httpErr = (code, msg, http, detail) =>
   Object.assign(new Error(msg), { code, msg, http, detail });
 
+/**
+ * 快照类写路由的幂等选项（I1）：响应里带 doc + 每张 svgText，16MB 的快照若整包再存进
+ * idempotency_keys 等于同一份数据在库里放两遍、放 24 小时。这里只记「实体坐标 + warnings」，
+ * 重放时按快照 id 现读；快照已被删 → 重放层返回 409，绝不回一份陈旧 body。
+ * @param {boolean} withTopWarnings 响应顶层是否也带 warnings（POST /api/snapshots 带）
+ */
+function idemSnapshotOpts(withTopWarnings) {
+  return {
+    compact: true,
+    record: body => {
+      const data = body && body.data ? body.data : {};
+      return {
+        marker: 'snapshot',
+        entityId: typeof data.id === 'string' ? data.id : '',
+        warnings: Array.isArray(data.warnings) ? data.warnings : [],
+      };
+    },
+    replay: rec => {
+      const id = typeof rec.entityId === 'string' ? rec.entityId : '';
+      const snap = id ? repo.getSnapshot(id, { includeDoc: true }) : null;
+      if (!snap) return null;
+      const warnings = Array.isArray(rec.warnings) ? rec.warnings : [];
+      const data = Object.assign({}, snap, { warnings });
+      const body = { code: 0, msg: 'success', data };
+      if (withTopWarnings) body.warnings = warnings;
+      return { status: Number(rec.status) || 200, body };
+    },
+  };
+}
+
 /** 无数据库模式：全部新路由都从这里返回（HTTP 200，便于前端探测并显示原因） */
 function dbUnavailable(res) {
   if (!dbWarned) {
@@ -843,7 +870,7 @@ function dbUnavailable(res) {
 }
 
 function dbWriteBlocked(res) {
-  return json(res, 200, { code: 10003, msg: '数据库只读：' + dbReadonly });
+  return json(res, 200, { code: 10003, msg: '数据库只读：' + health.readonly });
 }
 
 /** query 参数转正整数；非法 → 忽略（由 repo 的 clamp 兜底） */
@@ -1011,7 +1038,7 @@ async function dbSnapshots(req, res, u, seg) {
           /* warnings 透传（总册 §3.3：超限标签 / 超长标签 / title 截断 …），前端据此提示用户 */
           body: { code: 0, msg: 'success', data, warnings: data.warnings || [] },
         };
-      });
+      }, idemSnapshotOpts(true));
       return json(res, r.status, r.body);
     }
     throw httpErr(10002, '不支持的方法：' + m, 405);
@@ -1042,7 +1069,7 @@ async function dbSnapshots(req, res, u, seg) {
     const r = repo.withIdempotency(key, 'POST', u.pathname, () => ({
       status: 200,
       body: { code: 0, msg: 'success', data: repo.importSnapshotPackage(pkg, { projectId }) },
-    }));
+    }), idemSnapshotOpts(false));
     return json(res, r.status, r.body);
   }
 
@@ -1069,7 +1096,7 @@ async function dbSnapshots(req, res, u, seg) {
       /* 自动存稿只保留最近 30 条（spec-00 §4.2 步骤 5）；清理失败不阻断写入 */
       try { repo.pruneAutosaves(data.projectId, 30); } catch (e) { console.warn('[db] 清理自动存稿失败（忽略）：' + e.message); }
       return { status: 200, body: { code: 0, msg: 'success', data } };
-    });
+    }, idemSnapshotOpts(false));
     return json(res, r.status, r.body);
   }
 
@@ -1271,10 +1298,10 @@ function dbHealth(req, res) {
       health: { ok: false, version: 0, readonly: true },
     });
   }
-  refreshSelfCheck();
+  health.refresh();
   let version = 0;
   try { version = db.version(); } catch (e) { version = 0; }
-  const readonly = !!dbReadonly || dbCheckedOk === false;
+  const readonly = health.blocked;
   return json(res, 200, {
     code: 0,
     msg: 'success',
@@ -1309,8 +1336,8 @@ async function dbApi(req, res, u) {
     }
     if (!db || !repo) { dbUnavailable(res); return true; }
     if (isWrite) {
-      refreshSelfCheck();
-      if (dbReadonly || dbCheckedOk === false) { dbWriteBlocked(res); return true; }
+      health.refresh();
+      if (health.blocked) { dbWriteBlocked(res); return true; }
     }
     if (resName === 'projects') await dbProjects(req, res, u, seg);
     else if (resName === 'snapshots') await dbSnapshots(req, res, u, seg);
@@ -1366,7 +1393,7 @@ const server = http.createServer(async (req, res) => {
       prefs: { total_choices: aiPrefs.summary().total_choices },
       /* 数据库段（契约升级 version 3 → 4）：无库/只读时 ok=false，version=0 */
       db: {
-        ok: !!(db && !dbReadonly && dbCheckedOk !== false),
+        ok: !!(db && !health.blocked),
         version: db ? Number(db.version()) || 0 : 0,
       },
       version: 4,
@@ -1441,7 +1468,7 @@ server.listen(PORT, HOST, () => {
   const configured = ['openai', 'doubao'].filter(k => isConfigured(k, config)).join(',') || '无';
   console.log(`[徽章工作台] AI 默认 provider：${config.provider}（每日额度 ${config.dailyLimit} 次；已配置：${configured}；未配置的模型会直接报错，不回退 mock）`);
   if (db) {
-    console.log(`[徽章工作台] 数据库：${db.path}（schema_version=${db.version()}${dbReadonly ? '；只读模式：' + dbReadonly : ''}）`);
+    console.log(`[徽章工作台] 数据库：${db.path}（schema_version=${db.version()}${health.readonly ? '；只读模式：' + health.readonly : ''}）`);
   } else {
     console.log(`[徽章工作台] 数据库不可用（无数据库模式）：${dbError}`);
   }

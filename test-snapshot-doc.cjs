@@ -194,6 +194,35 @@ try { SD.upgradeDoc({ docVersion: 3 }); } catch (e) { verErr = e; }
 ok(!!verErr && verErr.code === 10008, 'B38 docVersion=3 → 抛 code 10008');
 ok(!!verErr && /升级客户端/.test(verErr.message), 'B39 错误文案提示升级客户端');
 
+/* ---------- B40–B45：不再静默丢字段（评审 Minor） ---------- */
+{
+  const up6 = SD.upgradeDoc({
+    patterns: [{
+      id: 'pat-warn', svgText: svgA,
+      fill: { color: null, fills: { r1: 'not-a-color', r2: '#112233' } },
+      regions: 'nope',
+    }],
+    textLayers: [{ id: 'tl-ok' }, 'bad-layer', 42],
+  });
+  ok(up6.warnings.some(w => /fill\.fills\.r1/.test(w)), 'B40 取不到颜色的 fill.fills 项 → warning（不再静默丢）');
+  eq(up6.doc.patterns[0].fill.fills.r2, '#112233', 'B40 合法 fill.fills 项照常保留');
+  ok(!('r1' in up6.doc.patterns[0].fill.fills), 'B40 非法 fill.fills 项不写进 doc');
+  ok(up6.warnings.some(w => /regions 不是数组/.test(w)), 'B41 非数组 regions → warning');
+  eq(up6.doc.patterns[0].regions, null, 'B41 非数组 regions → null');
+  ok(up6.warnings.some(w => /文本层第 2 项不是对象/.test(w)), 'B42 非对象 textLayers 项 → warning');
+  ok(up6.warnings.some(w => /文本层第 3 项不是对象/.test(w)), 'B42 每一项都留痕（第 3 项）');
+  eq(up6.doc.textLayers.length, 1, 'B42 非对象 textLayers 项被丢弃，只有合法项');
+  ok(up6.dropped.indexOf('textLayers[1]') >= 0, 'B43 丢弃位置进 dropped');
+}
+{
+  const up7 = SD.upgradeDoc({ renderMode: 'nope' });
+  ok(up7.warnings.some(w => /renderMode 非法/.test(w)), 'B44 顶层 renderMode 非法 → warning（不再照单全收）');
+  eq(up7.doc.renderMode, 'auto', 'B45 非法 renderMode → 回落 auto');
+  const up8 = SD.upgradeDoc({ renderMode: 'stroke' });
+  eq(up8.doc.renderMode, 'stroke', 'B45 合法 renderMode 保留');
+  ok(!up8.warnings.some(w => /renderMode 非法/.test(w)), 'B45 合法值不产生 warning');
+}
+
 /* ================================================================
  * C. normalizeFillColor：spec-02 §2.3 的 6 类输入
  * ================================================================ */
