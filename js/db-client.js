@@ -37,6 +37,7 @@
   let available = false;
   let listeners = [];
   let queue = null;                  // 懒加载：第一次用到才读 localStorage
+  let queueCorruptWarned = false;    // 队列损坏只喊一次，避免每次读队列都刷 console
   let seq = 0;                       // 队列项 id 序号（同一毫秒内多次入队也要唯一）
 
   /* ---------- 小工具 ---------- */
@@ -87,8 +88,13 @@
       const parsed = raw ? JSON.parse(raw) : [];
       queue = Array.isArray(parsed) ? parsed : [];
     } catch (e) {
-      /* 队列本身坏掉（手工改坏/localStorage 被别的版本写过）：不能让启动崩，当空处理 */
+      /* 队列本身坏掉（手工改坏 / localStorage 被别的版本写过）：不能让启动崩，当空处理。
+       * 但仍要说出来 —— 队列为空意味着"离线期间的写入已丢失"，静默清空会让用户以为数据还在。 */
       queue = [];
+      if (!queueCorruptWarned) {
+        queueCorruptWarned = true;
+        console.warn('[db-client] 待同步队列损坏，已重置为空（离线期间的写入可能已丢失）：' + ((e && e.message) || e));
+      }
     }
     return queue;
   }

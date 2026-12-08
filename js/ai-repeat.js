@@ -7,17 +7,18 @@
  * 词典：优先用 /api/ai/status 返回的 prompts.duplicate_groups（真源在 server/ai/prompt.js），
  * 拉取失败时用本文件内置副本兜底（与 01-prompt-system.md §2.4 一致）。
  *
- * 依赖：无（可在 Node 下 require 做单测）
+ * 依赖：无
  */
-(function (root, factory) {
+(function () {
   'use strict';
-  const api = factory();
-  if (root) {
-    root.Badge = root.Badge || {};
-    root.Badge.aiRepeat = api;
-  }
-})(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : null), function () {
-  'use strict';
+  /* 与仓库其它模块一致的 IIFE + `NS.<name> =` 导出形态：
+   * test-code-health 的 C4 要求「每个 js 文件 use strict + 空参 IIFE」，
+   * test-boot-diagnostics / checkModules 要求「以 NS.<name> = ... 导出」。
+   * 浏览器里 root 是 window；Node 里（部分测试直接 require 本文件）退回 globalThis，
+   * 否则会因为 `window is not defined` 让那些测试整体崩掉。 */
+  const root = typeof window !== 'undefined' ? window
+    : (typeof globalThis !== 'undefined' ? globalThis : {});
+  const NS = root.Badge = root.Badge || {};
 
   /* 与 01 册 §2.4 一致的兜底词典 */
   const FALLBACK_GROUPS = [
@@ -91,5 +92,5 @@
     return words + rest + ' 这类内容系统已自动补全' + where + '，写了也不会被采用，删掉可省字数。';
   }
 
-  return { detect, hintText, normalizeGroups, FALLBACK_GROUPS };
-});
+  NS.aiRepeat = { detect, hintText, normalizeGroups, FALLBACK_GROUPS };
+})();
