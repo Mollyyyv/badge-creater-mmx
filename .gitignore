@@ -22,3 +22,4 @@ server/.cache/
 server/.prefs.json
 server/.prefs.json.bak
 server/.quota.json
+node_modules/

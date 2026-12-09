@@ -24,6 +24,7 @@
 
 const http = require('http');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { assemblePrompt, assemblePromptV2, PROMPT_LIMITS, PROMPT_VERSION, DUPLICATE_TERMS } = require('./ai/prompt');
 const { callProvider, pickProvider, isConfigured, DEFAULTS } = require('./ai/providers');
@@ -1453,6 +1454,110 @@ async function dbApi(req, res, u) {
   return true;
 }
 
+/* ---------- 徽章渲染服务（POST /api/render/badge · GET /api/render/health） ----------
+ * render-badge.js 是 ESM（server/render/package.json 标记 type:module），
+ * 本文件是 CommonJS，用动态 import() 加载并缓存。 */
+const RENDER_EDGE_CANDIDATES = [
+  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+];
+
+let renderModule = null;
+async function getRenderModule() {
+  if (!renderModule) renderModule = await import('./render/render-badge.js');
+  return renderModule;
+}
+
+function renderEdgeInfo() {
+  const p = RENDER_EDGE_CANDIDATES.find(x => fs.existsSync(x));
+  return { exists: !!p, path: p || null };
+}
+
+/* 错误码 → HTTP 状态（其余一律 500） */
+const RENDER_CODE_TO_HTTP = {
+  BADGE_SPEC_INVALID: 400,
+  BADGE_ASSET_MISSING: 422,
+  BADGE_RESOURCE_EXHAUSTED: 503,
+};
+
+/* 渲染接口 Bearer 鉴权（题库侧 Task 4 发 Authorization: Bearer <BADGE_RENDER_TOKEN>）。
+ * 留空 = 未配置，放行并打一条开放模式告警；配置后强制校验。 */
+const RENDER_TOKEN = process.env.BADGE_RENDER_TOKEN || '';
+if (!RENDER_TOKEN) {
+  console.warn('[render] 渲染接口未配置 BADGE_RENDER_TOKEN，处于开放模式');
+}
+
+async function renderBadgeRoute(req, res) {
+  const t0 = Date.now();
+  /* 鉴权收口：读 body 之前校验 Authorization 头（不打印 token，只记来源地址） */
+  if (RENDER_TOKEN && req.headers.authorization !== 'Bearer ' + RENDER_TOKEN) {
+    console.warn('[render] 渲染接口未授权：' + ((req.socket && req.socket.remoteAddress) || 'unknown'));
+    return json(res, 401, { code: 'UNAUTHORIZED', msg: '渲染接口未授权' });
+  }
+  let payload;
+  try {
+    payload = await readJsonBody(req);
+  } catch (e) {
+    return json(res, 400, { code: 'BADGE_SPEC_INVALID', msg: '请求体不是合法 JSON', detail: {} });
+  }
+  const snapshotId = String(payload.snapshotId || '');
+  const size = payload.size;
+  const traceId = payload.traceId == null ? '' : String(payload.traceId);
+  const detail = { traceId };
+  try {
+    const mod = await getRenderModule();
+    const result = await mod.renderBadge({
+      snapshotId,
+      size,
+      traceId,
+      apiBase: 'http://127.0.0.1:' + PORT,
+    });
+    return json(res, 200, {
+      code: 0,
+      msg: 'success',
+      data: {
+        pngBase64: result.png.toString('base64'),
+        sha256: result.sha256,
+        width: result.width,
+        height: result.height,
+        elapsedMs: result.elapsedMs,
+      },
+      detail,
+    });
+  } catch (err) {
+    const code = (err && err.code) || 'BADGE_RENDER_FAILED';
+    const http = RENDER_CODE_TO_HTTP[code] || 500;
+    const stage = (err && err.stage) || 'unknown';
+    /* 失败日志：全上下文，一行结构化 JSON，不含任何密钥 */
+    console.error(JSON.stringify({
+      traceId, snapshotId, stage, errorCode: code,
+      elapsedMs: Date.now() - t0, message: (err && err.message) || String(err),
+    }));
+    return json(res, http, { code, msg: (err && err.message) || '渲染失败', detail });
+  }
+}
+
+function renderHealthRoute(_req, res) {
+  let freeDiskBytes = null;
+  try {
+    if (typeof fs.statfsSync === 'function') {
+      const s = fs.statfsSync(ROOT);
+      if (s && typeof s.bavail === 'number' && typeof s.bsize === 'number') {
+        freeDiskBytes = s.bavail * s.bsize;
+      }
+    }
+  } catch (e) { freeDiskBytes = null; }
+  const edge = renderEdgeInfo();
+  return json(res, 200, {
+    ok: true,
+    node: process.version,
+    edge: edge.exists,
+    edgePath: edge.path,
+    freeDiskBytes,
+    freeMemBytes: os.freemem(),
+  });
+}
+
 /* ---------- 路由 ---------- */
 const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://localhost');
@@ -1465,6 +1570,13 @@ const server = http.createServer(async (req, res) => {
       'Access-Control-Allow-Headers': 'Content-Type',
     });
     return res.end();
+  }
+
+  if (p === '/api/render/health' && req.method === 'GET') {
+    return renderHealthRoute(req, res);
+  }
+  if (p === '/api/render/badge' && req.method === 'POST') {
+    return renderBadgeRoute(req, res);
   }
 
   if (p === '/api/ai/status' && req.method === 'GET') {
