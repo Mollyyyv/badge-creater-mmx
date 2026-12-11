@@ -1552,11 +1552,12 @@ async function renderBadgeRoute(req, res) {
       traceId, snapshotId, stage, errorCode: code, hint,
       elapsedMs: Date.now() - t0, message: (err && err.message) || String(err),
     }));
-    /* detail 只回 traceId + stage + hint：不回 snapshotId（与上游一致，不多暴露） */
+    /* detail 只加不减：traceId 必须保留（既有契约），再追加 stage + hint。
+     * 不回 snapshotId（与上游一致，不多暴露）。 */
     return json(res, http, {
       code,
       msg: (err && err.message) || '渲染失败',
-      detail: { traceId, stage, hint },
+      detail: Object.assign({}, detail, { stage, hint }),
     });
   }
 }

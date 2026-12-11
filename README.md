@@ -20,8 +20,11 @@
 - **`.env 可缺省`**：`server/.env` 不存在也照常运行（默认 `AI_PROVIDER=mock`、`PORT=8080`、`HOST=127.0.0.1`）。只有要用 AI 文生图才需要配 key。
 - **数据全在** `server/data/`（或 `WB_DATA_DIR` 指向别处）：主库 `badge.db`、原图 `images/`、缩略图 `thumbs/`、备份 `backups/`、运行态 `runtime/`。整目录拷走即可迁移。
 - **渲染接口保留且可选**：`/api/render/badge`、`/api/render/health` 一直在。未配置 `BADGE_RENDER_TOKEN` 时为**开放模式**（启动打一条 warn）——只在 `HOST=127.0.0.1` 的本机场景下安全；要让外部调用方接入，请设一个非空 token 并只在内网暴露。
+  - 独立单机使用时**没有人调用这两个接口**（前端不调，只有外部系统会调），因此 `/api/render/health` 的 `lastErrorCode` / `lastErrorAt` 恒为 `null` 属**正常**；只有真的被调用过并失败后才会填值。
+  - 工作台界面里「用于绑定成就」「管理端『徽章设计』页」这类措辞是该功能**上游来源的上下文说明**（为与上游源码逐字一致而保留），独立使用时**不影响任何操作**——快照 id 复制出来存哪儿都行。
 - **离线可降级**：服务端不可达时页面不会白屏，顶栏显示「离线·本地暂存」，快照面板只读缓存；**快照 id 仍可复制**（快照卡与详情面板上的「复制」按钮与剪贴板无关后端）。
 - **自检**：`powershell -ExecutionPolicy Bypass -File scripts/standalone-check.ps1`（默认 18080）——临时移走 `server/.env`、起服务、验证数据库/渲染服务/首页/无题库端口外连/前端无题库路由/渲染接口仍在，最后必定恢复 `.env`。退出码 0 = 全部通过。
+  - 前提：先跑过一次 `cd server && npm install`（否则 `server/node_modules` 缺失，自检会在 C1 就红，报 `MODULE_NOT_FOUND`——这是**正确**的失败，不是脚本坏了）。
 
 ## 图层能力（三个 Pass）
 
