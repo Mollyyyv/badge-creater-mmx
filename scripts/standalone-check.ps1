@@ -243,23 +243,34 @@ try {
 
   # ------------------------------------------------------------------ C5 无题库端口出站
   try {
-    $pidNow = $serverProc.Id
+    # $serverProc 是 cmd.exe（用 cmd /c 设 PORT 起 node），cmd 本身不建 TCP；
+    # 真正要审计的是它拉起的 node。用监听 18084/本端口 的 pid 反查（只取本脚本自己那轮），
+    # 拿不到时才退回 $serverProc.Id。
+    # 2026-12-11 评审指出：审计 cmd 会让「本进程 TCP 连接 0 条」恒真，这条检查形同虚设。
+    $nodePid = $serverProc.Id
+    $lp = Get-PortListenerPids
+    if ($lp.Found -and $lp.Pids.Count -gt 0) { $nodePid = @($lp.Pids)[0] }
+    $pidsToAudit = @($nodePid, $serverProc.Id) | Select-Object -Unique
     $bad = @()
     $probe = @()
     $t = Get-TcpTable
     if ($null -eq $t) {
       Add-Result $false 'C5 无题库端口出站' 'Get-NetTCPConnection 与 netstat 都不可用，无法确认服务端没有外连题库端口'
     } else {
-      $mine = @($t.Rows | Where-Object { $_.Pid -eq $pidNow })
+      $mine = @($t.Rows | Where-Object { $pidsToAudit -contains $_.Pid })
       foreach ($c in $mine) {
         $probe += ($c.State + ' ' + $c.LocalPort + '->' + $c.RemotePort)
         if (($c.RemotePort -eq 8000 -or $c.RemotePort -eq 9000) -and $c.State -eq 'Established') {
           $bad += ($c.LocalPort.ToString() + '->' + $c.RemotePort)
         }
       }
-      $c5ok = ($bad.Count -eq 0)
-      $ev = 'pid ' + $pidNow + '（网表来源 ' + $t.Source + '）；本进程 TCP 连接 ' + $probe.Count +
-            ' 条，到 :8000/:9000 的 ' + $bad.Count + ' 条' + $(if ($bad.Count) { '：' + ($bad -join ',') } else { '' })
+      # 审计对象必须真的找到了 node（否则又退化成「空集恒真」）：
+      # 要求网表里至少有 1 条属于被审计 pid 的行，否则这条检查没有实际审计到东西。
+      $auditedReal = @($mine).Count -gt 0
+      $c5ok = ($bad.Count -eq 0) -and $auditedReal
+      $ev = '审计 pid ' + ($pidsToAudit -join ',') + '（node pid=' + $nodePid + '，网表来源 ' + $t.Source + '）；' +
+            'TCP 连接 ' + $probe.Count + ' 条，到 :8000/:9000 的 ' + $bad.Count + ' 条' +
+            $(if (-not $auditedReal) { '；⚠ 没在网表里找到被审计进程的连接，无法确认' } elseif ($bad.Count) { '：' + ($bad -join ',') } else { '' })
       Add-Result $c5ok 'C5 无题库端口出站' $ev
     }
   } catch {
