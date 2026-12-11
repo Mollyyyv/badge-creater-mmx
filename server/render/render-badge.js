@@ -1,4 +1,4 @@
-﻿/*!
+/*!
  * server/render/render-badge.js — 徽章在线渲染服务（无头 Edge + CDP）
  *
  * 把 scripts/export-wysiwyg.mjs 里已验证的无头导出链路封装成可复用函数：
