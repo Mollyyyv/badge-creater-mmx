@@ -1487,6 +1487,22 @@ if (!RENDER_TOKEN) {
   console.warn('[render] 渲染接口未配置 BADGE_RENDER_TOKEN，处于开放模式');
 }
 
+/* 渲染失败 stage → 排障动作（与 render-badge.js 的 stage 一一对应；文案面向运维）。
+ * 独立版没有题库的日志面板，调用方只能靠响应里的 hint 判断该查哪里。 */
+const RENDER_STAGE_HINT = {
+  validate: '从设计工作台快照卡点「复制」重新取得快照 id，再试一次',
+  spawn: '确认本机已装 Microsoft Edge，且生成器进程有权启动 msedge.exe（安全软件可能拦截）',
+  boot: '确认生成器进程对工作区目录有读取权限，并查看生成器进程 stderr 里的 boot 失败原因',
+  export: '查看生成器进程 stderr；必要时把 size 降到 1024 重试',
+  applySnapshot: '确认该快照 id 存在于当前工作区（GET /api/snapshots 内能查到）',
+  render: '查看生成器进程 stderr 里的完整错误',
+  unknown: '先看 GET /api/render/health 的 edge 字段，再看生成器进程 stderr',
+};
+function renderHint(stage) { return RENDER_STAGE_HINT[stage] || RENDER_STAGE_HINT.unknown; }
+
+/* 最近一次渲染失败（仅内存，进程重启即清）：给 /api/render/health 做独立排障用 */
+let lastRenderError = null;
+
 async function renderBadgeRoute(req, res) {
   const t0 = Date.now();
   /* 鉴权收口：读 body 之前校验 Authorization 头（不打印 token，只记来源地址） */
@@ -1528,12 +1544,20 @@ async function renderBadgeRoute(req, res) {
     const code = (err && err.code) || 'BADGE_RENDER_FAILED';
     const http = RENDER_CODE_TO_HTTP[code] || 500;
     const stage = (err && err.stage) || 'unknown';
+    const hint = renderHint(stage);
+    /* 记住最近一次失败（只在这里写；成功分支不覆盖），供 /api/render/health 排查 */
+    lastRenderError = { code, stage, at: new Date().toISOString() };
     /* 失败日志：全上下文，一行结构化 JSON，不含任何密钥 */
     console.error(JSON.stringify({
-      traceId, snapshotId, stage, errorCode: code,
+      traceId, snapshotId, stage, errorCode: code, hint,
       elapsedMs: Date.now() - t0, message: (err && err.message) || String(err),
     }));
-    return json(res, http, { code, msg: (err && err.message) || '渲染失败', detail });
+    /* detail 只回 traceId + stage + hint：不回 snapshotId（与上游一致，不多暴露） */
+    return json(res, http, {
+      code,
+      msg: (err && err.message) || '渲染失败',
+      detail: { traceId, stage, hint },
+    });
   }
 }
 
@@ -1555,6 +1579,10 @@ function renderHealthRoute(_req, res) {
     edgePath: edge.path,
     freeDiskBytes,
     freeMemBytes: os.freemem(),
+    /* 独立版排障：没配 token 是开放模式；以及最近一次渲染失败是什么 */
+    renderToken: RENDER_TOKEN ? 'required' : 'open',
+    lastErrorCode: lastRenderError ? lastRenderError.code : null,
+    lastErrorAt: lastRenderError ? lastRenderError.at : null,
   });
 }
 

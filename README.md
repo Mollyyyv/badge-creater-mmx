@@ -12,6 +12,17 @@
 - 其余模块均为项目内自包含 JS，无 ES 模块、无构建步骤，`file://` 直接可用。
 - 双击 `test.html`（本地副本，已移出版本库）可运行纯模块自测（覆盖矩阵/SVG 路径/轮廓/镂空分类/EDT/SDF 打包/描边中心线/底座距离场，不依赖 PixiJS/WebGL）。
 
+### 独立运行（不接砺安题库）
+
+本目录是**独立版**徽章渲染工作台：不依赖砺安题库（服务器、数据库、登录态、前端），可单机使用。
+
+- **启动**：`cd server && npm install && node --no-warnings server.js` → 浏览器打开 `http://127.0.0.1:8080/index.html`。
+- **`.env 可缺省`**：`server/.env` 不存在也照常运行（默认 `AI_PROVIDER=mock`、`PORT=8080`、`HOST=127.0.0.1`）。只有要用 AI 文生图才需要配 key。
+- **数据全在** `server/data/`（或 `WB_DATA_DIR` 指向别处）：主库 `badge.db`、原图 `images/`、缩略图 `thumbs/`、备份 `backups/`、运行态 `runtime/`。整目录拷走即可迁移。
+- **渲染接口保留且可选**：`/api/render/badge`、`/api/render/health` 一直在。未配置 `BADGE_RENDER_TOKEN` 时为**开放模式**（启动打一条 warn）——只在 `HOST=127.0.0.1` 的本机场景下安全；要让外部调用方接入，请设一个非空 token 并只在内网暴露。
+- **离线可降级**：服务端不可达时页面不会白屏，顶栏显示「离线·本地暂存」，快照面板只读缓存；**快照 id 仍可复制**（快照卡与详情面板上的「复制」按钮与剪贴板无关后端）。
+- **自检**：`powershell -ExecutionPolicy Bypass -File scripts/standalone-check.ps1`（默认 18080）——临时移走 `server/.env`、起服务、验证数据库/渲染服务/首页/无题库端口外连/前端无题库路由/渲染接口仍在，最后必定恢复 `.env`。退出码 0 = 全部通过。
+
 ## 图层能力（三个 Pass）
 
 | 图层 | 着色器 | 说明 |
@@ -442,6 +453,19 @@ node scripts/db-gc.mjs --older-than 90 --apply     # 真删：先 VACUUM INTO �
 > - 被删记录独占的素材（之后没有任何生成记录、快照 doc 或 patterns 再引用）连同原图/缩略图文件一起删除；仍被别处引用的素材保留。
 
 **端到端冒烟**（无需浏览器）：`node --no-warnings scripts/demo-smoke.mjs` —— 起真实后端（mock 文生图）跑「建项目 → 存快照 → 改动 → 应用 → doc 相等 → 生成 1 张 → 历史可见 → 导出包 → 导入回来」，数据落在 `.tmp/`，不碰 `server/data`。
+
+### 渲染服务排障（2026-12-11）
+
+> **先记住一条**：渲染端是**无头 Edge（SwiftShader 软件渲染）**，与浏览器 WebGL 无关。你在浏览器里看得见画面，不代表服务端渲染得出来——这两条链路互不影响。
+
+`POST /api/render/badge` 失败时，响应体会带 `detail.stage`（坏在哪一环）与 `detail.hint`（该查什么），按下面 4 步走：
+
+1. **`GET /api/render/health`** 看 `edge` 字段：`edge=false` → 本机没装 Microsoft Edge，或被安全软件拦住了 `msedge.exe`。同一接口还能看 `renderToken`（`open` = 未配 token 的开放模式）与 `lastErrorCode` / `lastErrorAt`（最近一次失败）。
+2. **看生成器进程 `stderr`**：每次渲染失败会打**一行**结构化 JSON，含 `traceId` / `stage` / `errorCode` / `hint` / `message`。`stage=spawn` 查进程权限，`stage=boot` 查生成器进程对工作区目录的读权限，`stage=applySnapshot` 查快照 id 是否存在于当前工作区（`GET /api/snapshots` 能查到才算）。
+3. **`stage=boot` 或 `export` 反复出现**：确认生成器进程（尤其是以服务身份运行时）能读本目录；必要时把请求的 `size` 降到 1024 再试。
+4. **调用方收到 401**：`BADGE_RENDER_TOKEN` 两侧不一致——生成器侧 `server/.env` 与调用方携带的 `Authorization: Bearer …` 必须是同一个非空值；生成器侧留空表示不校验。
+
+前端提示「复制失败」或渲染返回「非法快照 id」时，与上面的环境问题**无关**，先去工作台快照卡上点「复制」拿到正确的 `snp_xxx` 再试。
 
 
 ## 模块帮助（「!」）

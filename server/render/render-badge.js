@@ -1,4 +1,4 @@
-/*!
+﻿/*!
  * server/render/render-badge.js — 徽章在线渲染服务（无头 Edge + CDP）
  *
  * 把 scripts/export-wysiwyg.mjs 里已验证的无头导出链路封装成可复用函数：
@@ -131,7 +131,7 @@ async function renderBadgeInner({ snapshotId, size = DEFAULT_SIZE, traceId, apiB
 
   /* 1. 入参校验：快照 id 非法直接拒绝，不浪费一次 Edge 冷启动 */
   if (typeof snapshotId !== 'string' || !SNAPSHOT_ID_RE.test(snapshotId)) {
-    throw renderError('BADGE_SPEC_INVALID', '非法快照 id：' + String(snapshotId), 'validate');
+    throw renderError('BADGE_SPEC_INVALID', '非法快照 id：' + String(snapshotId) + '（格式应为 snp_xxx_xxxxxx，与生成器渲染环境无关；请从设计工作台快照卡上的「复制」取得）', 'validate');
   }
   let res = Number(size);
   if (!Number.isFinite(res) || res < 1) res = DEFAULT_SIZE;
@@ -140,7 +140,7 @@ async function renderBadgeInner({ snapshotId, size = DEFAULT_SIZE, traceId, apiB
   /* 2. Edge 可执行文件缺失 → 资源耗尽（无法渲染） */
   const EDGE = findEdge();
   if (!EDGE) {
-    throw renderError('BADGE_RESOURCE_EXHAUSTED', '找不到 Edge 可执行文件（无头渲染依赖 Edge）', 'spawn');
+    throw renderError('BADGE_RESOURCE_EXHAUSTED', '生成器服务端无法无头渲染：找不到 Microsoft Edge（请安装 Edge，并确认生成器进程有权启动它）', 'spawn');
   }
 
   const port = pickPort();
@@ -164,7 +164,7 @@ async function renderBadgeInner({ snapshotId, size = DEFAULT_SIZE, traceId, apiB
       } catch { /* not ready */ }
       if (!target) await sleep(250);
     }
-    if (!target) throw renderError('BADGE_RENDER_FAILED', '未发现页面 target', 'spawn');
+    if (!target) throw renderError('BADGE_RENDER_FAILED', '生成器服务端无头渲染未就绪：Edge 无头进程没有拉起页面（检查 msedge.exe 是否被安全软件拦截）', 'spawn');
 
     c = makeCdp(target.webSocketDebuggerUrl);
     await c.ready;
@@ -186,14 +186,14 @@ async function renderBadgeInner({ snapshotId, size = DEFAULT_SIZE, traceId, apiB
       if (booted) break;
       await sleep(250);
     }
-    if (!booted) throw renderError('BADGE_RENDER_FAILED', '应用未完成 boot', 'boot');
+    if (!booted) throw renderError('BADGE_RENDER_FAILED', '生成器页面未完成 boot：无头渲染环境没有加载出工作台（检查生成器进程是否有权限读取工作区文件）', 'boot');
 
     /* SDF / view-model 就绪（export-wysiwyg 口径：sleep 1500 后校验 viewModel） */
     await sleep(1500);
     const ready = await c.evalJs('!!(Badge.viewModel && Badge.viewModel.forExport && Badge.renderer && typeof Badge.renderer.captureFrame === "function")').catch(() => false);
     for (let i = 0; i < 40 && !ready; i++) { await sleep(250); }
     const ready2 = await c.evalJs('!!(Badge.viewModel && Badge.viewModel.forExport && Badge.renderer && typeof Badge.renderer.captureFrame === "function")').catch(() => false);
-    if (!ready2) throw renderError('BADGE_RENDER_FAILED', '渲染器 / viewModel 未就绪', 'boot');
+    if (!ready2) throw renderError('BADGE_RENDER_FAILED', '生成器页面渲染器 / viewModel 未就绪：无头渲染环境异常（与浏览器 WebGL 无关，看生成器进程 stderr）', 'boot');
 
     /* 3. 截获导出 blob（不落盘）+ 拦下载（避免 file:// 兜底面板挡屏） */
     const hooked = await c.evalJs(`(() => {
@@ -206,7 +206,7 @@ async function renderBadgeInner({ snapshotId, size = DEFAULT_SIZE, traceId, apiB
       HTMLAnchorElement.prototype.click = function () {};
       return true;
     })()`);
-    if (hooked !== true) throw renderError('BADGE_RENDER_FAILED', '导出截获钩子安装失败', 'export');
+    if (hooked !== true) throw renderError('BADGE_RENDER_FAILED', '生成器服务端导出链路异常：导出截获钩子安装失败（看生成器进程 stderr 定位页面脚本）', 'export');
 
     /* 4. 载入快照：file:// 页面需把 dbClient 指向后端，再走 applySnapshot(id,{applyDoc}) */
     const applied = await c.evalJs(`(async () => {
@@ -215,7 +215,7 @@ async function renderBadgeInner({ snapshotId, size = DEFAULT_SIZE, traceId, apiB
           await Badge.dbClient.init({ baseUrl: ${JSON.stringify(apiBase)} });
         }
         if (!(window.Badge && Badge.historyStore && Badge.restoreProjectDoc)) {
-          return { ok: false, error: 'Badge.historyStore / Badge.restoreProjectDoc 不可用' };
+          return { ok: false, error: '生成器页面脚本未加载（historyStore / restoreProjectDoc 不可用）' };
         }
         const r = await Badge.historyStore.applySnapshot(${JSON.stringify(snapshotId)}, { applyDoc: Badge.restoreProjectDoc });
         return {
@@ -230,7 +230,7 @@ async function renderBadgeInner({ snapshotId, size = DEFAULT_SIZE, traceId, apiB
 
     if (!applied || applied.ok !== true) {
       const why = (applied && applied.error) || ((applied && applied.warnings && applied.warnings.join('；')) || '快照应用失败');
-      throw renderError('BADGE_ASSET_MISSING', '快照加载失败：' + why, 'applySnapshot');
+      throw renderError('BADGE_ASSET_MISSING', '快照应用失败：' + why + '（请确认快照 id 存在且属于当前工作区）', 'applySnapshot');
     }
 
     /* 快照还原里 rebuildSdf / sync 是重活，留出沉降时间 */
