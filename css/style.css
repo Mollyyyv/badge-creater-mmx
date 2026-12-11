@@ -935,6 +935,26 @@ select:focus { outline: none; border-color: var(--accent); }
   display: inline-block; margin-top: 4px; font-size: 10px; padding: 1px 6px;
   border-radius: 999px; color: #8A5A00; background: #FFF6E0; border: 1px solid #F2D48A;
 }
+/* 快照 id 展示 + 一键复制（徽章接入时填到管理端「徽章设计」页绑定成就） */
+.snap-id-row { display: flex; align-items: center; gap: 6px; margin-top: 4px; min-width: 0; }
+.snap-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px; color: var(--muted);
+  background: #F1F5F9; border: 1px solid var(--border);
+  border-radius: 6px; padding: 1px 6px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.snap-id-copy {
+  flex: none; font-size: 10.5px; line-height: 1;
+  padding: 3px 8px; border-radius: 6px; cursor: pointer;
+  color: var(--accent); background: rgba(47, 111, 237, .08);
+  border: 1px solid rgba(47, 111, 237, .18);
+}
+.snap-id-copy:hover { background: rgba(47, 111, 237, .16); }
+.snap-id-copy:active { transform: translateY(1px); }
+.snap-detail-id { display: flex; align-items: center; gap: 8px; margin: -2px 0 8px; font-size: 11.5px; }
+.snap-detail-id-lbl { flex: none; color: var(--muted); }
+.snap-detail-id .snap-id { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .snap-list.virtual { display: block; max-height: 420px; overflow-y: auto; }
 .snap-list.virtual .snap-card { margin-bottom: 8px; }
 .snap-vspacer { height: 0; }

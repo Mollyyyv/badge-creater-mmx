@@ -1602,7 +1602,7 @@
   let snapVirtualScrollTop = 0;
   let lastSnapshotItems = [];
   let lastSnapshotSelected = null;
-  const SNAP_ITEM_H = 72;       // 虚拟滚动行高（spec-04 §4.2）
+  const SNAP_ITEM_H = 92;       // 虚拟滚动行高（含快照 id 行；spec-04 §4.2）
   const SNAP_GROUP_H = 28;
   const SNAP_VIRTUAL_MIN = 50;  // > 50 条才启用（spec-02 §7.2 兜底）
 
@@ -1704,6 +1704,31 @@
     } catch (e) { /* 无事件坐标：默认定位 */ }
   }
 
+  /* 复制快照 id 到剪贴板：优先 Clipboard API，失败回退到临时 textarea + execCommand。
+   * 徽章接入需要把 snp_xxx 填到管理端「徽章设计」页，这里一键复制省手打。 */
+  function copySnapshotId(id) {
+    const text = String(id || '');
+    if (!text) { toast('快照 id 为空', 'warn'); return; }
+    const done = () => toast('已复制快照 id：' + text, 'ok');
+    const fail = () => toast('复制失败：请手动选中 id 复制', 'warn');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, fail);
+      return;
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      if (ok) done(); else fail();
+    } catch (e) { fail(); }
+  }
+
   function snapCardNode(s, selectedId) {
     const card = el('div', 'snap-card');
     /* dataset 是只读的 DOMStringMap：只能逐属性写（card.dataset.snapId = …），
@@ -1724,6 +1749,18 @@
     const name = el('div', 'snap-name'); name.textContent = s.name || '未命名快照';
     const time = el('div', 'snap-time'); time.textContent = fmtSnapTime(s);
     info.append(name, time);
+    /* 快照 id：可见 + 一键复制（绑定成就时要填到管理端「徽章设计」页） */
+    const idRow = el('div', 'snap-id-row');
+    const idCode = el('code', 'snap-id');
+    idCode.textContent = s.id;
+    idCode.title = s.id;
+    const idCopy = el('button', 'snap-id-copy');
+    idCopy.type = 'button';
+    idCopy.textContent = '复制';
+    idCopy.title = '复制快照 id（用于绑定成就）';
+    idCopy.addEventListener('click', e => { e.stopPropagation(); copySnapshotId(s.id); });
+    idRow.append(idCode, idCopy);
+    info.appendChild(idRow);
     const summary = snapSummaryText(s.summary);
     if (summary) {
       const sum = el('div', 'snap-summary');
@@ -2069,6 +2106,18 @@
     if (sumText) metaParts.push(sumText);
     metaLine.textContent = metaParts.join(' · ');
     wrap.appendChild(metaLine);
+
+    /* 快照 id：完整可见 + 一键复制，便于填到管理端「徽章设计」页绑定成就 */
+    const idRow = el('div', 'snap-detail-id');
+    const idLbl = el('span', 'snap-detail-id-lbl'); idLbl.textContent = '快照 id';
+    const idCode = el('code', 'snap-id'); idCode.textContent = snapshot.id || '?';
+    const idCopy = el('button', 'snap-id-copy');
+    idCopy.type = 'button';
+    idCopy.textContent = '复制 id';
+    idCopy.title = '复制快照 id（用于绑定成就）';
+    idCopy.addEventListener('click', () => copySnapshotId(snapshot.id));
+    idRow.append(idLbl, idCode, idCopy);
+    wrap.appendChild(idRow);
 
     const doc = snapshot.doc || snapshot.params;
     if (!doc) {
