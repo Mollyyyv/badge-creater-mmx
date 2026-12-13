@@ -176,7 +176,7 @@ interface RenderError extends Error {
 
 ```powershell
 # 1) 服务起来
-cd C:\Users\mumuxi\Desktop\徽章生成器-伪3D\server; node --no-warnings server.js
+cd <repo>/server; node --no-warnings server.js
 # 2) 非法 id → 400 + 建议文案 + stage=validate
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8080/api/render/badge `
   -ContentType 'application/json' -Body '{"snapshotId":"bad","size":512}'

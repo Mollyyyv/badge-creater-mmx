@@ -1,7 +1,7 @@
 # 「源文件」卡片 PNG/JPG 拖拽导入与自动矢量化 · 完整解决方案（总册）
 
 > 版本：v1.0（2026-11-26）
-> 适用仓库：`C:\Users\mumuxi\Desktop\徽章生成器-伪3D`（原生 JS + 原生 Node http 后端，无前端构建）
+> 适用仓库：`<repo>`（原生 JS + 原生 Node http 后端，无前端构建）
 > 文档关系：本册是总入口，唯一真源；分册 `01-frontend.md`、`02-backend.md`、QP 见 `p0-task-cards.md`。
 > 决策基线（主控已拍板）：① 复用文生图矢量化链路（`server/ai/vectorize.js` 的 `run()` 纯函数 + vtracer），不新造矢量化实现；② 只新增一个「图片字节 → SVG」的后端入口，前端轮询/复用现有「矢量化弹窗」交互；③ 导入结果落回现有 `handlers.onFile(svg, name, source, aiMeta)` 装载链路，不改渲染/SDF 下半段。
 

@@ -2,7 +2,7 @@
 
 > 版本：v1.0（2026-11-29）
 > 决策基线：主控已拍板 ① 图案从单值改为 `patternItems[]` 数组（唯一真源）② 渲染从单 pattern Sprite 泛化为 N 个独立 Pattern Sprite ③ 每图案独立填色/区域，遮挡由 Sprite 合成天然实现 ④ 图案层内用「缩略图栈 + 拖拽排序 + 置顶/置底 + 虚线选中框」交互 ⑤ 导入语义从「替换」改为「追加」
-> 适用仓库：`C:\Users\mumuxi\Desktop\徽章生成器-伪3D`（原生 HTML/CSS/JS + PixiJS v7 WebGL + 纯 Node 后端）
+> 适用仓库：`<repo>`（原生 HTML/CSS/JS + PixiJS v7 WebGL + 纯 Node 后端）
 > 文档关系：本册是总入口；分册按本册接口与顺序执行，冲突以本册为准。
 
 ---

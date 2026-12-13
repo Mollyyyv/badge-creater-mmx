@@ -2,7 +2,7 @@
 
 > 版本：v1.0（2026-11-24）
 > 状态：可评审（未改任何应用代码）
-> 适用仓库：`C:\Users\mumuxi\Desktop\徽章生成器-伪3D`（纯前端单页，PixiJS v7 Filter + Canvas2D 文本烘焙，无构建步骤）
+> 适用仓库：`<repo>`（纯前端单页，PixiJS v7 Filter + Canvas2D 文本烘焙，无构建步骤）
 
 ## 文档地图
 

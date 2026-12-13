@@ -1,6 +1,6 @@
 # P0 任务卡（首批可立即开工）
 
-> 每张卡 = 一次可独立提交的动作；**验收未过不提交**。所有命令在本仓根目录 `C:\Users\mumuxi\Desktop\徽章生成器-伪3D` 下执行。
+> 每张卡 = 一次可独立提交的动作；**验收未过不提交**。所有命令在本仓根目录 `<repo>` 下执行。
 > 全局前置闸门（P0-T0）通过前，其余卡一律不动手。
 
 ---
@@ -22,7 +22,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 根因 | 本仓 `ui.js` 缺上游 `b5a5a37` 的 51 行：`copySnapshotId` 函数（19 行）+ 卡片 id 行（10 行）+ 详情 id 行（12 行）+ `SNAP_ITEM_H` 72→92 + 1 行改注释 |
-| 步骤 | 1) 备份：`Copy-Item js\ui.js plan\2026-12-11_…\备份\ui.js`（备份目录 `备份/`，命名 `<原文件名>.bak`）<br>2) `Copy-Item -Force "C:\Users\mumuxi\Desktop\liantiku\li_an-question_bank\badge-generator\js\ui.js" js\ui.js`<br>3) 校验：`Get-FileHash js\ui.js -Algorithm MD5` 与源端相等<br>4) `node --no-warnings test-ui-shell.cjs` |
+| 步骤 | 1) 备份：`Copy-Item js\ui.js plan\2026-12-11_…\备份\ui.js`（备份目录 `备份/`，命名 `<原文件名>.bak`）<br>2) `Copy-Item -Force "(上游同名文件)" js\ui.js`<br>3) 校验：`Get-FileHash js\ui.js -Algorithm MD5` 与源端相等<br>4) `node --no-warnings test-ui-shell.cjs` |
 | 验收 | MD5 相等；`test-ui-shell.cjs` **88/88**；`grep -c copySnapshotId js\ui.js` = 3（定义 + 2 处调用） |
 | 测试 | T1（P1-T3 写好后回填）、T4 |
 | 并行 | 与 P0-T2 同时做，**最后统一提交** |
