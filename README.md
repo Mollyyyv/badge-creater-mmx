@@ -1,3 +1,5 @@
+# badge-creater-mmx
+这是一个伪3d徽章生成器
 # 徽章伪 3D 渲染工作台（PixiJS v7）
 
 纯前端单页应用：上传 SVG 徽章 → 提取轮廓 → 生成 SDF 距离场 → 构建分层高度场 → 自定义 GLSL 着色（简化 Blinn-Phong）→ 导出 PNG/JPEG/WebP（1024/2048/4096）。全程浏览器本地完成，无服务端、无真实 3D 模型、无外部纹理。
@@ -527,3 +529,4 @@ node scripts/check-repo-hygiene.mjs   # 仓库卫生 + 前端脚本引用完整�
 - PixiJS v7.4.2（MIT）：本地 vendor `vendor/pixi-7.4.2.min.js`，UMD 构建，固定版本。
 - [parse-svg-path](https://github.com/jkroso/parse-svg-path)（MIT）与 [svg-path-contours](https://github.com/mattdesl/svg-path-contours)（MIT）——在 `js/parse-svg-path.js`、`js/svg-path-contours.js` 中作为兼容重新实现内置（无外部依赖）。
 - 距离场采用 Felzenszwalb–Huttenlocher 精确 EDT（自实现），功能等价于 `svg-path-sdf` 的栅格化+距离场，但为 O(n) 精确算法，2048² 下精度与性能更优。
+
