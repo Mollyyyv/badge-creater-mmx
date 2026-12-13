@@ -1,25 +1,92 @@
-.superpowers/
-.tmp/
-.perf/
-.worktrees/
+# ============================================================================
+# .gitignore — 徽章伪 3D 渲染工作台
+#
+# 原则：只忽略「生成的、本机的、含密钥的」东西。
+#       凡是别人 clone 下来就能用、就能跑测试的，一律进版本库。
+# ============================================================================
+
+# ---------- 依赖 ----------
+node_modules/
+server/node_modules/
+
+# ---------- 密钥与本地配置（**绝不能提交**） ----------
+# 模板是 server/.env.example（已入库）；server/.env 只存本机真实配置
+server/.env
+server/.env.*
+!server/.env.example
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets.json
+
+# ---------- 运行时数据（本机生成的库、原图、缩略图、备份） ----------
+# 数据目录由 server.js 启动时创建；换盘用 WB_DATA_DIR，不要把旧库拷进来
 server/data/
-
-# —— 测试文件（2026-12-08 起移出版本库；磁盘副本保留，可手工运行排障）——
-/test-*.cjs
-/test*.html
-# 测试辅助（守卫库、浏览器自测页），同样只作本机排障
-/test-lib/
-/test/
-
-# —— 产物与截图（运行时生成，不进版本库）——
-.screenshots/
-.trae-html-share-packages/
-# 本机 AI 工具链配置（技能、插件），属本机环境，不进版本库
-.dsh/
-
-# —— 本机运行状态与旧缓存（数据根默认在 server/data/）——
-server/.cache/
+# 工作台「重置」时人工改名的旧数据目录（见 README「工作台重置」）
+server/data.bak-*/
+# 旧的单文件运行态位置（2026-12-08 起迁到 server/data/runtime/）
+server/.quota.json
 server/.prefs.json
 server/.prefs.json.bak
-server/.quota.json
-node_modules/
+server/.cache/
+
+# ---------- AI 出图中间产物 ----------
+# 图片/生成稿 是 AI 文生图的中间产物：不参与运行时、不被任何代码或 manifest 引用。
+# 正式素材在 图片/素材 与 图片/材质 —— 那些**必须**入库。
+图片/生成稿/
+
+# ---------- 构建 / 打包 / 截图 ----------
+.screenshots/
+out/
+dist/
+.trae-html-share-packages/
+
+# ---------- 日志与临时文件 ----------
+*.log
+logs/
+.tmp/
+temp/
+tmp/
+server/tmp/
+server/.tmp/
+*.tmp
+*.orig
+*.rej
+*.swp
+*~
+
+# ---------- 编辑器与 IDE ----------
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json.example
+.idea/
+*.iml
+*.sublime-workspace
+*.code-workspace
+
+# ---------- 操作系统 ----------
+.DS_Store
+._*
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# ---------- 测试 / 覆盖率产物（测试**代码**本身必须入库） ----------
+*.lcov
+coverage/
+.nyc_output/
+playwright-report/
+test-results/
+
+# ---------- 本机 AI / 代理工具链的私有配置 ----------
+# 个人开发环境的东西，与项目本身无关
+.claude/
+.cursor/
+.dsh/
+.superpowers/
+.perf/
+.worktrees/
