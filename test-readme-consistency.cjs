@@ -97,15 +97,29 @@ const ids = v2Block.match(/id:\s*'[^']+'/g) || [];
 ok(ids.length === 6, 'TEXT_PRESETS_V2 恰为 6 套（README 声明 6 套），实际 ' + ids.length);
 void presetCount;
 
-/* ---------- 7. 自测清单可执行 ---------- */
+/* ---------- 7. 自测入口可执行 ----------
+ * 2026-12-13 开源改造：README 不再可能列出每个测试名（139 个，且随开发增删），
+ * 旧断言「README 必须列出这 9 个特定文件」既非 README 的义务，也会长期漂红。
+ * 改为守真正有意义的三件事：
+ *   7a README 提到的测试文件确实存在（不许引用废墟）
+ *   7b README 给出了跑测试的方式（npm test 或 node --no-warnings test-*.cjs）
+ *   7c README 说明测试随仓库分发（与 .gitignore / 包结构一致，防止文档与策略脱节）
+ */
 const listed = (readme.match(/node (test-[a-z0-9-]+\.cjs)/g) || []).map(s => s.replace('node ', ''));
 const missing = listed.filter(f => !fs.existsSync(path.join(ROOT, f)));
 ok(missing.length === 0, 'README 提到的测试文件都存在（缺失：' + missing.join(',') + '）');
-['test-text-extent.cjs', 'test-text-material.cjs', 'test-text-shadow.cjs', 'test-anim-export.cjs',
-  'test-glsl-semantics.cjs', 'test-docs-consistency.cjs', 'test-g1-canvas.cjs', 'test-g2-material.cjs',
-  'test-g3-shadow.cjs'].forEach(f => {
-  ok(listed.includes(f), 'README 自测清单列出 ' + f);
-});
+
+ok(/npm test/.test(readme) || /node --no-warnings test-\*?\w*\.cjs/.test(readme),
+  'README 给出跑测试的方式（npm test 或 node --no-warnings test-*.cjs）');
+ok(/测试随仓库分发|139 个 `test-\*\.cjs`/.test(readme),
+  'README 说明测试随仓库分发');
+
+/* 7d 包结构一致：根 package.json 要有 test 脚本，且 tests 目录里确有文件 */
+const pkg = JSON.parse(read('package.json'));
+ok(pkg.scripts && typeof pkg.scripts.test === 'string' && pkg.scripts.test.length > 0,
+  'package.json 声明了 npm test 脚本');
+const onDiskTests = fs.readdirSync(ROOT).filter(n => /^test-.*\.cjs$/.test(n));
+ok(onDiskTests.length >= 100, '根目录测试文件数量合理（实际 ' + onDiskTests.length + ' 个）');
 
 /* ---------- 8. 已知限制同步 ---------- */
 ok(/面积超过画布 4 倍/.test(readme), 'README 记录大框跳过阈值（4 倍画布）');

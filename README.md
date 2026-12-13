@@ -141,20 +141,27 @@
 
 ### 自测
 
-> **2026-12-08 收尾**：开发期的 `test-*.cjs` / `test.html` 已移出版本库（`.gitignore` 忽略），
-> 磁盘副本仅作排障工具保留，不再是项目门。项目级的验证入口收敛为下面几条脚本：
+**测试随仓库分发**（139 个 `test-*.cjs`），全部是纯 Node 脚本、无浏览器依赖，跑法统一：
 
 ```bash
-node scripts/check-repo-hygiene.mjs   # 仓库卫生：根目录白名单 / 测试与产物不入库 / 脚本引用一致
-node scripts/demo-smoke.mjs           # 端到端冒烟：建项目 → 存稿 → 应用 → 生成 → 历史 → 导出/导入（数据落 .tmp/）
-node scripts/db-stats.mjs             # 各表行数、图片/缩略图/库体积与剩余磁盘
+node --no-warnings test-ui-shell.cjs          # 界面静态契约
+node --no-warnings test-project-frontend.cjs  # 快照 / 项目台账 / 离线降级
+node --no-warnings test-snapshot-id-copy.cjs  # 快照 id 复制（vm 行为 + 静态契约）
+node --no-warnings test-render-copy.cjs       # 渲染失败文案与 hint 表
+node --no-warnings test-render-contract.cjs   # 渲染接口运行时契约（真起服务）
+node scripts/check-repo-hygiene.mjs           # 仓库卫生：根目录白名单 / 产物与数据不入库 / 测试必须入库
 ```
 
-前端模块的纯函数回归（矩阵 / SVG 路径 / 轮廓 / EDT / SDF 打包 / 取景）可在浏览器里打开
-`test.html`（本地副本）手工运行，或直接对 `js/` 下的模块做 Node 侧直接调用。
-原有 139 个开发期测试（`test-*.cjs`）的磁盘副本可作为排障工具单独运行，例如
-`node test-view-model.cjs`（相机取景唯一真源）、`node test-code-health.cjs`（同名函数/空 catch/实参个数静态契约）；
-它们随本次收尾移出版本库，不再随仓库分发。
+退出码 0 = 通过。跑全部：`npm test`（等价于逐个跑 `test-*.cjs`）。
+端到端冒烟与数据统计另有脚本：
+
+```bash
+node scripts/demo-smoke.mjs   # 建项目 → 存稿 → 应用 → 生成 → 历史 → 导出/导入（数据落 .tmp/）
+node scripts/db-stats.mjs     # 各表行数、图片/缩略图/库体积与剩余磁盘
+```
+
+前端模块的纯函数回归（矩阵 / SVG 路径 / 轮廓 / EDT / SDF 打包 / 取景）也可在浏览器里打开
+`test/text-parity.html` 手工运行。
 
 特征色表由脚本从材质图片重新生成（改图后跑一次）：
 

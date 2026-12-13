@@ -1,5 +1,17 @@
 {
-  "dependencies": {
-    "playwright": "^1.65.1"
-  }
+  "name": "badge-3d-workbench",
+  "version": "1.0.0",
+  "private": true,
+  "description": "徽章伪 3D 渲染工作台：在浏览器里把 SVG 图案渲染成有材质、光照与浮雕的立体徽章（PixiJS 7 + 自研 SDF 管线）",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "start": "node --no-warnings server/server.js",
+    "test": "node --no-warnings scripts/run-tests.mjs",
+    "test:hygiene": "node scripts/check-repo-hygiene.mjs",
+    "smoke": "node --no-warnings scripts/demo-smoke.mjs"
+  },
+  "dependencies": {}
 }

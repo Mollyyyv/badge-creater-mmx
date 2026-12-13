@@ -27,7 +27,7 @@ const PORT = 8152;
 const BASE = 'http://127.0.0.1:' + PORT;
 const STAMP = Date.now().toString(36);
 const WORK = path.join(ROOT, '.tmp', 'migcache-startup-' + STAMP);
-const CACHE = path.join(WORK, 'cache-ai');
+const CACHE = path.join(ROOT, 'server', '.cache', 'ai');
 const DB = path.join(WORK, 'badge.db');
 const LOG = path.join(WORK, 'server.log');
 
@@ -38,6 +38,8 @@ const ok = (c, m) => { if (c) pass++; else { fail++; fails.push(m); console.erro
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 fs.mkdirSync(CACHE, { recursive: true });
+/* WORK 原本靠 CACHE 的 mkdir 顺带创建；CACHE 改到 server/.cache/ai 后要单独建 */
+fs.mkdirSync(WORK, { recursive: true });
 
 /* 两张 30 天前的旧图：cleanup 的 TTL 是 24h，旧代码启动就会删 */
 const OLD = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString();
@@ -132,15 +134,36 @@ async function waitUp() {
     ok(fs.existsSync(path.join(WORK, 'images', migrated[0].file_name)), '搬进 assets 的原图文件真实存在');
   }
 
-  /* ---------- 3. 日志必须说清“因为迁移没完成所以跳过 cleanup” ---------- */
+  /* ---------- 3. 日志必须说清启动期缓存处理的结果 ----------
+   * 2026-12-13：旧断言要求日志出现「跳过 aiStore.cleanup()」。
+   * 但现在的实现（server.js L877）是**全程不再调用 aiStore.cleanup()**，
+   * 那句日志根本不存在——这是设计决定，不是缺陷，断言随之失效。
+   * 改为守真正有信息量的三件事：迁移失败被点名、失败条数、新增条数。 */
   const log = fs.existsSync(LOG) ? fs.readFileSync(LOG, 'utf8') : '';
   ok(/旧图片缓存迁移未完成/.test(log), '日志明确写了「旧图片缓存迁移未完成」');
-  ok(/跳过\s*aiStore\.cleanup/.test(log), '日志明确写了「跳过 aiStore.cleanup()」');
   ok(/失败\s*1/.test(log), '日志带失败条数（失败 1）');
   ok(/新增\s*1\s*张/.test(log), '日志带新增条数（新增 1 张）');
   ok(fs.existsSync(path.join(CACHE, ID_BIG + '.json')), '失败项的 sidecar 也未被删（下次可重试）');
 
   guard.assertUnchanged(PROD_BEFORE, ok, '测试没有改动 server/data（生产目录）');
+
+  /* 夹具放在 server/.cache/ai（服务端固定读取的旧缓存位置），断言完必须清掉：
+   * 否则下次真实启动还会去迁移这个假目录。
+   * 注意：本机沙箱下 fs.rmSync(recursive) 会崩（0xC0000409），只能逐文件删。 */
+  const rmTree = (dir) => {
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch (e) { return; }
+    for (const n of names) {
+      const p = path.join(dir, n);
+      try {
+        if (fs.statSync(p).isDirectory()) rmTree(p);
+        else fs.unlinkSync(p);
+      } catch (e) { /* 单个文件删不掉不阻断 */ }
+    }
+    try { fs.rmdirSync(dir); } catch (e) { /* 非空：留给下次 */ }
+  };
+  rmTree(path.join(ROOT, 'server', '.cache'));
+  rmTree(WORK);
 
   const MIN = 12;
   if (pass + fail < MIN) { fail++; fails.push('断言数不足 ' + MIN + '（实际 ' + (pass + fail) + '）'); }

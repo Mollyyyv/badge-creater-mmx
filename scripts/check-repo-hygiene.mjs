@@ -28,15 +28,21 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const QUIET = process.argv.includes('--quiet');
 
-/* C-1：根目录（不含子目录）允许的条目 */
+/* C-1：根目录（不含子目录）允许的条目
+ * 2026-12-13 开源改造：测试改为随仓库分发，根目录因此允许 test-*.cjs / testlib 等（见 C-2）。 */
 const ROOT_ALLOW = new Set([
-  '.gitignore', 'README.md', 'package.json', 'package-lock.json',
+  '.gitignore', '.gitattributes', 'README.md', 'package.json', 'package-lock.json',
   'index.html', 'DEBUG-NOTES.md', '画面约束提示词.md',
   'css', 'js', 'vendor', 'materials', '图片', 'scripts', 'plan', 'server',
+  'test-lib', 'preview.html',
 ]);
+/* 根目录允许的测试文件后缀（test-*.cjs / test.html / *.probe.cjs） */
+const ROOT_TEST_RE = /^test(-[a-z0-9-]+)?\.cjs$|^test\.html$/i;
 
-/* C-2：测试文件模式（本仓库测试只作为磁盘上的排障工具，不进版本库） */
+/* C-2：测试文件**必须入库**（开源后测试是项目门的一部分）
+ * 只拦「临时探针」这类不该长期存在的文件。 */
 const TEST_RE = /(^|\/)test[^/]*\.(cjs|html)$|(^|\/)[^/]*probe[^/]*\.[a-z]+$/i;
+const TEST_SHIPPED_RE = /(^|\/)test[^/]*\.(cjs|html)$/i;
 
 /* C-3：产物目录 */
 const ARTIFACT_PREFIXES = ['.tmp/', '.perf/', '.screenshots/', '.worktrees/',
@@ -90,14 +96,22 @@ const allowed = f => ALLOW_EXPLICIT.has(f);
 /* C-1 根目录白名单 */
 const badRoot = files
   .filter(f => !f.includes('/'))
-  .filter(f => !ROOT_ALLOW.has(f) && !allowed(f));
-check('C-1 根目录只保留应用与文档（白名单 ' + ROOT_ALLOW.size + ' 项）', badRoot,
+  .filter(f => !ROOT_ALLOW.has(f) && !ROOT_TEST_RE.test(f) && !allowed(f));
+check('C-1 根目录只保留应用、文档与测试（白名单 ' + ROOT_ALLOW.size + ' 项 + test-*.cjs）', badRoot,
   '把文件移进子目录，或删掉/取消跟踪：git rm --cached <文件>');
 
-/* C-2 测试文件 */
-const badTest = files.filter(f => TEST_RE.test(f) && !allowed(f));
-check('C-2 没有测试文件被跟踪', badTest,
-  'git rm --cached <文件>（磁盘副本保留；测试只作排障工具，不进版本库）');
+/* C-2 测试文件：
+ *   C-2a 临时探针（*probe*）不得入库 —— 那是排障残留
+ *   C-2b 测试**应当**入库（开源后贡献者要有办法验证自己的改动），只报告「磁盘上有但没入库」的漏网
+ */
+const badProbe = files.filter(f => /(^|\/)[^/]*probe[^/]*\.[a-z]+$/i.test(f) && !allowed(f));
+check('C-2a 没有临时探针脚本被跟踪', badProbe,
+  'git rm --cached <文件>（*probe* 是排障残留，不进版本库）');
+
+const onDiskTests = fs.readdirSync(ROOT).filter(n => /^test[^/]*\.cjs$/i.test(n));
+const untrackedTests = onDiskTests.filter(n => !files.includes(n));
+check('C-2b 磁盘上的测试文件都已入库（' + onDiskTests.length + ' 个）', untrackedTests,
+  'git add <文件>：开源后测试随仓库分发，否则贡献者无从验证');
 
 /* C-3 产物目录 */
 const badArtifact = files.filter(f => ARTIFACT_PREFIXES.some(p => f.startsWith(p)) && !allowed(f));
@@ -136,12 +150,20 @@ if (fs.existsSync(htmlPath)) {
   check('C-5 index.html 存在', ['index.html 缺失'], '恢复应用入口');
 }
 
-/* C-6 守卫自身可用：.gitignore 覆盖测试与产物（防止有人删规则后守卫才发现太晚） */
+/* C-6 守卫自身可用：.gitignore 必须覆盖「产物与数据」，且**不能**把测试再挡回去 */
 const gi = fs.existsSync(path.join(ROOT, '.gitignore')) ? fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8') : '';
-const wantIgnore = ['/test-*.cjs', '.tmp/', '.screenshots/', 'server/data/'];
+const wantIgnore = ['.tmp/', '.screenshots/', 'server/data/'];
 const missingIgnore = wantIgnore.filter(p => !gi.split(/\r?\n/).some(line => line.trim() === p));
-check('C-6 .gitignore 覆盖测试与产物规则', missingIgnore.map(p => '缺少规则：' + p),
+check('C-6a .gitignore 覆盖产物与数据规则', missingIgnore.map(p => '缺少规则：' + p),
   '在 .gitignore 中补回该规则');
+
+/* 开源口径：测试必须能被跟踪。若有人把 /test-*.cjs 加回 .gitignore，这里立刻报。 */
+const testIgnoreRules = gi.split(/\r?\n/)
+  .map(l => l.trim())
+  .filter(l => l && !l.startsWith('#') && !l.startsWith('!'))
+  .filter(l => /test/i.test(l) && TEST_SHIPPED_RE.test(l.replace(/^\/+/, '').replace(/\*.*$/, 'x')));
+check('C-6b .gitignore 没有把测试挡在版本库外', testIgnoreRules.map(l => '不该出现的规则：' + l),
+  '删掉 .gitignore 里的测试忽略规则：开源版测试随仓库分发');
 
 if (fails.length) {
   console.error('\n[hygiene] FAIL ' + fails.length + ' 项 / 通过 ' + pass + ' 项');

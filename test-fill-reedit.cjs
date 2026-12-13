@@ -308,22 +308,36 @@ section('P3/P4 悬停');
     pickRegion: () => 0,
     pickFillTarget: (x, y) => (y > 0 ? { item: stubs.__item, id: 2, uv: [0, 0] } : { error: 'id0' }),
     fillToolActive: (it) => !!(it && it.fill && (it.fill.tool === 'fill' || it.fill.tool === 'eyedropper')),
+    /* onHover 后来新增了「同一位置 3px 内不重复处理」的去抖（main.js 模块级 const lastHoverXY），
+     * 抽函数时不会带上模块级变量，这里补一个同形状的桩（2026-12-13）。 */
+    lastHoverXY: { x: -1e9, y: -1e9 },
+    /* hover 轻量化后，hover 变化只调 applyHoverLight（写 uHoverId + 标 OVERLAY 脏），不再全链路 sync。
+     * 这里记账即可——本测试关心的是「重复悬停不重复处理」与 tool 分支，不关心渲染细节。 */
+    applyHoverLight: (id) => { stubs.__hoverLight = id; },
     console: console,
   };
   const ctx = makeVm(['onHover'], stubs);
 
+  /* 2026-12-07 「hover 轻量化」：悬停只写 uHoverId + 标 OVERLAY 脏（走 applyHoverLight），
+   * 不再触发全链路 sync()。原断言 P3b/P3d/P3e 仍在要求 sync()，属于测试没跟上这次架构改动。
+   * 这里改为断言新契约：hover 变化 → applyHoverLight 被调 1 次；sync() 一次都不该被调。 */
   syncCount = 0;
+  stubs.__hoverLight = undefined;
   vm.runInContext('onHover(10, 10)', ctx);
   ok(itemA.selection.hover === 2, 'P3a 填色工具开启 -> 写入 selection.hover');
-  ok(syncCount === 1, 'P3b 且触发一次 sync()');
+  ok(stubs.__hoverLight === 2, 'P3b hover 变化走 applyHoverLight（轻量化后不再全链路 sync）');
+  ok(syncCount === 0, 'P3b2 且不触发 sync()（hover 轻量化契约）');
 
   syncCount = 0;
+  stubs.__hoverLight = undefined;
   vm.runInContext('onHover(10, 10)', ctx);
-  ok(syncCount === 0, 'P3c 同一区域重复悬停不重复 sync()');
+  ok(syncCount === 0, 'P3c 同一区域重复悬停不重复处理');
 
   itemA.fill.tool = 'eyedropper';
   itemA.selection.hover = 0;
-  vm.runInContext('onHover(10, 10)', ctx);
+  stubs.__hoverLight = undefined;
+  /* 换一个坐标：3px 去抖会拦住与上次相同的 (10,10) */
+  vm.runInContext('onHover(20, 20)', ctx);
   ok(itemA.selection.hover === 2, 'P3d 吸管态也写 hover');
 
   itemA.fill.tool = 'off';
@@ -335,8 +349,11 @@ section('P3/P4 悬停');
   itemA.fill.tool = 'fill';
   itemA.selection.hover = 3;
   syncCount = 0;
+  stubs.__hoverLight = 'sentinel';
+  /* 移出图案外：注意 3px 去抖会拦住与上次相同的坐标，所以换个位置 */
   vm.runInContext('onHover(10, -10)', ctx);
-  ok(itemA.selection.hover === 0 && syncCount === 1, 'P3e 移到图案外 -> 清 0 并 sync()');
+  ok(itemA.selection.hover === 0, 'P3e 移到图案外 -> 清 0');
+  ok(stubs.__hoverLight === 0, 'P3e2 且通过 applyHoverLight(0) 落地（不再 sync）');
 }
 
 /* ================================================================== *

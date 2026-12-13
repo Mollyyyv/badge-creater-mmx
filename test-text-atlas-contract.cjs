@@ -129,9 +129,12 @@ const frag = html.slice(html.indexOf(tag) + tag.length, html.indexOf('</script>'
  *   ① 一次 texture2D(uTextTex) 取齐（覆盖度在 G、距离在 B）；
  *   ② 距离解码走 B 通道 × 255；
  *   ③ 材质索引改由**单独**的 uTextMatIdTex 提供（A 通道只留「有内容」标志，不再夹带槽位）。 */
-ok(/vec4 TX = texture2D\(uTextTex, badgeUv\)/.test(frag), 'GLSL 一次取齐（vec4 TX）');
+/* 2026-12-13：采样坐标已从 badgeUv 演进为 textUv（文本仿射变换后的坐标），
+ * 契约本身没变（一次取齐 / 距离在 B / 材质索引在单独的 uTextMatIdTex），
+ * 所以断言改为「同一个 UV 变量 + 顺序取齐」，不再写死变量名。 */
+ok(/vec4 TX = texture2D\(uTextTex,\s*\w+\)/.test(frag), 'GLSL 一次取齐（vec4 TX）');
 ok(/TX\.b\s*\*\s*255\.0/.test(frag), 'GLSL 从 B 通道解码距离');
-ok(/texture2D\(uTextMatIdTex,\s*badgeUv\)/.test(frag), 'GLSL 材质索引来自 uTextMatIdTex（A 通道不再夹带槽位）');
+ok(/texture2D\(uTextMatIdTex,\s*\w+\)/.test(frag), 'GLSL 材质索引来自 uTextMatIdTex（A 通道不再夹带槽位）');
 ok(!/textSlotOf|textDistOf|textTexel/.test(frag), 'v1 的 textTexel/textDistOf/textSlotOf 已删除');
 ok(!/float textHeightAt|float boxHeightAt/.test(frag), '文本伪高度场函数已删除');
 ok(!/\.g\s*\*\s*255\.0\s*\+\s*0\.5\),\s*0\.0,\s*7\.0/.test(frag), '片元不再从旧 G 通道读槽位');

@@ -28,7 +28,10 @@ const body = frag.replace(/\/\*[\s\S]*?\*\//g, ' ');
 
 /* ---------- ① atlas = 画布 ---------- */
 ok(!/bx < 0 \|\| by < 0 \|\| bx >= 1 \|\| by >= 1/.test(bake), 'compositeAtlas 不再按 badge 0..1 截断内容');
-ok(/const px = \(bx \* res\) \| 0, py = \(by \* res\) \| 0;/.test(bake), 'compositeAtlas 改为像素越界裁剪');
+/* 2026-12-13：原断言要求两个赋值写在同一行（`const px = …\t, py = …;`），
+ * 属于对代码排版过敏——实现拆成两行时语义完全相同却报红。改为分别匹配。 */
+ok(/const px = \(bx \* res\) \| 0;/.test(bake) && /const py = \(by \* res\) \| 0;/.test(bake),
+  'compositeAtlas 改为像素越界裁剪');
 ok(/bigSkipped/.test(bake), 'compositeAtlas 报告被跳过的超大框（Q7）');
 ok(/r:.*res/.test(bake) || /'r:' \+ res/.test(bake), '合成签名包含分辨率');
 

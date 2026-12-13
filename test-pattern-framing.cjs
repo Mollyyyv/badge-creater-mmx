@@ -90,11 +90,13 @@ const mstate = {
   textFitExtent: true, textLayers: [],
 };
 const ctx2 = vm.createContext({ state: mstate, NS, Math, Object, console });
-/* EXTENT_ALL 是 main 里的 const 常量，先注入，再注入依赖它的函数 */
+/* EXTENT_ALL 是 main 里的 const 常量，先注入，再注入依赖它的函数；
+ * clampExtentSpan 依赖 EXTENT_MAX_SPAN_UV（2026-12-13 补齐：取景上限 1.2） */
 vm.runInContext('var EXTENT_ALL = { patterns: true, base: true, text: true };', ctx2);
+vm.runInContext('var EXTENT_MAX_SPAN_UV = 1.2;', ctx2);
 /* patternShown 依赖 state.patternItems[i].sdf —— 取景只算「可见 + 已生成 SDF」的项 */
 vm.runInContext('function patternShown(i) { const p = state.patternItems[i]; return !!(p && p.visible !== false && p.sdf); }', ctx2);
-for (const n of ['compositeTransform', 'patternWorldTransform', 'patternStackExtent', 'textExtentRect', 'layerExtentFrom', 'layerExtent']) {
+for (const n of ['clampExtentSpan', 'compositeTransform', 'patternWorldTransform', 'patternStackExtent', 'textExtentRect', 'layerExtentFrom', 'layerExtent']) {
   vm.runInContext(grab(n), ctx2, { filename: n });
 }
 
